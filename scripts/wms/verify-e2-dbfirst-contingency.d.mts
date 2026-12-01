@@ -6,11 +6,7 @@ export function stripExteriorTx(source: string): {
   effectiveBodySql: string;
   effectiveBodySha256: string;
 };
-export const DISPOSABLE_DATABASES: readonly string[];
-export const LOOPBACK_HOSTS: readonly string[];
-export const DESTRUCTIVE_CONFIRM_ENV: string;
-export const DESTRUCTIVE_CONFIRM_TOKEN: string;
-export function assertDisposableTarget(target?: { host?: string; database?: string }, env?: Record<string, string | undefined>): void;
+export { assertDisposableTarget, DISPOSABLE_DATABASES, LOOPBACK_HOSTS, DESTRUCTIVE_CONFIRM_ENV, DESTRUCTIVE_CONFIRM_TOKEN } from "./disposable-pg-target.mjs";
 interface QueryResult { rows: Record<string, unknown>[] }
 interface HarnessClient {
   connect(): Promise<void>;
