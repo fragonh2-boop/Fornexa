@@ -5,6 +5,16 @@ Registro persistente de trabajo abierto. Verificar siempre contra GitHub, CI, Su
 
 ## OPEN
 
+### 2026-12-01 — Soporte: cierre automático de tickets resueltos (24 h)
+
+- Implementación preparada en rama propia (`gemini/user-tickets-auto-close`, base `80fe5c9d6e5e9f125936f56baa23b3cfc45bb0b4`) sin SQL en producción, sin merge y sin despliegue:
+  - Migración aditiva y reejecutable `supabase/migrations/20261201090000_user_tickets_auto_close.sql` en transacción única: columna `public.user_tickets.resolved_at` mantenida por trigger (se fija al entrar en `Resuelto` y se limpia al salir, incluida la reapertura; backfill con reloj de despliegue para no cerrar de golpe tickets ya resueltos), bloqueo de ediciones y comentarios en `Resuelto` (y comentarios en `Cerrado`; reapertura solo por back-office), ampliación del `CHECK` de `public.user_ticket_activity.kind` con `'system'` permitiendo `author_id` nulo únicamente para el actor automático, y función `private.fornexa_close_resolved_tickets(p_now timestamptz default now())` `SECURITY DEFINER` con `search_path = ''` e idempotencia verificada.
+  - Listado (`app/dashboard/tickets/page.tsx`) excluyendo `Cerrado` en `Mis tickets` y `Bandeja de soporte` con contador exacto coherente y selector `Estado` operativo, más vista `Trazabilidad` (`?view=trace`) donde aparecen los tickets `Cerrado`; detalle y acciones (`[id]/page.tsx`, `actions.ts`, `TicketForms.tsx`) con etiqueta `Sistema` en histórico, bloqueo de edición en `Resuelto` y mensaje explícito ante conflicto optimista por cierre automático.
+  - Pruebas conductuales en `tests/user-tickets-auto-close.test.ts` sobre PGlite con reloj inyectado.
+- Pendientes posteriores a esta entrega (fuera de alcance):
+  - **Planificación periódica**: no se instala ninguna extensión (`pg_cron`, `pg_net`, `pgmq`, `http`) ni planificador; queda pendiente la decisión de infraestructura de Fran para invocar periódicamente `private.fornexa_close_resolved_tickets()`.
+  - **Puerta del Memorándum**: `lib/memorandum.ts` se ha dejado intencionadamente sin tocar para no colisionar con la PR #164 en curso; actualizar cuando #164 esté integrado.
+
 ### 2026-11-26 — Soporte: verificación autenticada
 
 - Con el buzón nuevo ya desplegado, falta crear un ticket con una sesión real y confirmar que el aviso de Resend llega con número, título, hora de Madrid y archivos. Comprobar también la lectura y descarga por solicitante y soporte y la denegación a usuarios sin acceso.
