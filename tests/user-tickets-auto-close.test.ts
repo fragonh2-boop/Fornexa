@@ -28,6 +28,7 @@ async function setupBaseDatabase() {
   await db.exec(`
     create role anon;
     create role authenticated;
+    create role service_role;
     create schema auth;
     grant usage on schema auth to authenticated;
     create function auth.uid() returns uuid language sql stable as
@@ -150,6 +151,19 @@ test("auto-close migration is re-runnable and backfills pre-existing resolved ti
   assert.equal(fnMeta.pub_exec, false);
   assert.equal(fnMeta.anon_exec, false);
   assert.equal(fnMeta.auth_exec, false);
+
+  // Verify SHOULD (b): explicit named check constraints on user_ticket_activity exist without dropping unrelated checks.
+  const { rows: activityChecks } = await db.query<{ conname: string }>(`
+    select conname
+    from pg_constraint
+    where conrelid = 'public.user_ticket_activity'::regclass
+      and contype = 'c'
+    order by conname
+  `);
+  const checkNames = activityChecks.map((row) => row.conname);
+  assert.ok(checkNames.includes("user_ticket_activity_kind_check"));
+  assert.ok(checkNames.includes("user_ticket_activity_author_kind_check"));
+  assert.ok(checkNames.includes("user_ticket_activity_body_check"), "unrelated check constraints must stay intact");
 });
 
 test("auto-close enforces 24h threshold, immutability in Resuelto, reopening, idempotency, activity constraints, and tenant isolation", async (t) => {
@@ -450,4 +464,85 @@ test("ticket view, filter status, lock, and optimistic conflict helpers match op
 
   const genericConflict = ticketConflictMessage("En curso", "management");
   assert.match(genericConflict, /ha cambiado/i);
+});
+
+test("service_role executes auto-close with one system activity row and timestamp-matched conflict detection avoids UUID tie-breaking", async (t) => {
+  const db = await setupBaseDatabase();
+  t.after(() => db.close());
+
+  const autoCloseSql = await readFile(
+    new URL("../supabase/migrations/20261201090000_user_tickets_auto_close.sql", import.meta.url),
+    "utf8",
+  );
+  await db.exec(autoCloseSql);
+
+  await signIn(db, reporterA);
+  const { rows: [ticket] } = await db.query<{ id: string }>(
+    `insert into public.user_tickets (tenant_id, category, area, title, description)
+     values ($1, 'Incidencia', 'TMS web', 'Ticket service_role', 'Prueba de cierre con service_role')
+     returning id`,
+    [tenantA],
+  );
+
+  await signIn(db, managerA);
+  await db.query("update public.user_tickets set status = 'Resuelto' where id = $1", [ticket.id]);
+
+  await resetToAdmin(db);
+  await db.query(
+    "update public.user_tickets set resolved_at = '2026-12-01T10:00:00Z' where id = $1",
+    [ticket.id],
+  );
+
+  // Execute as service_role with empty JWT sub (real cron/worker execution context).
+  await db.exec("reset role; set role service_role");
+  await db.query("select set_config('request.jwt.claim.sub', '', false)");
+  const { rows: [run] } = await db.query<{ closed: number }>(
+    "select private.fornexa_close_resolved_tickets('2026-12-02T10:01:00Z'::timestamptz) as closed",
+  );
+  assert.equal(run.closed, 1);
+
+  await resetToAdmin(db);
+  const { rows: [closedRow] } = await db.query<{ status: string; updated_at: string }>(
+    "select status, updated_at::text as updated_at from public.user_tickets where id = $1",
+    [ticket.id],
+  );
+  assert.equal(closedRow.status, "Cerrado");
+
+  const { rows: closureActivities } = await db.query<{ kind: string; author_id: string | null; created_at: string }>(
+    `select kind, author_id, created_at::text as created_at
+     from public.user_ticket_activity
+     where ticket_id = $1 and (kind = 'system' or body like '%→ Cerrado%')`,
+    [ticket.id],
+  );
+  assert.equal(closureActivities.length, 1, "service_role closure must write exactly 1 system row and 0 management rows");
+  assert.equal(closureActivities[0].kind, "system");
+  assert.equal(closureActivities[0].author_id, null);
+  assert.equal(closureActivities[0].created_at, closedRow.updated_at);
+
+  // Timestamp-matched conflict detection (SHOULD d): matches auto-close by (kind='system', created_at=updated_at).
+  const { rows: autoMatch } = await db.query<{ kind: string }>(
+    `select kind from public.user_ticket_activity
+     where ticket_id = $1 and kind = 'system' and created_at = $2::timestamptz
+     limit 1`,
+    [ticket.id, closedRow.updated_at],
+  );
+  assert.equal(autoMatch.length, 1);
+
+  // Reopen and close manually as managerA: updated_at advances to manual close timestamp, so timestamp-matched lookup returns 0.
+  await signIn(db, managerA);
+  await db.query("update public.user_tickets set status = 'En curso' where id = $1", [ticket.id]);
+  await db.query("update public.user_tickets set status = 'Cerrado' where id = $1", [ticket.id]);
+
+  await resetToAdmin(db);
+  const { rows: [manualClosed] } = await db.query<{ updated_at: string }>(
+    "select updated_at::text as updated_at from public.user_tickets where id = $1",
+    [ticket.id],
+  );
+  const { rows: manualMatch } = await db.query<{ kind: string }>(
+    `select kind from public.user_ticket_activity
+     where ticket_id = $1 and kind = 'system' and created_at = $2::timestamptz
+     limit 1`,
+    [ticket.id, manualClosed.updated_at],
+  );
+  assert.equal(manualMatch.length, 0, "manual closure must not be misattributed as automatic closure");
 });

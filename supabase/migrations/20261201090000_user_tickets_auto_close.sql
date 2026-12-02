@@ -35,24 +35,9 @@ create index if not exists user_tickets_resolved_auto_close_idx
 alter table public.user_ticket_activity
   alter column author_id drop not null;
 
-do $$
-declare
-  v_constraint record;
-begin
-  for v_constraint in
-    select conname
-    from pg_constraint
-    where conrelid = 'public.user_ticket_activity'::regclass
-      and contype = 'c'
-      and pg_get_constraintdef(oid) ilike '%kind%'
-  loop
-    execute format(
-      'alter table public.user_ticket_activity drop constraint if exists %I',
-      v_constraint.conname
-    );
-  end loop;
-end
-$$;
+alter table public.user_ticket_activity
+  drop constraint if exists user_ticket_activity_kind_check,
+  drop constraint if exists user_ticket_activity_author_kind_check;
 
 alter table public.user_ticket_activity
   add constraint user_ticket_activity_kind_check
@@ -244,6 +229,7 @@ revoke all on function private.fornexa_close_resolved_tickets(timestamptz)
 do $$
 begin
   if exists (select 1 from pg_roles where rolname = 'service_role') then
+    grant usage on schema private to service_role;
     grant execute on function private.fornexa_close_resolved_tickets(timestamptz) to service_role;
   end if;
 end

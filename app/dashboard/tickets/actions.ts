@@ -151,21 +151,21 @@ export async function manageTicket(id: string, expected: string, _: ActionResult
   if (!data) {
     const { data: current } = await supabase
       .from("user_tickets")
-      .select("status")
+      .select("status,updated_at")
       .eq("id", id)
       .eq("tenant_id", auth.tenantId)
       .maybeSingle();
     let latestKind: string | null = null;
     if (current?.status === ticketClosedStatus) {
-      const { data: latest } = await supabase
+      const { data: autoClose } = await supabase
         .from("user_ticket_activity")
         .select("kind")
         .eq("ticket_id", id)
-        .order("created_at", { ascending: false })
-        .order("id", { ascending: false })
+        .eq("kind", "system")
+        .eq("created_at", current.updated_at)
         .limit(1)
         .maybeSingle();
-      latestKind = latest?.kind ?? null;
+      latestKind = autoClose?.kind ?? "management";
     }
     return { error: ticketConflictMessage(current?.status, latestKind) };
   }
