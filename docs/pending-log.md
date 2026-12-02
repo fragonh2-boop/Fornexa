@@ -32,10 +32,18 @@ Registro persistente de trabajo abierto. Verificar siempre contra GitHub, CI, Su
 
 ## OPEN
 
+### 2026-12-01 — G3/G4 locales: preparación sin publicación
+
+- Delta local sobre #164/7cf09f0, preservando el trabajo de Claude. Unificación de guardas de los dos arneses E2, versión obligatoria y regresiones; seguimiento público y técnico conciliado. Pasaron focales 26/26, web 483/483, tipos, lint, build, gate del Memorándum y PG17.12 real. El recibo local vincula los resultados y el dictamen independiente al SHA final. La preparación local no satisface la publicación, CI ni cierre productivo del repositorio.
+- Residual heredado de runtime: su reset de public deja objetos privados de Muelles y el segundo replay sobre la misma base falla al recrear un índice. Los dos replays verificados usan bases sintéticas vacías; no se certifica repetición in situ. La contingencia pasó dos ejecuciones consecutivas en la misma base. Preservar el diagnóstico antes de asignar un delta separado.
+- La fuente de UI/API es #152 en main, no un desarrollo nuevo de #164. Mantener el recorrido autenticado completo de Fornexa como gate separado. El lote DATA150-WMS, captura certificada, rol/atomicidad y controles previos a activación siguen abiertos.
+- Preparación autorizada únicamente en el Mac: sin publicación, CI remota ni ejecución cloud. G1/G2 de #164 conservan la evidencia de su autor y requieren revisión independiente; no se declaran cerrados por esta actualización documental.
+
+
 ### 2026-11-27 — Seguimiento del ensayo nativo A2/E2
 
 - Supabase de pruebas disponible y 48 fuentes aplicadas. Verificados el esquema, RLS, permisos y rollback reversible con restauración exacta de C3. Se agruparon 22 fuentes en una operación; la reconciliación exacta del historial productivo queda pendiente.
-- La recuperación HU con datos sintéticos ya quedó verificada en Supabase. Auth y REST autenticados verificaron lectura propia, aislamiento y bloqueo de escritura directa. Quedan el flujo completo de Fornexa, la revisión de la candidata y los controles previos a cualquier activación productiva. En A2 se reconciliaron por contenido 43 entradas, con salvedades documentadas en el núcleo operativo y C3. E1 carece de cuerpo SQL en su entrada; su procedencia se corroboró con la huella del fichero y el workflow productivo exitoso 39058667435. Sigue pendiente atribuir la resincronización histórica CMR y revisar la propuesta de conciliación.
+- La recuperación HU con datos sintéticos ya quedó verificada en Supabase. Auth y REST autenticados verificaron lectura propia, aislamiento y bloqueo de escritura directa. Quedan el flujo completo de Fornexa, la revisión de la candidata y los controles previos a cualquier activación productiva. En A2 el manifiesto reproducible de #164 clasifica 44 entradas frente a 48 fuentes por nombre; separa identidad de bytes y diferencias, sin certificar por tamaño ni por nombre la equivalencia por tokens. Las salvedades del núcleo operativo y C3 requieren su evidencia propia. E1 carece de cuerpo SQL en su entrada; su procedencia se corroboró con la huella del fichero y el workflow productivo exitoso 39058667435. Sigue pendiente atribuir la resincronización histórica CMR y revisar la propuesta de conciliación.
 
 ### 2026-11-26 — Soporte: verificación autenticada
 
@@ -48,7 +56,7 @@ Registro persistente de trabajo abierto. Verificar siempre contra GitHub, CI, Su
 
 ### 2026-11-26 — A2: reconciliación del historial de migraciones
 
-- #156 y #148 siguen en borrador. #156 tiene abierto MUST-156-1: el recibo marca como reproducida la cadena productiva completa cuando el ensayo cubrió 14 migraciones. El resultado de CI acredita ese subconjunto. Corregir y volver a verificar el recibo en la candidata que se someta a revisión. #150 ya está integrado y la nueva captura productiva queda pendiente de su revisión y autorización específicas.
+- #156 y #148 siguen en borrador. #162 corrigió el alcance y los bytes del recibo de 14 migraciones, y la corrección está incorporada en esta candidata. El recibo original de CI647 conserva su límite histórico. #156 tiene un HEAD nuevo cuya CI y composición aún deben acreditarse; no se hereda la revisión ni la CI del padre. #150 ya está integrado y la nueva captura productiva queda pendiente de su revisión y autorización específicas.
 
 ### 2026-11-26 — CMR: validación compartida de emisión
 

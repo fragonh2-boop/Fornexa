@@ -132,7 +132,7 @@ function fakeDriver(serverDatabase: string) {
     async end() { calls.push("end"); }
     async query(sql: string) {
       calls.push(sql);
-      if (/current_database\(\)/.test(sql)) return { rows: [{ db: serverDatabase }] };
+      if (/current_database\(\)/.test(sql)) return { rows: [{ db: serverDatabase, port: 5432, version: "PostgreSQL 17.12 (fake)", version_num: "170012" }] };
       return { rows: [{ version: "PostgreSQL 17 (fake)" }] };
     }
   }
@@ -186,7 +186,7 @@ test("MUST-G5: the statement that drops schemas carries its own server-side guar
           dropSql = sql;
           throw new Error("STOP_AT_DROP");
         }
-        if (/current_database\(\)/.test(sql)) return { rows: [{ db: "fornexa_e2_test" }] };
+        if (/current_database\(\)/.test(sql)) return { rows: [{ db: "fornexa_e2_test", port: 5432, version: "PostgreSQL 17.12 (fake)", version_num: "170012" }] };
         return { rows: [{ version: "PostgreSQL 17.0 (fake)" }] };
       }
     }

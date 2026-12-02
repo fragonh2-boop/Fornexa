@@ -8,6 +8,7 @@
 
 import assert from "node:assert/strict";
 import { runE2RegressionCases } from "./e2-regression-cases.mjs";
+import { assertDisposableTarget, disposableConnectionConfig, assertDisposableServer, disposableDropGuardSql, clearPgRoutingOverrides } from "./disposable-pg-target.mjs";
 import crypto from "node:crypto";
 import { readFile, writeFile, mkdir, readdir } from "node:fs/promises";
 import { resolve, dirname } from "node:path";
@@ -50,32 +51,8 @@ export function getE2ExpectedCases(clientType = "pg-socket") {
 
 export const E2_HARNESS_EXPECTED_CASES = getE2ExpectedCases("pg-socket");
 
-export function validateIsolation({ host, database } = {}) {
-  const allowedHosts = ["127.0.0.1", "localhost", "::1"];
-  const forbiddenDatabases = [
-    "postgres",
-    "production",
-    "prod",
-    "defaultdb",
-    "fornexa",
-    "fornexa_prod",
-    "supabase",
-    "supabase_admin",
-  ];
-
-  if (!host || typeof host !== "string" || !allowedHosts.includes(host.trim().toLowerCase())) {
-    throw new Error(
-      `[SECURITY_FATAL MUST-5] Target host '${host}' is NOT a local loopback address (${allowedHosts.join(
-        ", ",
-      )}). Aborting execution to prevent DDL on non-isolated hosts.`,
-    );
-  }
-
-  if (!database || typeof database !== "string" || forbiddenDatabases.includes(database.trim().toLowerCase())) {
-    throw new Error(
-      `[SECURITY_FATAL MUST-5] Target database '${database}' is forbidden. A dedicated disposable test database is required. Aborting.`,
-    );
-  }
+export function validateIsolation(target = {}, env = process.env) {
+  assertDisposableTarget(target, env, { requireConfirmation: false });
 }
 
 export async function validateDisposableDatabase(dbClient, type) {
@@ -106,22 +83,24 @@ export async function runE2Harness(options = {}) {
   let db = options.db || null;
   let clientType = options.clientType || (options.db ? "pg-socket" : "pglite-wasm");
   let config = options.config || null;
-  let pgDriver = null;
+  let pgDriver = options.pgDriver || null;
+  const env = { ...process.env, ...options.env };
+  const realRequested = env.USE_REAL_POSTGRES === "true" || Boolean(env.PGPORT);
+  if (!db && !realRequested && env.REQUIRE_PG17 === "true") {
+    throw new Error("PostgreSQL 17 certification requires a real disposable server, not PGlite.");
+  }
 
   if (!db) {
-    if (process.env.USE_REAL_POSTGRES === "true" || process.env.PGPORT) {
-      pgDriver = (await import("pg")).default;
-      config = {
-        host: process.env.PGHOST || "127.0.0.1",
-        port: Number(process.env.PGPORT || 5432),
-        user: process.env.PGUSER || "postgres",
-        password: process.env.PGPASSWORD || "testpassword123",
-        database: process.env.PGDATABASE || "fornexa_e2_test",
-      };
-      validateIsolation(config);
-      console.log(`[MUST-5] Host and database isolation validated: host=${config.host}, database=${config.database}`);
+    if (realRequested) {
+      config = disposableConnectionConfig(env, { requireConfirmation: false });
+      pgDriver = pgDriver || (await import("pg")).default;
       db = new pgDriver.Client(config);
-      await db.connect();
+      try {
+        await db.connect();
+      } catch (error) {
+        await db.end?.();
+        throw error;
+      }
       clientType = "pg-socket";
     } else {
       const { PGlite } = await import("@electric-sql/pglite");
@@ -141,20 +120,34 @@ export async function runE2Harness(options = {}) {
     return Array.isArray(res) ? (res.at(-1) || { rows: [] }) : res;
   }
 
-  const versionRes = await db.query("select version() as ver;");
-  const pgVersion = versionRes?.rows?.[0]?.ver || "PostgreSQL (mock/synthetic)";
-  console.log(`[WMS E2 Runtime] Engine initialized (${clientType}). Version: ${pgVersion}`);
-
-  if (clientType === "pg-socket" && process.env.REQUIRE_PG17 === "true") {
-    assert.match(pgVersion, /^PostgreSQL 17\./, "PostgreSQL 17 certification required by environment");
+  let pgVersion;
+  if (clientType === "pg-socket") {
+    try {
+      clearPgRoutingOverrides();
+      validateIsolation(config ?? {}, env);
+      pgVersion = await assertDisposableServer(db, config, env);
+      await validateDisposableDatabase(db, clientType);
+    } catch (error) {
+      await db.end?.();
+      throw error;
+    }
+  } else {
+    if (env.REQUIRE_PG17 === "true") {
+      await db.close?.();
+      throw new Error("PostgreSQL 17 certification requires a real disposable server, not PGlite.");
+    }
+    const versionRes = await db.query("select version() as ver;");
+    pgVersion = versionRes?.rows?.[0]?.ver || "PostgreSQL (mock/synthetic)";
   }
-
-  await validateDisposableDatabase(db, clientType);
+  console.log("[WMS E2 Runtime] Engine initialized (" + clientType + "). Version: " + pgVersion);
 
   // ── 1. Setup Platform Infrastructure Prerequisites ──
   console.log("[WMS E2 Runtime] Initializing disposable platform schemas and synthetic marker...");
   await runSql(`
-    drop schema if exists public cascade;
+    do $$ begin
+      ${clientType === "pg-socket" ? disposableDropGuardSql(config, env) : ""}
+      drop schema if exists public cascade;
+    end $$;
     create schema public;
     create table public.fornexa_synthetic_test_marker (
       created_at timestamptz default now(),
@@ -1251,7 +1244,10 @@ export async function runE2Harness(options = {}) {
     git_head_sha: process.env.HEAD_SHA || process.env.GITHUB_SHA || null,
     github_run_id: process.env.GITHUB_RUN_ID || null,
     github_ref: process.env.GITHUB_REF || null,
-    certification_scope: "Candidate Git migration chain through E2 core & RPC with disposable PostgreSQL 17 relational execution",
+    certification_scope: clientType === "pg-socket"
+      ? "Candidate Git migration chain through E2 core & RPC with disposable PostgreSQL relational execution"
+      : "In-process PGlite WASM sandbox; not PostgreSQL 17 relational certification",
+    target_guard: { database: config?.database ?? null, port: config?.port ?? null, pg17_required: env.REQUIRE_PG17 === "true" },
     rls_certified: true,
     security_evidence: {
       setup_role: "postgres (superuser)",
@@ -1290,7 +1286,7 @@ export async function runE2Harness(options = {}) {
     case_registry: E2_HARNESS_EXPECTED_CASES,
     case_results: caseResults,
     regression_results: regressionResults,
-    verification_inputs: await Promise.all(["scripts/wms/verify-e2-postgres.mjs", "scripts/wms/e2-regression-cases.mjs"].map(async (file) => ({
+    verification_inputs: await Promise.all(["scripts/wms/verify-e2-postgres.mjs", "scripts/wms/e2-regression-cases.mjs", "scripts/wms/disposable-pg-target.mjs"].map(async (file) => ({
       file, sha256: crypto.createHash("sha256").update(await readFile(resolve(ROOT, file))).digest("hex"),
     }))),
     summary: {

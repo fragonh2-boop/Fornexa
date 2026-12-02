@@ -9,6 +9,8 @@ import assert from "node:assert/strict";
 import { splitSqlStatements } from "./sql-statements.mjs";
 export { splitSqlStatements } from "./sql-statements.mjs";
 import { buildE2RecoverySql } from "./build-e2-recovery.mjs";
+import { disposableConnectionConfig, assertDisposableServer, disposableDropGuardSql } from "./disposable-pg-target.mjs";
+export { assertDisposableTarget, DISPOSABLE_DATABASES, LOOPBACK_HOSTS, DESTRUCTIVE_CONFIRM_ENV, DESTRUCTIVE_CONFIRM_TOKEN } from "./disposable-pg-target.mjs";
 import { c3ActionSnapshot, verifyHuC3Recovery } from "./verify-e2-hu-c3-recovery.mjs";
 import crypto from "node:crypto";
 import { readFile, writeFile, readdir } from "node:fs/promises";
@@ -41,28 +43,6 @@ export function stripExteriorTx(sql) {
   };
 }
 
-// MUST-G5: this harness drops every non-system schema of the database it connects to.
-// It may only ever run against a disposable, loopback-only database, and only when the
-// caller states that intent explicitly. Every check fails closed, before the first query.
-export const DISPOSABLE_DATABASES = Object.freeze(["fornexa_e2_test", "fornexa_apply_test", "fornexa_test"]);
-export const LOOPBACK_HOSTS = Object.freeze(["127.0.0.1", "localhost", "::1"]);
-export const DESTRUCTIVE_CONFIRM_ENV = "FORNEXA_DISPOSABLE_DB_CONFIRM";
-export const DESTRUCTIVE_CONFIRM_TOKEN = "DROP_ALL_SCHEMAS_ON_DISPOSABLE_DB";
-
-export function assertDisposableTarget({ host, database } = {}, env = process.env) {
-  const h = typeof host === "string" ? host.trim().toLowerCase() : "";
-  const d = typeof database === "string" ? database.trim() : "";
-  if (!LOOPBACK_HOSTS.includes(h)) {
-    throw new Error(`[SECURITY_FATAL MUST-G5] Host '${host}' is not loopback (${LOOPBACK_HOSTS.join(", ")}). Refusing destructive harness.`);
-  }
-  if (!DISPOSABLE_DATABASES.includes(d)) {
-    throw new Error(`[SECURITY_FATAL MUST-G5] Database '${database}' is not in the disposable allowlist (${DISPOSABLE_DATABASES.join(", ")}). Refusing destructive harness.`);
-  }
-  if (env[DESTRUCTIVE_CONFIRM_ENV] !== DESTRUCTIVE_CONFIRM_TOKEN) {
-    throw new Error(`[SECURITY_FATAL MUST-G5] ${DESTRUCTIVE_CONFIRM_ENV} must equal ${DESTRUCTIVE_CONFIRM_TOKEN} to run a harness that drops all schemas.`);
-  }
-}
-
 export async function runContingencyHarness(options = {}) {
   const receiptPath = resolve(ROOT, "docs/verification/receipt-e2-dbfirst-contingency-pg17.json");
   const pgliteReceiptPath = resolve(ROOT, "docs/verification/receipt-e2-dbfirst-contingency-pglite.json");
@@ -70,32 +50,26 @@ export async function runContingencyHarness(options = {}) {
   let db = null;
   let clientType = "pglite-wasm";
   let pgVersion = "";
+  let config = null;
+  const env = { ...process.env, ...options.env };
 
-  const useRealPostgres = options.useRealPostgres || process.env.USE_REAL_POSTGRES === "true";
+  const useRealPostgres = options.useRealPostgres || env.USE_REAL_POSTGRES === "true";
+  if (!useRealPostgres && env.REQUIRE_PG17 === "true") {
+    throw new Error("PostgreSQL 17 certification requires a real disposable server, not PGlite.");
+  }
 
   if (useRealPostgres) {
     const pgDriver = options.pgDriver || (await import("pg")).default;
-    const config = {
-      host: process.env.PGHOST || "127.0.0.1",
-      port: Number(process.env.PGPORT) || 5432,
-      user: process.env.PGUSER || "postgres",
-      password: process.env.PGPASSWORD || "synthetic-ci-password",
-      database: process.env.PGDATABASE || "fornexa_e2_test",
-    };
-    assertDisposableTarget(config, options.env || process.env);
-    db = new pgDriver.Client(config);
-    await db.connect();
+    config = disposableConnectionConfig(env);
     clientType = "pg-socket";
-    // Second layer: the server itself must confirm it is a disposable database
-    // (guards against DNS/port-forward/pooler aliasing a loopback host to a real one).
-    const dbRes = await db.query("select current_database() as db;");
-    const serverDb = dbRes.rows[0]?.db;
-    if (!DISPOSABLE_DATABASES.includes(serverDb)) {
+    db = new pgDriver.Client(config);
+    try {
+      await db.connect();
+      pgVersion = await assertDisposableServer(db, config, env);
+    } catch (error) {
       await db.end?.();
-      throw new Error(`[SECURITY_FATAL MUST-G5] Server reports current_database()='${serverDb}', not a disposable database. Refusing destructive harness.`);
+      throw error;
     }
-    const vRes = await db.query("select version();");
-    pgVersion = vRes.rows[0].version;
     console.log(`[E2 Contingency] Connected to real PostgreSQL: ${pgVersion}`);
   } else {
     const { PGlite } = await import("@electric-sql/pglite");
@@ -121,9 +95,7 @@ export async function runContingencyHarness(options = {}) {
   // current_database() itself, so the destructive statement can never run detached from its guard.
   // PGlite is an in-process sandbox with nothing to protect, so the check applies to sockets only.
   const serverSideDropGuard = clientType === "pg-socket"
-    ? `if current_database() not in (${DISPOSABLE_DATABASES.map((d) => `'${d}'`).join(", ")}) then
-        raise exception '[SECURITY_FATAL MUST-G5] Refusing schema reset on non-disposable database %', current_database();
-      end if;`
+    ? disposableDropGuardSql(config, env)
     : "";
   await runSql(`
     do $$
@@ -690,7 +662,8 @@ export async function runContingencyHarness(options = {}) {
     receipt_version: "1.0.0",
     engine: clientType,
     pg_version: pgVersion,
-    platform: clientType === "pg-socket" ? "disposable-ci-postgresql-17" : "pglite-wasm-sandbox",
+    platform: clientType === "pg-socket" ? "disposable-ci-postgresql-" + pgVersion.match(/^PostgreSQL (\d+)/)?.[1] : "pglite-wasm-sandbox",
+    target_guard: { database: config?.database ?? null, port: config?.port ?? null, pg17_required: env.REQUIRE_PG17 === "true" },
     timestamp: new Date().toISOString(),
     status: "SUCCESS",
     execution_sha: process.env.GITHUB_SHA || null,
@@ -698,6 +671,10 @@ export async function runContingencyHarness(options = {}) {
     github_ref: process.env.GITHUB_REF || null,
     contingency_target: "WMS E2 DB-First Split-Transaction Failure & Rollback Reversibility",
     source_artifacts: {
+      target_guard: {
+        file: "scripts/wms/disposable-pg-target.mjs",
+        source_sha256: sha256(await readFile(resolve(ROOT, "scripts/wms/disposable-pg-target.mjs"), "utf8")),
+      },
       core: {
         file: "supabase/migrations/20261024120000_wms_e2_replenishment_core.sql",
         source_sha256: coreSourceSha,
