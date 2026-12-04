@@ -92,6 +92,12 @@ jobs:
       - name: Install web dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Validate ACE pilot tools
+        run: |
+          node tools/ace/context-inventory.mjs --self-test
+          node tools/ace/context-graph.mjs --self-test
+          node tools/ace/context-budget.mjs --self-test
+
       - name: Typecheck web
         run: pnpm typecheck
 
