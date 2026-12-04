@@ -44,3 +44,7 @@ The next safe action is a local read-only benchmark and independent review of th
 ## Static graph prototype
 
 Run `node tools/ace/context-graph.mjs --self-test` after installing the existing locked dependencies. Run `node tools/ace/context-graph.mjs 80fe5c9d6e5e9f125936f56baa23b3cfc45bb0b4 wms` (or `tms`, `mobile`) from the repository root. Uses the existing TypeScript AST parser and committed Git blobs; follows static local imports, root aliases and direct reverse test imports. Reports unresolved imports and dynamic expressions. Does not resolve every TypeScript/Expo configuration, SQL/RLS, runtime dependencies or all exports. No code text is emitted, but metadata may be sensitive; keep output local. Tests are included but not executed in this session. No actual token savings measured. Next: execute self-tests, validate against real module graphs, reconcile compact handoff and OPEN register, then benchmark provider usage. No production changes.
+
+## Compact checkpoint pilot
+
+ACE-CHECKPOINT-PILOT.md preserves the latest handoff section and the complete verbatim OPEN section at eebf0b2. Original combined character count: 165682; generated checkpoint: 3680 (97.78% smaller by character count). This is a historical snapshot, not verified live state, token savings, or permission to skip mandatory reads. Before adoption independently reconcile historical unresolved dependencies and verify against live sources. Existing documents and AGENTS.md remain unchanged.
