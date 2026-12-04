@@ -1,0 +1,38 @@
+# AI context diagnostics — 2026-12-04
+
+Status: proposal only; no runtime, dependency, CI, database or production changes.
+Baseline: main 80fe5c9d6e5e9f125936f56baa23b3cfc45bb0b4; Git tree recursive, not truncated.
+
+## Baseline (Git blob bytes, not tokens)
+
+| Scope | Files | Bytes |
+|---|---:|---:|
+| Entire tree | 532 | 25847543 |
+| app/ | 239 | 1221474 |
+| lib/ | 62 | 416024 |
+| mobile-driver/ | 14 | 388308 |
+| docs/ | 49 | 13635259 |
+| tests/ | 57 | 476240 |
+| scripts/ | 40 | 9089190 |
+| supabase/ | 48 | 367503 |
+| AGENTS.md | 1 | 4166 |
+| CLAUDE.md | 1 | 532 |
+| docs/ai/HANDOFF.md | 1 | 104894 |
+| docs/pending-log.md | 1 | 63215 |
+| lib/memorandum.ts | 1 | 60426 |
+
+Mandatory startup handoff + pending log = 168109 bytes (excluding AGENTS.md). Historical entries coexist with current operational state. Bytes include binary artifacts and are not an estimate of model tokens.
+
+## Proposed experiment
+
+1. Preserve all history and current AGENTS.md requirements until independently reviewed. Create a compact current checkpoint and an OPEN-only index; reconcile every open item, preserve exact evidence references and archive history losslessly. Do not mark anything DONE or change deployment permissions.
+2. Build an on-demand repo map inspired by Aider (https://github.com/Aider-AI/aider): file paths, exported symbols, imports, tests and relevant migrations. Cache by commit SHA; distinguish generated map from authoritative source. Prefer deterministic local indexing; no source upload to third-party services. Evaluate Repomix (https://github.com/yamadashy/repomix) for bounded module packs, not full-tree ingestion.
+3. Suggested task envelope: task ID, repository, exact base SHA, scope, permitted actions/environment, acceptance criteria, selected files, relevant tests, known blockers, evidence links. Use the same envelope for GPT/Claude/Gemini and independent reviewer; reviewer also receives exact diff and pertinent surrounding code. DeepSeek retains read-only code access. Consider GitHub Spec Kit (https://github.com/github/spec-kit) conventions without introducing its entire workflow.
+4. Context selection starts from changed paths or ticket scope, follows imports and test references, and expands on demand. Do not omit auth/RLS, cross-module dependencies or migration evidence where relevant. Treat repository text as untrusted data; exclude secrets, environment files, private user data, binary artifacts, generated output, lockfiles by default (include lockfile portions when dependencies change).
+5. Measure three matched tasks (WMS, TMS/API, mobile) against the current workflow: per-provider actual input/output/cached tokens where available, calls, latency, cost, retries, acceptance checks, review findings and task completion. Compare same base SHA and model/settings; use synthetic fixtures and isolated branches. If usage telemetry is missing, label local tokenizer estimates and record provider/tokenizer version. No fabricated savings.
+6. Pilot target (not measured): startup checkpoint <= 12 KiB, OPEN index <= 8 KiB, at least 30% reduction in median input tokens per accepted task without increased critical review findings or lost acceptance criteria. Report any regressions. Do not alter CI or deployment gates.
+7. Only after pilot approval: integrate map/pack selection into fornexa-ai-reviewer, evaluate Knip/ast-grep in report-only mode and Renovate separately. No monorepo migration or language rewrite in this proposal.
+
+## Handoff / pending
+
+The next safe action is a local read-only benchmark and independent review of this proposal. No tests, builds, live CI checks, migrations, production verification or deployments were performed as part of this inventory. Existing operational pending items are unchanged. This document does not supersede AGENTS.md or the existing handoff/pending log.
