@@ -36,3 +36,7 @@ Mandatory startup handoff + pending log = 168109 bytes (excluding AGENTS.md). Hi
 ## Handoff / pending
 
 The next safe action is a local read-only benchmark and independent review of this proposal. No tests, builds, live CI checks, migrations, production verification or deployments were performed as part of this inventory. Existing operational pending items are unchanged. This document does not supersede AGENTS.md or the existing handoff/pending log.
+
+## Metadata-only prototype (2026-12-04)
+
+`node tools/ace/context-inventory.mjs --self-test` tests the parser and path exclusions with synthetic inputs. `node tools/ace/context-inventory.mjs 80fe5c9d6e5e9f125936f56baa23b3cfc45bb0b4` inventories a committed tree locally without reading file contents, calling APIs or modifying the checkout. The initial GitHub tree analysis identified 370 extension/path-eligible files (2,375,470 bytes), including WMS 20 (379,524 bytes), TMS 30 (198,057 bytes), mobile 14 (121,574 bytes). Groups can overlap; prototype has additional sensitive-path and symlink exclusions, so rerun locally before comparing. This is a seed list, not a complete dependency graph or a token benchmark. Never send these seed lists alone as sufficient implementation/review context. Next: resolve TypeScript imports and aliases, explicitly include auth/RLS, tests and relevant SQL, and measure provider usage on matched synthetic tasks. No provider traffic or runtime deployment authorized by this proposal.
