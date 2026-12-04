@@ -3,6 +3,11 @@
 This file is the portable source of truth for resuming FORNEXA work. Verify live GitHub, CI, Supabase, Vercel and Slack state before acting. Historical detail remains available in Git history, `docs/pending-log.md`, verification notes and the public Memorandum.
 
 
+## 2026-12-04 — ACE: validación automática del piloto
+
+- PR #166, rama `codex/ai-context-diagnostics`, base `80fe5c9`. CI general de `8c04d09` SUCCESS (47364955488); no acredita self-tests ACE. `ab7d54c` añade ejecución de inventory, graph y budget self-tests a CI. Verificación del nuevo HEAD pendiente.
+- Checkpoint compacto experimental preservado; AGENTS.md y las lecturas originales siguen vigentes. Sin cambios runtime, SQL, dependencias o despliegue. Pendiente benchmark de tokens, cobertura de dependencias y seguridad, revisión independiente e integración multi-IA. Véase `docs/ai/CONTEXT-DIAGNOSTICS.md` y OPEN de pending-log.
+
 ## 2026-11-26 — Reconciliación de pendientes de despliegue
 
 - Base `28407d7`, confirmada en GitHub main, CI verde y Vercel Production READY en fornexasc.com. Se registra el cierre de despliegue de soporte #159/#160, la integración de auditoría #150 y el cambio de flujo CI de C3 #142. Permanecen pendientes la recepción real del correo, las pruebas de soporte y C3 con sesión y la nueva captura de auditoría.
