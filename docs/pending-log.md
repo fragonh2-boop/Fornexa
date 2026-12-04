@@ -5,6 +5,12 @@ Registro persistente de trabajo abierto. Verificar siempre contra GitHub, CI, Su
 
 ## OPEN
 
+### 2026-12-04 — ACE: piloto de eficiencia de contexto (PR #166)
+
+- Rama `codex/ai-context-diagnostics`. Inventario, grafo estático, checkpoint piloto y presupuesto de manifiesto codificados. CI general del commit `8c04d09`: SUCCESS (run 47364955488). El commit `ab7d54c` incorpora los tres self-tests a CI sin retirar controles existentes; resultado de ese nuevo paso pendiente de verificar.
+- Siguiente: validar CI exact-HEAD, resolver omisiones y dependencias de seguridad, ejecutar benchmark reproducible con tareas sintéticas y medir tokens reales cuando haya telemetría autorizada. Mantener el handoff y registro originales obligatorios hasta revisión independiente. No activar integraciones, fusionar ni desplegar este piloto sin los gates aplicables.
+
+
 ### 2026-11-26 — Soporte: verificación autenticada
 
 - Con el buzón nuevo ya desplegado, falta crear un ticket con una sesión real y confirmar que el aviso de Resend llega con número, título, hora de Madrid y archivos. Comprobar también la lectura y descarga por solicitante y soporte y la denegación a usuarios sin acceso.
