@@ -18,8 +18,8 @@ export type MemorandumPending = {
   state: "Por definir" | "Pendiente" | "En seguimiento";
 };
 
-export const memorandumUpdatedAt = "26 nov 2026";
-export const memorandumCommitCoverage = 688;
+export const memorandumUpdatedAt = "1 dic 2026";
+export const memorandumCommitCoverage = 762;
 
 export const memorandumPending: MemorandumPending[] = [
   {
@@ -32,21 +32,21 @@ export const memorandumPending: MemorandumPending[] = [
   {
     area: "Funcional",
     title: "Reposición automática — entrada por fases",
-    summary: "La interfaz y las operaciones de reposición automática se preparan apagadas por defecto. Su activación queda pendiente del ensayo aislado, la verificación de base de datos y la comprobación funcional. Las operaciones actuales de almacén conservan su disponibilidad.",
+    summary: "La interfaz y la API de reposición automática ya están integradas en la aplicación principal y permanecen apagadas por defecto. La recuperación compatible se ensaya conservando palés, existencias y trazabilidad. Su integración, verificación de base de datos y comprobación funcional siguen pendientes antes de activar. Las operaciones actuales de almacén conservan su disponibilidad.",
     priority: "Ahora",
     state: "En seguimiento",
   },
   {
     area: "Técnico",
     title: "Verificación y publicación de evidencias de auditoría",
-    summary: "La candidata amplía las comprobaciones de conexión y de publicación de evidencias, con pruebas de aceptación y rechazo. Sigue pendiente de revisión independiente; su preparación no acredita una nueva auditoría de producción.",
+    summary: "El ejecutor de auditoría revisado está integrado en la rama principal, con comprobaciones de conexión y publicación de evidencias. El refuerzo del aislamiento de los ensayos de recuperación ha superado la revisión local y dos ejecuciones en PostgreSQL desechable; sigue pendiente de integración. Su publicación de pruebas se prepara con los despliegues automáticos de esa rama desactivados. La captura oficial todavía no se ha ejecutado; la integración del conjunto de Almacenes sigue su validación independiente.",
     priority: "Ahora",
     state: "En seguimiento",
   },
   {
     area: "Funcional",
     title: "Almacenes — reglas de reposición, propuestas y lote sintético (E2 / F4 / F5)",
-    summary: "El núcleo operativo de Almacenes (recepción con chequeo en playa, ubicación dirigida, reservas por línea, picking con rotación FIFO/LIFO/FEFO, recursos, políticas jerárquicas y control de etiqueta, estado, peso y volumen antes de la carga) ya está implementado y su migración E1 aplicada y verificada en producción, con los 30 códigos de rechazo acreditados mediante ensayo transaccional y sonda con pre/postestado medido y diagnóstico explícito de fixtures ausentes (SHOULD-1 y robustez M5 verificados en producción). La migración C-3 está aplicada y el código de aplicación está desplegado en producción tras revisión independiente. Admite el peso y volumen vigentes y editables de SGA y las reposiciones de distintas órdenes hacia una misma ubicación, respetando el saldo reservado compartido. La verificación funcional autenticada en producción sigue pendiente; el despliegue no acredita por sí solo el recorrido completo de controles de estado y carga. Quedan pendientes la entrega E2 (reglas de reposición min/max y consolidación en cola), la carga del lote sintético de escenarios de almacén y la verificación funcional punto a punto en producción.",
+    summary: "El núcleo operativo de Almacenes (recepción con chequeo en playa, ubicación dirigida, reservas por línea, picking con rotación FIFO/LIFO/FEFO, recursos, políticas jerárquicas y control de etiqueta, estado, peso y volumen antes de la carga) ya está implementado y su migración E1 aplicada y verificada en producción, con los 30 códigos de rechazo acreditados mediante ensayo transaccional y sonda con pre/postestado medido y diagnóstico explícito de fixtures ausentes (SHOULD-1 y robustez M5 verificados en producción). La migración C-3 está aplicada y el código de aplicación está desplegado en producción tras revisión independiente. Admite el peso y volumen vigentes y editables de SGA y las reposiciones de distintas órdenes hacia una misma ubicación, respetando el saldo reservado compartido. La verificación funcional autenticada en producción sigue pendiente; el despliegue no acredita por sí solo el recorrido completo de controles de estado y carga. La corrección E2 de capacidad, preservación de palés y cancelación por merma con reservas compartidas ha superado la revisión independiente y está incorporada a la candidata de integración. El conjunto final sigue pendiente de validación y revisión antes de su entrega. El código de interfaz y API de E2 ya se integró en la aplicación principal, con la activación deshabilitada. La candidata actual prepara sus migraciones, recuperación y pruebas de 21 escenarios; siguen pendientes la validación del conjunto y el recorrido autenticado completo de Fornexa. Quedan pendientes la carga del lote sintético de escenarios de almacén y la verificación funcional punto a punto en producción.",
     priority: "Ahora",
     state: "En seguimiento",
   },
@@ -81,7 +81,7 @@ export const memorandumPending: MemorandumPending[] = [
   {
     area: "Técnico",
     title: "A2 — reproducibilidad de migraciones",
-    summary: "La fuente versionada ya recuperó el requisito de unicidad que existe en producción. Un contraste que preserva literales y cuerpos de funciones clasificó los 32 pares compartidos en la captura registrada. Los tests reproducen el lado Git, pero no verifican de nuevo el SQL remoto ni el estado vivo de producción. A2 sigue abierto: faltan preparar la reconciliación no productiva y ejecutar un replay controlado antes de plantear cualquier alineación del historial.",
+    summary: "La preparación de auditoría clasifica 44 entradas históricas frente a 48 fuentes versionadas. Distingue la identidad de bytes de las diferencias de tamaño y de las comparaciones todavía pendientes. El ensayo agrupado en un entorno aislado no reproduce por sí solo la secuencia completa del historial. A2 sigue abierto y conserva su revisión independiente antes de cualquier alineación.",
     priority: "Ahora",
     state: "En seguimiento",
   },
@@ -214,6 +214,33 @@ export const memorandumPending: MemorandumPending[] = [
 ];
 
 export const memorandumReleases: MemorandumRelease[] = [
+  {
+    version: "2026.12.01-1",
+    date: "1 dic 2026",
+    surface: ["Plataforma"],
+    title: "Almacenes — preparación de los ensayos y su seguimiento",
+    purpose: "Unificar la validación de los entornos de ensayo y ajustar el seguimiento al alcance realmente preparado.",
+    outcome: "Preparación local de las comprobaciones previas de los ensayos y actualización del seguimiento de Almacenes. Conserva el trabajo previo de auditoría y recuperación. Siguen pendientes su publicación y la revisión del conjunto; esta preparación no activa las operaciones de reposición ni acredita el recorrido autenticado completo.",
+    status: "Canal interno",
+  },
+  {
+    version: "2026.10.23-5",
+    date: "23 oct 2026",
+    surface: ["Web", "Plataforma"],
+    title: "Almacenes — implementación runtime de reposición interna preventiva y dinámica (E2)",
+    purpose: "Implementar el motor de reposición interna de almacén con cálculo determinista de déficit, propuestas, reservas HELD, rotación y ciclo de vida de tareas.",
+    outcome: "Implementadas y subsanadas las migraciones DDL y RPC para reglas de reposición (min/max, reorder, consolidación YES/NO/BY_BATCH), ciclo de vida de propuestas (DRAFT, APPROVED, REJECTED, EXECUTED, CANCELLED), reservas HELD en stock_reservations, tareas READY en warehouse_tasks, deduplicación de plazas por target_hu_id, rotación determinista FIFO/FEFO/LIFO con preservación inmutable de received_at, cancelación atómica en Paso 4 por merma sin unhandled RAISE, control de roles de planificación y ejecución y suite de 21 pruebas acumulativas bajo migraciones reales cubriendo E2-130 a E2-150. La interfaz y la API se integraron previamente en la aplicación principal y permanecen deshabilitadas; no se atribuyen a este delta de migraciones.",
+    status: "Preproducción",
+  },
+  {
+    version: "2026.10.23-4",
+    date: "23 oct 2026",
+    surface: ["Plataforma"],
+    title: "Saneamiento de baseline Supabase Preview (customs_messages y customs_events tenant_id)",
+    purpose: "Reparar la discrepancia histórica de baseline en Supabase Preview incorporando tenant_id en customs_messages y customs_events con preservación inmutable del ledger y auditoría literal-safe.",
+    outcome: "Resolución de error SQLSTATE 42703 en políticas RLS de customs, validación exhaustiva de 85 sentencias Git vs 83 remotas con disparidad autorizada y cobertura de pruebas unitarias negativas fail-closed. Nota cronológica: la release se formaliza bajo la serie 2026.10.23 por contrato de trazabilidad de la suite, e incorpora el snapshot histórico importado del 24-oct-2026, sin run identificado y con procedencia de captura sin certificar.",
+    status: "Preproducción",
+  },
   {
     version: "2026.10.23-3",
     date: "23 oct 2026",
