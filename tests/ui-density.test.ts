@@ -197,8 +197,13 @@ test("responsive WMS: rejillas contenidas y sin desborde en pantallas estrechas"
   assert.match(wmsCss, /\.policyGrid\s*\{[\s\S]*grid-template-columns:\s*1fr/, "@media estrecho debe colapsar .policyGrid a 1 columna");
   assert.match(wmsCss, /\.panelHead\s*>\s*\.badge[\s\S]*white-space:\s*normal/, "el resumen de política debe poder partir líneas en móvil");
 
+  const wmsActionsBody = ruleBody(wmsCss, '.page > header > div:has([id="wms-wh-select"])');
+  assert.match(wmsActionsBody, /flex:\s*0\s+1\s+auto/, "el contenedor de acciones en Almacenes debe poder contraerse");
+  assert.match(wmsActionsBody, /min-width:\s*0/, "el contenedor de acciones en Almacenes debe admitir min-width: 0");
+  assert.match(wmsActionsBody, /max-width:\s*100%/, "el contenedor de acciones en Almacenes debe limitar max-width: 100%");
+
   const screenCss = source("app/components/screen.module.css");
   const actionsBody = ruleBody(screenCss, ".actions{");
-  assert.match(actionsBody, /min-width:\s*0/, ".actions debe admitir min-width: 0");
-  assert.match(actionsBody, /max-width:\s*100%/, ".actions debe limitar max-width: 100%");
+  assert.match(actionsBody, /flex:\s*0\s+0\s+auto/, "el CSS compartido .actions debe permanecer intacto");
+  assert.doesNotMatch(actionsBody, /min-width:\s*0/, "el CSS compartido .actions no debe mutar fuera de WMS");
 });

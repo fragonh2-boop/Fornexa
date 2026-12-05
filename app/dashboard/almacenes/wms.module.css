@@ -5,6 +5,12 @@
   min-width: 0;
 }
 
+.page > header > div:has([id="wms-wh-select"]) {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+}
+
 .panel {
   display: grid;
   grid-template-columns: minmax(0, 1fr);

@@ -9,7 +9,7 @@
 .title{max-width:none;margin:8px 0 0;color:var(--ui-text);font-size:var(--ui-title-size);line-height:1.05;letter-spacing:-.03em}
 .description{margin:0;color:var(--ui-muted);font-size:15px;line-height:1.5}
 .back{display:inline-block;margin-bottom:12px;color:var(--ui-accent);font-size:13px;font-weight:800}
-.actions{display:flex;align-items:center;justify-content:flex-end;gap:10px;flex:0 1 auto;min-width:0;max-width:100%}
+.actions{display:flex;align-items:center;justify-content:flex-end;gap:10px;flex:0 0 auto}
 .button{display:inline-flex;align-items:center;justify-content:center;min-height:calc(var(--ui-grid-cell-height,42px) - 2px);border:1px solid transparent;border-radius:var(--ui-button-radius);padding:var(--ui-button-padding);font:inherit;font-size:14px;font-weight:800;line-height:1.1;white-space:nowrap;text-decoration:none;cursor:pointer}
 .primary{color:#ffffff;background:var(--ui-accent);border-color:var(--ui-accent)}
 .primary:hover{background:#004f7a;border-color:#004f7a}
@@ -35,7 +35,7 @@
 .panel{min-width:0;padding:var(--ui-panel-padding);border:1px solid rgba(18,32,52,.11);border-radius:var(--ui-panel-radius);background:var(--ui-surface)}
 @media(max-width:1150px){.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:1100px){.header{flex-wrap:wrap;align-items:flex-start}.actions{justify-content:flex-start}}
-@media(max-width:760px){.metricText{font-size:22px}.header{flex-direction:column;gap:18px}.title{font-size:32px}.actions{width:100%;min-width:0;max-width:100%;flex-wrap:wrap}.metrics{grid-template-columns:1fr}.panel{padding:18px}}
+@media(max-width:760px){.metricText{font-size:22px}.header{flex-direction:column;gap:18px}.title{font-size:32px}.actions{width:100%;flex-wrap:wrap}.metrics{grid-template-columns:1fr}.panel{padding:18px}}
 .page{width:100%;min-width:0;max-width:100%;min-height:100vh;background:var(--ui-page-bg);color:var(--ui-text)}
 .pageContent{width:100%;min-width:0;max-width:100%;padding:var(--ui-page-padding,20px 26px 32px)}
 @media(max-width:760px){.pageContent{padding:25px 18px}}
