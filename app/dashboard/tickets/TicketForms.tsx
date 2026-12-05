@@ -3,8 +3,9 @@
 import { startTransition, useActionState, useEffect, useRef, useState, type ClipboardEvent, type FormEvent, type ReactNode } from "react";
 import Image from "next/image";
 import {
-  ticketAreas, ticketAttachmentCount, ticketAttachmentError, ticketAttachmentLimit,
-  ticketCategories, ticketPriorities, ticketScreenshotMarker, ticketScreenshotTypes, ticketStatuses,
+  isTicketLockedForFieldEdits, ticketAreas, ticketAttachmentCount, ticketAttachmentError, ticketAttachmentLimit,
+  ticketCategories, ticketClosedStatus, ticketPriorities, ticketResolvedStatus, ticketScreenshotMarker,
+  ticketScreenshotTypes, ticketStatuses,
 } from "@/lib/user-tickets";
 import { commentOnTicket, createTicket, manageTicket } from "./actions";
 import styles from "./tickets.module.css";
@@ -168,15 +169,24 @@ export function TicketCommentForm({ id }: { id: string }) {
 export function TicketManagementForm({ id, updatedAt, status, priority }: {
   id: string; updatedAt: string; status: string; priority: string;
 }) {
+  const lockedForFieldEdits = isTicketLockedForFieldEdits(status);
   return (
     <TicketForm action={manageTicket.bind(null, id, updatedAt)} submit="Guardar cambios">
+      {status === ticketResolvedStatus && (
+        <p role="status">En estado {ticketResolvedStatus} no se puede editar prioridad ni asignación. Cambia primero el estado a uno operativo para modificarlo.</p>
+      )}
+      {status === ticketClosedStatus && (
+        <p role="status">Ticket cerrado: cambia el estado a uno operativo para reabrirlo.</p>
+      )}
       <label>Estado <select name="status" defaultValue={status}><Options values={ticketStatuses} /></select></label>
-      <label>Prioridad <select name="priority" defaultValue={priority}><Options values={ticketPriorities} /></select></label>
-      <label>Asignación <select name="assignment" defaultValue="keep">
+      <label>Prioridad <select name="priority" defaultValue={priority} disabled={lockedForFieldEdits}><Options values={ticketPriorities} /></select></label>
+      {lockedForFieldEdits && <input type="hidden" name="priority" value={priority} />}
+      <label>Asignación <select name="assignment" defaultValue="keep" disabled={lockedForFieldEdits}>
         <option value="keep">Mantener asignación</option>
         <option value="mine">Asignármelo</option>
         <option value="none">Dejar sin asignar</option>
       </select></label>
+      {lockedForFieldEdits && <input type="hidden" name="assignment" value="keep" />}
     </TicketForm>
   );
 }

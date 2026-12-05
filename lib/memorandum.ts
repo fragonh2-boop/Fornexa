@@ -18,14 +18,14 @@ export type MemorandumPending = {
   state: "Por definir" | "Pendiente" | "En seguimiento";
 };
 
-export const memorandumUpdatedAt = "26 nov 2026";
-export const memorandumCommitCoverage = 688;
+export const memorandumUpdatedAt = "2 dic 2026";
+export const memorandumCommitCoverage = 691;
 
 export const memorandumPending: MemorandumPending[] = [
   {
     area: "Funcional",
     title: "Soporte de usuarios",
-    summary: "El formulario de soporte admite varios adjuntos y capturas pegadas en la descripción. Los tickets nuevos se notifican al buzón de soporte con sus datos y archivos.",
+    summary: "El formulario de soporte admite varios adjuntos y capturas pegadas en la descripción. Los tickets nuevos se notifican al buzón de soporte con sus datos y archivos. En preparación el cierre automático a las 24 h desde Resuelto y la vista de trazabilidad para tickets cerrados, pendiente de revisión, migración y decisión de planificación periódica.",
     priority: "Siguiente",
     state: "En seguimiento",
   },

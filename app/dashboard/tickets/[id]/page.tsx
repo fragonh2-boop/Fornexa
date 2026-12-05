@@ -4,7 +4,11 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { getAuthenticatedContext } from "@/lib/auth-context";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
-import { canManageTickets, ticketCode, ticketDate, ticketIdPattern, ticketScreenshotMarker, ticketsPath, type TicketAttachment } from "@/lib/user-tickets";
+import {
+  canManageTickets, isTicketLockedForComments, ticketAutoCloseHours, ticketClosedStatus,
+  ticketCode, ticketDate, ticketIdPattern, ticketResolvedStatus, ticketScreenshotMarker,
+  ticketsPath, type TicketAttachment,
+} from "@/lib/user-tickets";
 import { TicketCommentForm, TicketManagementForm } from "../TicketForms";
 import styles from "../tickets.module.css";
 
@@ -16,7 +20,7 @@ export default async function TicketDetailPage({ params }: { params: Promise<{ i
 
   const supabase = await createServerSupabaseClient();
   const { data: ticket, error } = await supabase.from("user_tickets")
-    .select("id,number,title,description,reference,category,area,status,priority,reporter_id,assignee_id,attachment_name,attachments,created_at,updated_at")
+    .select("id,number,title,description,reference,category,area,status,priority,reporter_id,assignee_id,attachment_name,attachments,resolved_at,created_at,updated_at")
     .eq("tenant_id", auth.tenantId).eq("id", id).maybeSingle();
   if (error) return <p role="alert">No se ha podido cargar el ticket.</p>;
   if (!ticket) notFound();
@@ -32,9 +36,17 @@ export default async function TicketDetailPage({ params }: { params: Promise<{ i
   const documents = attachments.filter((file) => !file.imageType);
   const attachmentUrl = (fileId: string) => `${ticketsPath}/${id}/adjunto?archivo=${fileId}`;
 
+  const backHref = ticket.status === ticketClosedStatus
+    ? `${ticketsPath}?view=trace`
+    : ticket.reporter_id === auth.userId
+      ? ticketsPath
+      : `${ticketsPath}?view=all`;
+  const backLabel = ticket.status === ticketClosedStatus ? "← Volver a trazabilidad" : "← Volver a soporte";
+  const commentsLocked = isTicketLockedForComments(ticket.status);
+
   return (
     <>
-      <Link href={ticket.reporter_id === auth.userId ? ticketsPath : `${ticketsPath}?view=all`}>← Volver a soporte</Link>
+      <Link href={backHref}>{backLabel}</Link>
       <header className={styles.header}>
         <div><p>{ticketCode(ticket.number)} · {ticket.category}</p><h1>{ticket.title}</h1></div>
         <span className={styles.status} data-status={ticket.status}>{ticket.status}</span>
@@ -57,13 +69,21 @@ export default async function TicketDetailPage({ params }: { params: Promise<{ i
           </section>
           <section className={`${styles.card} ${styles.content}`} aria-labelledby="ticket-activity">
             <h2 id="ticket-activity">Actividad</h2>
-            <TicketCommentForm id={id} />
+            {commentsLocked ? (
+              <p role="status">
+                {ticket.status === ticketResolvedStatus
+                  ? `El ticket está en estado ${ticketResolvedStatus} y no admite comentarios ni ediciones. Si soporte no lo devuelve antes a un estado operativo, se cerrará automáticamente tras ${ticketAutoCloseHours} horas.`
+                  : "Este ticket está cerrado y solo es visible en trazabilidad. Solo soporte puede reabrirlo."}
+              </p>
+            ) : (
+              <TicketCommentForm id={id} />
+            )}
             {activityError && <p role="alert">No se ha podido cargar la actividad.</p>}
             {activity?.length === 0 && <p>Aún no hay comentarios ni cambios.</p>}
             {activity?.length === 100 && <p>Se muestran los 100 movimientos más recientes.</p>}
             {activity && activity.length > 0 && <ol className={styles.activity}>
               {activity.map((entry) => <li key={entry.id}>
-                <div><strong>{entry.author_id === auth.userId ? "Tú" : entry.author_id === ticket.reporter_id ? "Solicitante" : "Soporte"}</strong>
+                <div><strong>{entry.kind === "system" ? "Sistema" : entry.author_id === auth.userId ? "Tú" : entry.author_id === ticket.reporter_id ? "Solicitante" : "Soporte"}</strong>
                   <time dateTime={entry.created_at}>{ticketDate(entry.created_at)}</time></div>
                 <p className={styles.copy}>{entry.body}</p>
               </li>)}
@@ -78,6 +98,7 @@ export default async function TicketDetailPage({ params }: { params: Promise<{ i
               <dt>Prioridad</dt><dd>{ticket.priority}</dd>
               <dt>Asignación</dt><dd>{ticket.assignee_id === auth.userId ? "Yo" : ticket.assignee_id ? "Soporte" : "Sin asignar"}</dd>
               {ticket.reference && <><dt>Referencia</dt><dd>{ticket.reference}</dd></>}
+              {ticket.resolved_at && <><dt>Resuelto</dt><dd><time dateTime={ticket.resolved_at}>{ticketDate(ticket.resolved_at)}</time></dd></>}
               <dt>Creado</dt><dd><time dateTime={ticket.created_at}>{ticketDate(ticket.created_at)}</time></dd>
             </dl>
           </section>
