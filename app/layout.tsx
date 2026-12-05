@@ -32,7 +32,7 @@ export const viewport: Viewport = {
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
-    <html lang="es">
+    <html lang="es" suppressHydrationWarning>
       <body className={fornexaFont.variable}><DensityInitializer /><LocalStorageSyncBridge /><TelemetryBridge />{children}</body>
     </html>
   );
