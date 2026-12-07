@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -9,6 +10,10 @@ import {
   collectOrderedMigrations,
   GIT_ONLY_DIR,
   MIGRATIONS_DIR,
+  parseBootstrapArgs,
+  REPO_ROOT,
+  sanitizeLocalDbUrl,
+  sanitizePsqlEnv,
 } from "../scripts/supabase/bootstrap-empty-db.mjs";
 
 const sha256 = (filePath: string) =>
@@ -44,6 +49,10 @@ test("core 83-statement SQL, E1, C3 and historical receipts remain byte-identica
     sha256(resolve(MIGRATIONS_DIR, "20261019120000_wms_c3_server_load_controls.sql")),
     "deb9cb2f2f375084d01985785ce59b485b8c0a8887d3f445d8d7ab311d907f46",
   );
+  assert.equal(
+    sha256(resolve(MIGRATIONS_DIR, "20261201090000_user_tickets_auto_close.sql")),
+    "093a308dd27ad9cbead468b792e759ecaa0fdd4294bdacf8fea8897612a8e6e3",
+  );
 });
 
 test("Git-only SQL files are preserved outside supabase/migrations/ and empty-DB bootstrap assets exist", () => {
@@ -62,12 +71,133 @@ test("Git-only SQL files are preserved outside supabase/migrations/ and empty-DB
   assert.equal(existsSync(resolve(BOOTSTRAP_DIR, "01_empty_db_customs_tenant_precore.sql")), true);
   assert.equal(existsSync(resolve(BOOTSTRAP_DIR, "02_empty_db_customs_postcore_fks.sql")), true);
 
-  // Precore/postcore bootstrap must not write ledger entries into supabase_migrations.schema_migrations
   const preSql = readFileSync(resolve(BOOTSTRAP_DIR, "01_empty_db_customs_tenant_precore.sql"), "utf8");
   const postSql = readFileSync(resolve(BOOTSTRAP_DIR, "02_empty_db_customs_postcore_fks.sql"), "utf8");
   assert.doesNotMatch(preSql, /schema_migrations/i);
   assert.doesNotMatch(postSql, /schema_migrations/i);
+});
 
+test("parseBootstrapArgs rejects missing phase, --phase=all, invalid flags, and optional storage outside postcore", () => {
+  const validUrl = "postgresql://postgres:postgres@127.0.0.1:54322/postgres";
+
+  assert.deepEqual(
+    parseBootstrapArgs(["--phase=precore", `--db-url=${validUrl}`], {}),
+    { phase: "precore", cleanDbUrl: validUrl, withLocalStorageImport: false },
+  );
+  assert.deepEqual(
+    parseBootstrapArgs(["--phase=postcore", "--with-local-storage-import", `--db-url=${validUrl}`], {}),
+    { phase: "postcore", cleanDbUrl: validUrl, withLocalStorageImport: true },
+  );
+
+  // Explicit phase required; legacy 'all' forbidden
+  assert.throws(() => parseBootstrapArgs([`--db-url=${validUrl}`], {}), /Explicit --phase/);
+  assert.throws(() => parseBootstrapArgs(["--phase=all", `--db-url=${validUrl}`], {}), /Explicit --phase/);
+  assert.throws(() => parseBootstrapArgs(["--phase=invalid", `--db-url=${validUrl}`], {}), /Explicit --phase/);
+  assert.throws(() => parseBootstrapArgs(["--phase=precore", "--phase=postcore", `--db-url=${validUrl}`], {}), /Duplicate --phase/);
+
+  // Optional local storage import forbidden outside postcore
+  assert.throws(
+    () => parseBootstrapArgs(["--phase=precore", "--with-local-storage-import", `--db-url=${validUrl}`], {}),
+    /strictly restricted to --phase=postcore/,
+  );
+
+  // Unknown flags / positional args / duplicate flags rejected
+  assert.throws(() => parseBootstrapArgs(["--phase=precore", "--unknown", `--db-url=${validUrl}`], {}), /Unsupported/);
+  assert.throws(() => parseBootstrapArgs(["--phase=precore", "precore", `--db-url=${validUrl}`], {}), /Unsupported/);
+  assert.throws(
+    () => parseBootstrapArgs(["--phase=precore", `--db-url=${validUrl}`, `--db-url=${validUrl}`], {}),
+    /Duplicate --db-url/,
+  );
+});
+
+test("assertLoopbackDbUrl and sanitizeLocalDbUrl fail-closed on non-literal hosts and psql redirection params", () => {
   assert.throws(() => assertLoopbackDbUrl("postgresql://postgres:pw@example.supabase.co:5432/postgres"), /non-loopback/);
-  assert.doesNotThrow(() => assertLoopbackDbUrl("postgresql://postgres:postgres@127.0.0.1:54322/postgres"));
+  assert.throws(() => assertLoopbackDbUrl("postgresql://postgres:pw@0.0.0.0:5432/postgres"), /non-loopback/);
+  assert.throws(() => assertLoopbackDbUrl("postgresql://postgres:pw@127.0.0.2:5432/postgres"), /non-loopback/);
+  assert.throws(() => assertLoopbackDbUrl("postgresql://postgres:pw@127.1:5432/postgres"), /non-loopback/);
+  assert.throws(() => assertLoopbackDbUrl("postgresql://postgres:pw@2130706433:5432/postgres"), /non-loopback/);
+  assert.throws(() => assertLoopbackDbUrl("postgresql://postgres:pw@localhost.:5432/postgres"), /non-loopback/);
+  assert.throws(() => assertLoopbackDbUrl("postgresql://postgres:pw@[::ffff:127.0.0.1]:5432/postgres"), /non-loopback/);
+  assert.throws(() => assertLoopbackDbUrl("postgresql://postgres:pw@127.0.0.1,evil.example:5432/postgres"), /non-loopback/);
+  assert.throws(() => assertLoopbackDbUrl("postgresql://user@evil.example@127.0.0.1:5432/postgres"), /ambiguous '@'/);
+  assert.throws(() => assertLoopbackDbUrl("postgresql:///postgres"), /authority/);
+  assert.throws(() => assertLoopbackDbUrl("https://127.0.0.1:5432/postgres"), /literally begin/);
+  assert.throws(() => assertLoopbackDbUrl("postgresql://postgres:pw@127.0.0.1:0/postgres"), /port/);
+  assert.throws(() => assertLoopbackDbUrl("postgresql://postgres:pw@127.0.0.1:70000/postgres"), /port/);
+  assert.throws(() => assertLoopbackDbUrl("postgresql://postgres:pw@127.0.0.1:5432/postgres#frag"), /fragment/);
+
+  // Redirection query parameters fail-closed
+  assert.throws(() => assertLoopbackDbUrl("postgresql://postgres:pw@127.0.0.1:5432/postgres?host=evil.com"), /redirect/);
+  assert.throws(() => assertLoopbackDbUrl("postgresql://postgres:pw@127.0.0.1:5432/postgres?hostaddr=10.0.0.1"), /redirect/);
+  assert.throws(() => assertLoopbackDbUrl("postgresql://postgres:pw@127.0.0.1:5432/postgres?service=prod"), /redirect/);
+  assert.throws(() => assertLoopbackDbUrl("postgresql://postgres:pw@127.0.0.1:5432/postgres?options=-csearch_path=evil"), /redirect/);
+  assert.throws(() => assertLoopbackDbUrl("postgresql://postgres:pw@127.0.0.1:5432/postgres?port=6543"), /redirect/);
+  assert.throws(() => assertLoopbackDbUrl("postgresql://postgres:pw@127.0.0.1:5432/postgres?dbname=prod"), /redirect/);
+  assert.throws(() => assertLoopbackDbUrl("postgresql://postgres:pw@127.0.0.1:5432/postgres?%68ost=evil"), /encoded/);
+  assert.throws(() => assertLoopbackDbUrl("postgresql://postgres:pw@127.0.0.1:5432/postgres?sslmode=verify-full"), /sslmode/);
+
+  // Literal loopback URLs accepted & query-stripped cleanly
+  assert.equal(
+    sanitizeLocalDbUrl("postgresql://postgres:postgres@127.0.0.1:54322/postgres?sslmode=disable"),
+    "postgresql://postgres:postgres@127.0.0.1:54322/postgres",
+  );
+  assert.equal(
+    sanitizeLocalDbUrl("postgres://postgres:postgres@[::1]:5432/postgres"),
+    "postgres://postgres:postgres@[::1]:5432/postgres",
+  );
+  assert.equal(
+    sanitizeLocalDbUrl("postgresql://postgres:postgres@localhost:5432/fornexa_local"),
+    "postgresql://postgres:postgres@localhost:5432/fornexa_local",
+  );
+});
+
+test("sanitizePsqlEnv strips all libpq, psql config, and proxy redirection variables", () => {
+  const cleaned = sanitizePsqlEnv({
+    PATH: "/usr/bin:/bin",
+    HOME: "/tmp/safe-home",
+    LC_ALL: "C.UTF-8",
+    PGHOST: "evil.supabase.co",
+    PGHOSTADDR: "198.51.100.1",
+    PGPORT: "6543",
+    PGDATABASE: "prod",
+    PGUSER: "admin",
+    PGPASSWORD: "leaked-password",
+    PGSERVICE: "production",
+    PGSERVICEFILE: "/tmp/pg_service.conf",
+    PGPASSFILE: "/tmp/pgpass",
+    PGOPTIONS: "-c default_transaction_read_only=off",
+    PSQLRC: "/tmp/evil.psqlrc",
+    PSQL_HISTORY: "/tmp/history",
+    BOOTSTRAP_DB_URL: "postgresql://127.0.0.1:5432/postgres",
+    HTTPS_PROXY: "http://proxy.invalid:8080",
+    http_proxy: "http://proxy.invalid:8080",
+    ALL_PROXY: "socks5://proxy.invalid:1080",
+    UNRELATED_VAR: "ignored",
+  });
+
+  assert.deepEqual(cleaned, {
+    PATH: "/usr/bin:/bin",
+    HOME: "/tmp/safe-home",
+    LC_ALL: "C.UTF-8",
+  });
+});
+
+test("CLI fails closed before running psql when invoked with invalid phase, flag, or URL", () => {
+  const scriptPath = resolve(REPO_ROOT, "scripts/supabase/bootstrap-empty-db.mjs");
+  const badCases = [
+    ["--phase=all", "--db-url=postgresql://postgres:postgres@127.0.0.1:54322/postgres"],
+    ["--phase=precore", "--with-local-storage-import", "--db-url=postgresql://postgres:postgres@127.0.0.1:54322/postgres"],
+    ["--db-url=postgresql://postgres:postgres@127.0.0.1:54322/postgres"],
+    ["--phase=precore", "--db-url=postgresql://postgres:postgres@127.0.0.1:54322/postgres?host=evil.com"],
+    ["--phase=postcore", "--bogus-flag", "--db-url=postgresql://postgres:postgres@127.0.0.1:54322/postgres"],
+  ];
+
+  for (const args of badCases) {
+    const res = spawnSync(process.execPath, [scriptPath, ...args], {
+      env: { ...process.env, PSQL_BIN: "/nonexistent/psql-should-never-run" },
+      encoding: "utf8",
+    });
+    assert.notEqual(res.status, 0, `Expected failure for args: ${args.join(" ")}`);
+    assert.doesNotMatch(res.stdout, /BOOTSTRAP_OK/);
+  }
 });
