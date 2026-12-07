@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
-const migrationPath = "supabase/migrations/20260827164000_tariff_engine_foundation.sql";
+const migrationPath = "supabase/migrations/20260827144018_tariff_engine_foundation.sql";
 
 test("tariff engine migration creates the composite rule key before referencing it", () => {
   const sql = readFileSync(migrationPath, "utf8");

@@ -69,7 +69,7 @@ test("remote statement arrays and single SQL groups compare the same way", () =>
 
 test("the comparator detects the restored tariff index as executable drift", () => {
   const sql = readFileSync(
-    "supabase/migrations/20260827164000_tariff_engine_foundation.sql",
+    "supabase/migrations/20260827144018_tariff_engine_foundation.sql",
     "utf8",
   );
   const requiredIndex =

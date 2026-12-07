@@ -396,9 +396,9 @@ export async function runHarness(options = {}) {
   // 2. Apply Real Migrations in Dependency Order
   console.log("[WMS M7 C-3] Applying real repository migrations...");
 
-  const tenantAccessSql = await readFile(resolve(ROOT, "supabase/migrations/20260819_harden_tenant_access_function.sql"), "utf8");
+  const tenantAccessSql = await readFile(resolve(ROOT, "supabase/migrations/20260819092059_harden_tenant_access_function.sql"), "utf8");
   await runSql(tenantAccessSql);
-  console.log("  ✔ Applied 20260819_harden_tenant_access_function.sql");
+  console.log("  ✔ Applied 20260819092059_harden_tenant_access_function.sql");
 
   const e1Sql = await readFile(resolve(ROOT, "supabase/migrations/20261017110000_wms_e1_core.sql"), "utf8");
   await runSql(e1Sql);
@@ -446,7 +446,7 @@ export async function runHarness(options = {}) {
     rollback_sha256,
     harness_sha256,
     input_hashes: {
-      "supabase/migrations/20260819_harden_tenant_access_function.sql": tenant_access_sha256,
+      "supabase/migrations/20260819092059_harden_tenant_access_function.sql": tenant_access_sha256,
       "supabase/migrations/20261017110000_wms_e1_core.sql": e1_core_sha256,
       "supabase/migrations/20261019120000_wms_c3_server_load_controls.sql": migration_sha256,
       "supabase/migrations/rollback/20261019120000_wms_c3_rollback_protected.sql": rollback_sha256,
@@ -456,7 +456,7 @@ export async function runHarness(options = {}) {
     engine: clientType,
     database: config ? config.database : "PGlite (in-process synthetic sandbox)",
     migrations_applied: [
-      "20260819_harden_tenant_access_function.sql",
+      "20260819092059_harden_tenant_access_function.sql",
       "20261017110000_wms_e1_core.sql",
       "20261019120000_wms_c3_server_load_controls.sql",
     ],

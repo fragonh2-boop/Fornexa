@@ -35,7 +35,7 @@ test("partida uses explicit empty selections and aligned controls", () => {
 
 test("partida excludes legacy coverage identifiers from services", () => {
   const page = readFileSync(new URL("../app/dashboard/nuevo/partida/page.tsx", import.meta.url), "utf8");
-  const migration = readFileSync(new URL("../supabase/migrations/20260825101500_remove_legacy_route_service.sql", import.meta.url), "utf8");
+  const migration = readFileSync(new URL("../supabase/migrations/20260824223616_remove_legacy_route_service.sql", import.meta.url), "utf8");
   assert.match(page, /\.neq\("service_type", "LEGACY"\)/);
   assert.match(migration, /SRV-FR-69800/);
 });

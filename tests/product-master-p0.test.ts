@@ -39,7 +39,7 @@ test("the GTIN field accepts numeric GTINs in the browser", () => {
 });
 
 test("every reference to products is tenant-scoped at database level", () => {
-  const sql = read("../supabase/migrations/20261007160000_products_tenant_scoped_references.sql");
+  const sql = read("../supabase/migrations/20261007170430_products_tenant_scoped_references.sql");
   assert.match(sql, /unique index if not exists products_tenant_id_id_key on public\.products\(tenant_id, id\)/);
   for (const table of ["order_lines", "product_packagings", "product_hazmat_assignments", "inventory_quants", "inventory_movements"]) {
     assert.match(sql, new RegExp(`alter table public\\.${table} drop constraint if exists ${table}_product_id_fkey;`));
@@ -48,7 +48,7 @@ test("every reference to products is tenant-scoped at database level", () => {
 });
 
 test("the migration refuses to run over rows that would break tenant scoping", () => {
-  const sql = read("../supabase/migrations/20261007160000_products_tenant_scoped_references.sql");
+  const sql = read("../supabase/migrations/20261007170430_products_tenant_scoped_references.sql");
   const precheck = sql.indexOf("$precheck$");
   assert.ok(precheck > 0, "precheck block required");
   assert.ok(precheck < sql.indexOf("add constraint"), "precheck must run before any new constraint");

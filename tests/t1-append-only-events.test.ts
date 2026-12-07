@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 const readRepoFile = (path: string) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
-const migration = readRepoFile("supabase/migrations/20260903003000_t1_append_only_events.sql");
+const migration = readRepoFile("supabase/migrations/20260903002354_t1_append_only_events.sql");
 
 const transportEventProducers = [
   "app/api/cmr/route.ts",

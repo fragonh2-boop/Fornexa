@@ -24,8 +24,8 @@ test("tickets preserve tenant and reporter isolation for activity, files and man
     create table public.tenant_members (tenant_id uuid, user_id uuid, role text, status text);
     create table public.fornexa_schema_migrations (version text primary key, description text);
   `);
-  const attachmentMigration = "20261126090600_user_ticket_attachments";
-  for (const migration of ["20260819_harden_tenant_access_function", "20261125100000_user_tickets"]) {
+  const attachmentMigration = "20261126100427_user_ticket_attachments";
+  for (const migration of ["20260819092059_harden_tenant_access_function", "20261125124739_user_tickets"]) {
     await db.exec(await readFile(new URL(`../supabase/migrations/${migration}.sql`, import.meta.url), "utf8"));
   }
   await db.query("insert into tenants values ($1), ($2)", [tenant, otherTenant]);

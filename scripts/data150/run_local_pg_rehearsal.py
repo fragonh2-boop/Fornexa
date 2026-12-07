@@ -1283,48 +1283,26 @@ def main():
     """)
 
     mig_files = sorted(glob.glob('supabase/migrations/*.sql'))
-    def sort_mig(f):
-        name = os.path.basename(f)
-        if name == '20260819_harden_tenant_access_function.sql': return '20260819_01'
-        if name == '20260819_review_access_token_registry.sql': return '20260819_02'
-        if name == '20260819_harden_review_token_rpc.sql': return '20260819_03'
-        return name
-    mig_files.sort(key=sort_mig)
 
     for mf in mig_files:
         bname = os.path.basename(mf)
         if bname == '20260812_fornexa_operational_core.sql':
-            c_res = run_psql_cmd("""
-            ALTER TABLE IF EXISTS public.customs_messages ADD COLUMN IF NOT EXISTS tenant_id uuid NOT NULL DEFAULT '00000000-0000-4000-8000-000000000001';
-            ALTER TABLE IF EXISTS public.customs_events ADD COLUMN IF NOT EXISTS tenant_id uuid NOT NULL DEFAULT '00000000-0000-4000-8000-000000000001';
-            """)
+            c_res = run_psql_file('supabase/bootstrap/01_empty_db_customs_tenant_precore.sql')
             if c_res.returncode != 0:
-                log(f"ERROR adding customs columns: {c_res.stderr}")
+                log(f"ERROR running precore customs bootstrap: {c_res.stderr}")
                 sys.exit(1)
         m_res = run_psql_file(mf)
         if m_res.returncode != 0:
             log(f"ERROR applying {bname}: {m_res.stderr}")
             sys.exit(1)
         if bname == '20260812_fornexa_operational_core.sql':
-            fk_res = run_psql_cmd("""
-            DO $$
-            BEGIN
-              IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'customs_cases_tenant_id_fkey') THEN
-                ALTER TABLE public.customs_cases ADD CONSTRAINT customs_cases_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE RESTRICT;
-              END IF;
-              IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'customs_messages_tenant_id_fkey') THEN
-                ALTER TABLE public.customs_messages ADD CONSTRAINT customs_messages_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE RESTRICT;
-              END IF;
-              IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'customs_events_tenant_id_fkey') THEN
-                ALTER TABLE public.customs_events ADD CONSTRAINT customs_events_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE RESTRICT;
-              END IF;
-              IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'customs_events_actor_id_fkey') THEN
-                ALTER TABLE public.customs_events ADD CONSTRAINT customs_events_actor_id_fkey FOREIGN KEY (actor_id) REFERENCES auth.users(id) ON DELETE SET NULL;
-              END IF;
-            END $$;
-            """)
+            fk_res = run_psql_file('supabase/bootstrap/02_empty_db_customs_postcore_fks.sql')
             if fk_res.returncode != 0:
-                log(f"ERROR adding customs FKs: {fk_res.stderr}")
+                log(f"ERROR running postcore customs FKs: {fk_res.stderr}")
+                sys.exit(1)
+            ls_res = run_psql_file('supabase/bootstrap/git-only-sql/20260812_local_storage_import.sql')
+            if ls_res.returncode != 0:
+                log(f"ERROR applying preserved local_storage_import bootstrap: {ls_res.stderr}")
                 sys.exit(1)
 
     # Habilitar RLS en fornexa_schema_migrations para garantizar 100% de paridad con las 89 tablas del baseline productivo

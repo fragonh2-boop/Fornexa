@@ -39,9 +39,9 @@ async function setupBaseDatabase() {
   `);
 
   for (const migration of [
-    "20260819_harden_tenant_access_function",
-    "20261125100000_user_tickets",
-    "20261126090600_user_ticket_attachments",
+    "20260819092059_harden_tenant_access_function",
+    "20261125124739_user_tickets",
+    "20261126100427_user_ticket_attachments",
   ]) {
     await db.exec(await readFile(new URL(`../supabase/migrations/${migration}.sql`, import.meta.url), "utf8"));
   }

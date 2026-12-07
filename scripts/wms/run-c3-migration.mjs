@@ -229,7 +229,7 @@ export async function getClient(options = {}) {
       create table if not exists public.inventory_movements (id uuid primary key default gen_random_uuid(), tenant_id uuid not null references public.tenants(id), warehouse_id uuid not null references public.warehouses(id), product_id uuid not null references public.products(id), quantity numeric(12,3) not null, uom text not null default 'UN', unique(tenant_id, id));
       create table if not exists public.audit_events (id bigint generated always as identity primary key, tenant_id uuid not null references public.tenants(id), entity_type text not null, entity_id uuid, action text not null, actor_user_id uuid, source_channel text, before_data jsonb, after_data jsonb, created_at timestamptz not null default now());
     `);
-    const hardenSql = readFileSync(resolve(repoRoot, "supabase/migrations/20260819_harden_tenant_access_function.sql"), "utf-8");
+    const hardenSql = readFileSync(resolve(repoRoot, "supabase/migrations/20260819092059_harden_tenant_access_function.sql"), "utf-8");
     const e1Sql = readFileSync(resolve(repoRoot, "supabase/migrations/20261017110000_wms_e1_core.sql"), "utf-8");
     await db.exec(hardenSql);
     await db.exec(e1Sql);

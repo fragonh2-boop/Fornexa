@@ -8,7 +8,7 @@ const telemetry = readFileSync("lib/platform-telemetry.ts", "utf8");
 const artifactRoute = readFileSync("app/api/regulatory/cmr/[cmr]/artifact/route.ts", "utf8");
 const accessRoute = readFileSync("app/api/regulatory/artifacts/[artifact]/access/route.ts", "utf8");
 const publicRoute = readFileSync("app/regulatory/d/[token]/route.ts", "utf8");
-const migration = readFileSync("supabase/migrations/20260905054500_deca_regulatory_storage.sql", "utf8");
+const migration = readFileSync("supabase/migrations/20260905051522_deca_regulatory_storage.sql", "utf8");
 
 test("DeCA Storage is private, PDF-only and capped at 5 MB", () => {
   assert.match(migration, /'regulatory-documents'/);
