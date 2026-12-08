@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { PGlite } from "@electric-sql/pglite";
+import { readTicketDetailCompat } from "../lib/ticket-detail-compat.ts";
 import {
   isTicketLockedForComments,
   isTicketLockedForFieldEdits,
@@ -545,4 +546,49 @@ test("service_role executes auto-close with one system activity row and timestam
     [ticket.id, manualClosed.updated_at],
   );
   assert.equal(manualMatch.length, 0, "manual closure must not be misattributed as automatic closure");
+});
+
+test("ticket detail stays readable with and without the migration while preserving tenant isolation", async (t) => {
+  const db = await setupBaseDatabase();
+  t.after(() => db.close());
+  await signIn(db, reporterA);
+  const { rows: [ticket] } = await db.query<{ id: string }>(
+    `insert into public.user_tickets (tenant_id, category, area, title, description)
+     values ($1, 'Incidencia', 'TMS web', 'Compatibilidad de despliegue', 'Ticket ficticio') returning id`,
+    [tenantA],
+  );
+  await signIn(db, managerA);
+  await db.query("update public.user_tickets set status = 'Resuelto' where id = $1", [ticket.id]);
+
+  let fallbacks = 0;
+  const read = async <T extends { id: string }>(columns: "id,resolved_at" | "id", scope: string) => {
+    try {
+      const result = await db.query<T>(
+        `select ${columns} from public.user_tickets where tenant_id = $1 and id = $2`, [scope, ticket.id],
+      );
+      return { data: result.rows[0] ?? null, error: null };
+    } catch (e) {
+      const err = e as Error & { code: string };
+      return { data: null, error: { code: err.code, message: err.message } };
+    }
+  };
+  const lookup = (scope: string) => readTicketDetailCompat(
+    () => read<{ id: string; resolved_at: string }>("id,resolved_at", scope),
+    () => { fallbacks++; return read<{ id: string }>("id", scope); },
+  );
+  assert.deepEqual(await lookup(tenantA), { data: { id: ticket.id, resolved_at: null }, error: null });
+  await signIn(db, managerB);
+  assert.deepEqual(await lookup(tenantB), { data: null, error: null });
+  assert.equal(fallbacks, 2);
+
+  await resetToAdmin(db);
+  await db.exec(await readFile(new URL("../supabase/migrations/20261201090000_user_tickets_auto_close.sql", import.meta.url), "utf8"));
+  await signIn(db, managerA);
+  const after = await lookup(tenantA);
+  assert.equal(after.error, null);
+  assert.equal(after.data?.id, ticket.id);
+  assert.ok(after.data?.resolved_at);
+  await signIn(db, managerB);
+  assert.deepEqual(await lookup(tenantB), { data: null, error: null });
+  assert.equal(fallbacks, 2);
 });

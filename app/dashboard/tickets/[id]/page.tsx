@@ -4,6 +4,7 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { getAuthenticatedContext } from "@/lib/auth-context";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
+import { readTicketDetailCompat } from "@/lib/ticket-detail-compat";
 import {
   canManageTickets, isTicketLockedForComments, ticketAutoCloseHours, ticketClosedStatus,
   ticketCode, ticketDate, ticketIdPattern, ticketResolvedStatus, ticketScreenshotMarker,
@@ -19,9 +20,13 @@ export default async function TicketDetailPage({ params }: { params: Promise<{ i
   if (!auth) redirect("/login");
 
   const supabase = await createServerSupabaseClient();
-  const { data: ticket, error } = await supabase.from("user_tickets")
-    .select("id,number,title,description,reference,category,area,status,priority,reporter_id,assignee_id,attachment_name,attachments,resolved_at,created_at,updated_at")
-    .eq("tenant_id", auth.tenantId).eq("id", id).maybeSingle();
+  const detailColumns = "id,number,title,description,reference,category,area,status,priority,reporter_id,assignee_id,attachment_name,attachments,created_at,updated_at";
+  const readDetail = <Columns extends string,>(columns: Columns) => supabase.from("user_tickets")
+    .select(columns).eq("tenant_id", auth.tenantId).eq("id", id).maybeSingle();
+  const { data: ticket, error } = await readTicketDetailCompat(
+    () => readDetail(`${detailColumns},resolved_at` as const),
+    () => readDetail(detailColumns),
+  );
   if (error) return <p role="alert">No se ha podido cargar el ticket.</p>;
   if (!ticket) notFound();
 

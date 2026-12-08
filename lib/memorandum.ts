@@ -25,7 +25,7 @@ export const memorandumPending: MemorandumPending[] = [
   {
     area: "Funcional",
     title: "Soporte de usuarios",
-    summary: "El formulario de soporte admite varios adjuntos y capturas pegadas en la descripción. Los tickets nuevos se notifican al buzón de soporte con sus datos y archivos. En preparación el cierre automático a las 24 h desde Resuelto y la vista de trazabilidad para tickets cerrados, pendiente de revisión, migración y decisión de planificación periódica.",
+    summary: "El formulario de soporte admite varios adjuntos y capturas pegadas en la descripción. Los tickets nuevos se notifican al buzón de soporte con sus datos y archivos. En preparación el cierre automático a las 24 h desde Resuelto y la vista de trazabilidad para tickets cerrados, pendiente de revisión, migración y decisión de planificación periódica. El detalle conserva la lectura durante la transición de esquema; el cierre periódico sigue pendiente de activación.",
     priority: "Siguiente",
     state: "En seguimiento",
   },
