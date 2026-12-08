@@ -192,7 +192,7 @@ test("ReadOnly Executor — Ejecución relacional completa sobre PGlite con mock
   const migrationDir = resolve(import.meta.dirname, "../supabase/migrations");
 
   // 1. Migración estándar idéntica: 20260814_cmr_canonical_model
-  const f1 = "20260814_cmr_canonical_model.sql";
+  const f1 = "20260817142325_cmr_canonical_model.sql";
   const sql1 = readFileSync(resolve(migrationDir, f1), "utf8");
   await db.query(
     "insert into supabase_migrations.schema_migrations (version, name, statements) values ($1, $2, $3);",
@@ -200,7 +200,7 @@ test("ReadOnly Executor — Ejecución relacional completa sobre PGlite con mock
   );
 
   // 2. Migración estándar idéntica: 20260901_platform_telemetry
-  const fSec = "20260901_platform_telemetry.sql";
+  const fSec = "20260901173359_platform_telemetry.sql";
   const sqlSec = readFileSync(resolve(migrationDir, fSec), "utf8");
   await db.query(
     "insert into supabase_migrations.schema_migrations (version, name, statements) values ($1, $2, $3);",

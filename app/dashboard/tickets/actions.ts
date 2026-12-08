@@ -8,7 +8,8 @@ import { getAuthenticatedContext } from "@/lib/auth-context";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 import {
   canManageTickets, ticketAreas, ticketAttachmentCount, ticketAttachmentError, ticketAttachmentIdPattern, ticketAttachmentLimit, ticketCategories,
-  ticketIdPattern, ticketPriorities, ticketScreenshotMarker, ticketScreenshotTypes, ticketStatuses, ticketsPath,
+  ticketClosedStatus, ticketConflictMessage, ticketIdPattern, ticketPriorities, ticketResolvedStatus, ticketScreenshotMarker,
+  ticketScreenshotTypes, ticketStatuses, ticketsPath,
   type TicketAttachment,
 } from "@/lib/user-tickets";
 
@@ -100,7 +101,21 @@ export async function commentOnTicket(id: string, _: ActionResult, form: FormDat
 
   const supabase = await createServerSupabaseClient();
   const { error } = await supabase.from("user_ticket_activity").insert({ ticket_id: id, body });
-  if (error) return { error: "No se ha podido enviar el comentario." };
+  if (error) {
+    const { data: current } = await supabase
+      .from("user_tickets")
+      .select("status")
+      .eq("id", id)
+      .eq("tenant_id", auth.tenantId)
+      .maybeSingle();
+    if (current?.status === ticketResolvedStatus) {
+      return { error: "En estado Resuelto no se pueden añadir comentarios. Soporte debe devolver primero el ticket a un estado operativo." };
+    }
+    if (current?.status === ticketClosedStatus) {
+      return { error: "Este ticket está cerrado y no admite comentarios. Solo soporte puede reabrirlo." };
+    }
+    return { error: "No se ha podido enviar el comentario." };
+  }
   revalidatePath(ticketsPath);
   redirect(`${ticketsPath}/${id}`);
 }
@@ -124,8 +139,36 @@ export async function manageTicket(id: string, expected: string, _: ActionResult
     ...(assignment === "keep" ? {} : { assignee_id: assignment === "mine" ? auth.userId : null }),
   }).eq("id", id).eq("tenant_id", auth.tenantId).eq("updated_at", expected).select("id").maybeSingle();
 
-  if (error) return { error: "No se han podido guardar los cambios." };
-  if (!data) return { error: "El ticket ha cambiado. Recarga la página antes de editarlo de nuevo." };
+  if (error) {
+    if (error.code === "42501" && error.message?.includes(ticketResolvedStatus)) {
+      return { error: "Un ticket en estado Resuelto no puede editarse. Cámbialo primero a un estado anterior antes de modificar prioridad o asignación." };
+    }
+    if (error.code === "42501" && error.message?.includes(ticketClosedStatus)) {
+      return { error: "Un ticket Cerrado no puede editarse sin reabrirlo primero a un estado operativo." };
+    }
+    return { error: "No se han podido guardar los cambios." };
+  }
+  if (!data) {
+    const { data: current } = await supabase
+      .from("user_tickets")
+      .select("status,updated_at")
+      .eq("id", id)
+      .eq("tenant_id", auth.tenantId)
+      .maybeSingle();
+    let latestKind: string | null = null;
+    if (current?.status === ticketClosedStatus) {
+      const { data: autoClose } = await supabase
+        .from("user_ticket_activity")
+        .select("kind")
+        .eq("ticket_id", id)
+        .eq("kind", "system")
+        .eq("created_at", current.updated_at)
+        .limit(1)
+        .maybeSingle();
+      latestKind = autoClose?.kind ?? "management";
+    }
+    return { error: ticketConflictMessage(current?.status, latestKind) };
+  }
   revalidatePath(ticketsPath);
   redirect(`${ticketsPath}/${id}`);
 }

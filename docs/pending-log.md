@@ -5,6 +5,21 @@ Registro persistente de trabajo abierto. Verificar siempre contra GitHub, CI, Su
 
 ## OPEN
 
+### 2026-12-01 — Soporte: cierre automático de tickets resueltos (24 h)
+
+- Implementación preparada en rama existente `gemini/user-tickets-auto-close` (PR #165 Draft, base `main` `80fe5c9d6e5e9f125936f56baa23b3cfc45bb0b4`), sin SQL en producción, sin merge y sin despliegue:
+  - **MUST-165-1 (`lib/memorandum.ts`)**: actualizado sobre base `main` (`memorandumUpdatedAt = "2 dic 2026"`, `memorandumCommitCoverage = 691`, resumen de `Soporte de usuarios`), junto con la expectativa de fecha `memorandumUpdatedAt = "2 dic 2026"` en `tests/ordenes-combos-adjuntos.test.ts`, sin copiar cobertura ni entradas WMS de PR #164. Validación CI (`validate`) pendiente de `push`.
+  - **MUST-165-2 (inmutabilidad en `Resuelto`)**: Fran instruyó y confirmó directamente en la sesión de Antigravity (1-dic 08:25 CET y 2-dic 15:02 CET) mantener el bloqueo de ediciones y comentarios en `Resuelto` hasta devolver el ticket a un estado operativo; decisión atribuida explícitamente (distinta del encargo Slack de las 08:05) y pendiente de ratificación de 1 línea en `#fornexa`.
+  - **Migración `supabase/migrations/20261201090000_user_tickets_auto_close.sql`**: aditiva, transacción única, reejecutable; columna `resolved_at` mantenida por trigger, backfill seguro con `clock_timestamp()`, bloqueo de ediciones/comentarios en `Resuelto` y comentarios en `Cerrado`, `author_id` nullable únicamente para `kind = 'system'`, `grant usage on schema private` + `execute` a `service_role` (revocado a `public`, `anon`, `authenticated`) y función única `private.fornexa_close_resolved_tickets(p_now timestamptz default now())` `SECURITY DEFINER` con `search_path = ''`.
+  - **Disposición de SHOULD (a)–(d) de Claude**:
+    - **(a)** *Diferido*: se mantiene `resolved_at = null` al cerrar para respetar el criterio 1 y 10 sin ampliar el esquema; añadir `closed_at` queda como mejora separada si se acuerda.
+    - **(b)** *Corregido*: eliminada la búsqueda dinámica `ilike '%kind%'` en la migración; sustituye por `drop constraint if exists` explícito sobre `user_ticket_activity_kind_check` y `user_ticket_activity_author_kind_check`.
+    - **(c)** *Mantenido mínimo y verificado conductualmente*: conservado el GUC `fornexa.auto_close_active` acotado por rol de sesión y verificado en PGlite bajo `superuser`, `service_role` (1 fila `'system'`, 0 `'management'`) y anti-spoofing bajo `authenticated`.
+    - **(d)** *Corregido*: en `app/dashboard/tickets/actions.ts`, `manageTicket` identifica el cierre automático por coincidencia exacta `(kind = 'system', created_at = user_tickets.updated_at)` en lugar de desempatar por UUID `id`.
+  - **Pruebas conductuales (`tests/user-tickets-auto-close.test.ts`)**: verificadas en **local** sobre PGlite con reloj inyectado (no sustituye a CI hasta ejecutar `validate` remoto).
+- **Impedimento de publicación (`LÍMITES`)**: `Supabase Preview` consta deshabilitado (`skipped` en check-runs), pero `Vercel – fornexa` y `Vercel – fornexa-app` sí desplegaron previews en `d38271a4` para el ref literal `gemini/user-tickets-auto-close`. El `push` queda retenido en local hasta confirmar exclusión de preview en Vercel o autorización expresa para publicar.
+- **Planificación periódica (fuera de alcance)**: no se instala ninguna extensión (`pg_cron`, `pg_net`, `pgmq`, `http`) ni planificador; queda pendiente la decisión de infraestructura de Fran posterior a esta entrega.
+
 ### 2026-11-26 — Soporte: verificación autenticada
 
 - Con el buzón nuevo ya desplegado, falta crear un ticket con una sesión real y confirmar que el aviso de Resend llega con número, título, hora de Madrid y archivos. Comprobar también la lectura y descarga por solicitante y soporte y la denegación a usuarios sin acceso.

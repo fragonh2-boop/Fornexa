@@ -5,12 +5,12 @@ import { describe, it } from "node:test";
 
 const migrationPath = path.join(
   process.cwd(),
-  "supabase/migrations/20260903062500_deca_regulatory_document_foundation.sql",
+  "supabase/migrations/20260903051911_deca_regulatory_document_foundation.sql",
 );
 const sql = fs.readFileSync(migrationPath, "utf8");
 const lifecycleMigrationPath = path.join(
   process.cwd(),
-  "supabase/migrations/20260906143000_deca_public_url_lifecycle.sql",
+  "supabase/migrations/20260907153004_deca_public_url_lifecycle.sql",
 );
 const lifecycleSql = fs.readFileSync(lifecycleMigrationPath, "utf8");
 

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import test from "node:test";
 import { digestSqlStatements, splitSqlStatements } from "../scripts/sql-provenance.ts";
 
@@ -208,11 +208,21 @@ test("the versioned audit closes exactly 31 name pairs plus one explicit alias",
   );
 });
 
+function resolveCurrentMigrationPath(entry: AuditEntry): string {
+  if (existsSync(entry.git_path)) return entry.git_path;
+  const alignedPath = `supabase/migrations/${entry.remote_version}_${entry.remote_name}.sql`;
+  assert.ok(
+    existsSync(alignedPath),
+    `Expected reconciled migration at ${alignedPath} for historical baseline ${entry.git_path}`,
+  );
+  return alignedPath;
+}
+
 test("every remote statement digest matches the current Git token stream", () => {
   assert.equal(audit.migrations.length, 32);
 
   for (const entry of audit.migrations) {
-    const gitSql = readFileSync(entry.git_path, "utf8");
+    const gitSql = readFileSync(resolveCurrentMigrationPath(entry), "utf8");
     const digests = digestSqlStatements(splitSqlStatements(gitSql));
 
     assert.equal(entry.equivalent, true, entry.remote_name);

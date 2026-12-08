@@ -381,21 +381,38 @@ test("M7 C-3 — el Memorandum distingue aplicación desplegada y verificación 
   assert.match(pending?.summary ?? "", /verificación funcional autenticada en producción sigue pendiente/);
 });
 
+const HISTORICAL_C3_TENANT_ACCESS_PATH = "supabase/migrations/20260819_harden_tenant_access_function.sql";
+const ALIGNED_C3_TENANT_ACCESS_PATH = "supabase/migrations/20260819092059_harden_tenant_access_function.sql";
+const HISTORICAL_557_RUN_ID = "39730412618";
+const HISTORICAL_557_EXECUTION_SHA = "652858819d6ecdf0f95ca9a4bd96ad91de397749";
+
 const EXPECTED_INPUT_FILES = [
-  "supabase/migrations/20260819_harden_tenant_access_function.sql",
+  ALIGNED_C3_TENANT_ACCESS_PATH,
   "supabase/migrations/20261017110000_wms_e1_core.sql",
   "supabase/migrations/20261019120000_wms_c3_server_load_controls.sql",
   "supabase/migrations/rollback/20261019120000_wms_c3_rollback_protected.sql",
   "scripts/wms/verify-c3-postgres.mjs",
 ] as const;
 
-export function computeRuntimeInputHashes(): Record<string, string> {
+export function computeRuntimeInputHashes(options: { historical557Alias?: boolean } = {}): Record<string, string> {
   const root = resolve(import.meta.dirname, "..");
   const hashes: Record<string, string> = {};
   for (const relPath of EXPECTED_INPUT_FILES) {
     const fullPath = resolve(root, relPath);
-    const content = readFileSync(fullPath);
-    hashes[relPath] = createHash("sha256").update(content).digest("hex");
+    let content: Buffer | string = readFileSync(fullPath);
+    let key: string = relPath;
+    if (options.historical557Alias) {
+      if (relPath === ALIGNED_C3_TENANT_ACCESS_PATH) {
+        key = HISTORICAL_C3_TENANT_ACCESS_PATH;
+      } else if (relPath === "scripts/wms/verify-c3-postgres.mjs") {
+        // Normalize ONLY the single aligned tenant-access filename back to verify historical CI #557 harness hash untouched.
+        content = content.toString("utf8").replaceAll(
+          "20260819092059_harden_tenant_access_function.sql",
+          "20260819_harden_tenant_access_function.sql",
+        );
+      }
+    }
+    hashes[key] = createHash("sha256").update(content).digest("hex");
   }
   return hashes;
 }
@@ -453,7 +470,14 @@ export function validateRelationalReceipt(receipt: any, options: { expectedEngin
 
 
   // MUST-T1: Vincular por CONTENIDO en runtime, no por commit estático
-  const runtimeHashes = computeRuntimeInputHashes();
+  const isHistorical557Offline =
+    process.env.WMS_CURRENT_RUN_RECEIPT !== "true" &&
+    String(receipt.github_run_id) === HISTORICAL_557_RUN_ID &&
+    receipt.execution_sha === HISTORICAL_557_EXECUTION_SHA;
+  const runtimeHashes = computeRuntimeInputHashes({ historical557Alias: isHistorical557Offline });
+  const tenantAccessHashKey = isHistorical557Offline
+    ? HISTORICAL_C3_TENANT_ACCESS_PATH
+    : ALIGNED_C3_TENANT_ACCESS_PATH;
   assert.ok(receipt.input_hashes && typeof receipt.input_hashes === "object", "El recibo debe incluir input_hashes");
   for (const [filePath, expectedHash] of Object.entries(runtimeHashes)) {
     assert.equal(
@@ -480,7 +504,7 @@ export function validateRelationalReceipt(receipt: any, options: { expectedEngin
   );
   assert.equal(
     receipt.tenant_access_sha256,
-    runtimeHashes["supabase/migrations/20260819_harden_tenant_access_function.sql"],
+    runtimeHashes[tenantAccessHashKey],
   );
   assert.equal(
     receipt.e1_core_sha256,

@@ -136,7 +136,7 @@ test("native DeCA endpoint keeps regulatory roles explicit and canonical", () =>
 
 test("atomic issuance RPC is invoker-only, service-role-only and validates defense-in-depth invariants", () => {
   const sql = fs.readFileSync(
-    "supabase/migrations/20260907175000_deca_native_atomic_issuance.sql",
+    "supabase/migrations/20260907182639_deca_native_atomic_issuance.sql",
     "utf8",
   );
 

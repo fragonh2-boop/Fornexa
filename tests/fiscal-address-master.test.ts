@@ -25,7 +25,7 @@ test("fiscal address API is tenant-aware and writes through the atomic RPC", () 
 });
 
 test("canonical FISCAL migration enforces uniqueness, canonical code and atomic audit", () => {
-  const migration = read("../supabase/migrations/20260910084703_canonical_fiscal_address.sql");
+  const migration = read("../supabase/migrations/20260910094055_canonical_fiscal_address.sql");
 
   assert.match(migration, /create unique index if not exists party_addresses_one_active_fiscal_per_party_idx/);
   assert.match(migration, /where address_type = 'FISCAL' and is_active/);

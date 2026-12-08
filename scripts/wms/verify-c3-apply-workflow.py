@@ -140,7 +140,7 @@ def real_checks():
     start = harness.index('  // 1. Setup minimal infrastructure shim')
     shim = harness[start:].split('await runSql(`', 1)[1].split('`);', 1)[0]
     assert "${" not in shim and "create table public.fornexa_synthetic_test_marker" in shim
-    migrations = [ROOT / "supabase/migrations/20260819_harden_tenant_access_function.sql",
+    migrations = [ROOT / "supabase/migrations/20260819092059_harden_tenant_access_function.sql",
                   ROOT / "supabase/migrations/20261017110000_wms_e1_core.sql"]
 
     def reset(policy=False):

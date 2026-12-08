@@ -14,7 +14,7 @@ test("customer and service editors persist through authenticated APIs", () => {
 });
 
 test("customer foundation migration creates typed and tenant-isolated submasters", () => {
-  const migration = read("../supabase/migrations/20260825203000_customer_master_foundation.sql");
+  const migration = read("../supabase/migrations/20260825184549_customer_master_foundation.sql");
   for (const table of ["customer_billing_profiles", "customer_blocks", "address_operational_profiles", "tariff_headers", "tariff_lines", "tariff_assignments"]) {
     assert.match(migration, new RegExp(`create table if not exists public\\.${table}`));
     assert.match(migration, new RegExp(`'${table}'`));
