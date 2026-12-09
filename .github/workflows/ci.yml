@@ -28,6 +28,8 @@ jobs:
           --health-retries 10
     steps:
       - uses: actions/checkout@v4
+      - name: Remove inherited PG17 verification receipts
+        run: rm -f docs/verification/receipt-c3-workflow-pg17.json docs/verification/receipt-orphan-recovery-pg17.json
       - name: Verify workflow on disposable PostgreSQL 17
         env:
           PGHOST: 127.0.0.1
@@ -45,6 +47,95 @@ jobs:
         with:
           name: receipt-c3-workflow-pg17
           path: docs/verification/receipt-c3-workflow-pg17.json
+          if-no-files-found: error
+      - name: Verify orphan recovery migration chain on PostgreSQL 17
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: 5432
+          PGDATABASE: fornexa_apply_test
+          PGUSER: postgres
+          PGPASSWORD: synthetic-ci-password
+        run: |
+          node scripts/audit/verify-orphan-recovery-pg17.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: receipt-orphan-recovery-pg17
+          path: docs/verification/receipt-orphan-recovery-pg17.json
+          if-no-files-found: error
+
+  verify-e2-pg17:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: fornexa_e2_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: synthetic-ci-password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Remove inherited E2 verification receipt
+        run: rm -f docs/verification/receipt-m8-e2-postgres17.json docs/verification/receipt-e2-dbfirst-contingency-pg17.json
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+          run_install: false
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Verify WMS E2 Replenishment Runtime on disposable PostgreSQL 17
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: 5432
+          PGDATABASE: fornexa_e2_test
+          PGUSER: postgres
+          PGPASSWORD: synthetic-ci-password
+          USE_REAL_POSTGRES: "true"
+          REQUIRE_PG17: "true"
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          rm -f docs/verification/receipt-m8-e2-postgres17.json
+          node scripts/wms/verify-e2-postgres.mjs
+      - name: Upload WMS E2 Verification Receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: receipt-m8-e2-postgres17
+          path: docs/verification/receipt-m8-e2-postgres17.json
+          if-no-files-found: error
+      - name: Verify WMS E2 DB-First Contingency on PostgreSQL 17
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: 5432
+          PGDATABASE: fornexa_e2_test
+          PGUSER: postgres
+          PGPASSWORD: synthetic-ci-password
+          USE_REAL_POSTGRES: "true"
+          REQUIRE_PG17: "true"
+          FORNEXA_DISPOSABLE_DB_CONFIRM: DROP_ALL_SCHEMAS_ON_DISPOSABLE_DB
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          rm -f docs/verification/receipt-e2-dbfirst-contingency-pg17.json
+          node scripts/wms/verify-e2-dbfirst-contingency.mjs
+      - name: Upload WMS E2 DB-First Contingency Receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: receipt-e2-dbfirst-contingency-pg17
+          path: docs/verification/receipt-e2-dbfirst-contingency-pg17.json
           if-no-files-found: error
 
   validate:
@@ -68,9 +159,10 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
 
-      - name: Remove inherited WMS C-3 verification receipt
-        run: rm -f docs/verification/receipt-m7-c3-postgres.json
+      - name: Remove inherited verification receipts
+        run: rm -f docs/verification/receipt-m7-c3-postgres.json docs/verification/receipt-m8-e2-postgres17.json
 
       - name: Require memorandum update for functional changes
         env:
@@ -115,6 +207,23 @@ jobs:
         env:
           WMS_CURRENT_RUN_RECEIPT: "true"
         run: node --experimental-test-module-mocks --import ./scripts/test-register.mjs --experimental-strip-types --test tests/wms-c3-server-controls.test.ts
+
+      - name: Fetch pinned public snapshots for audit tests
+        shell: bash
+        env:
+          GIT_TERMINAL_PROMPT: "0"
+        run: |
+          set -euo pipefail
+          # The comparisons intentionally read older commits outside this PR's lineage.
+          # Fetch public, immutable inputs only; do not check them out or run their code.
+          source_url=https://github.com/fragonh2-boop/Fornexa.git
+          for revision in b61a686bdce412acb14db845aa6c36977c6104c2 d449f50903da77459cd61ccce624dfd2edf13793; do
+            if ! git cat-file -e "${revision}^{commit}" 2>/dev/null; then
+              git -c credential.helper= -c http.followRedirects=false fetch --depth=1 --no-tags "$source_url" "$revision"
+              test "$(git rev-parse FETCH_HEAD)" = "$revision"
+            fi
+            git cat-file -e "${revision}^{commit}"
+          done
 
       - name: Test web
         run: pnpm test

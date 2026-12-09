@@ -3,6 +3,8 @@
  * TASK_ID: WMS-RESEARCH-20261017 · Fase 3 (Entrega E1 — Núcleo operable)
  */
 
+import { isWmsE2Action, isWmsE2Enabled } from "./wms-e2-rollout.ts";
+
 export const WMS_FLOW_STATES = [
   "STAGING_UNCHECKED",
   "STAGING_CHECKED",
@@ -805,6 +807,7 @@ export function wmsRpcFailure(error: { code?: string; message?: string } | null 
     WMS_SAME_BIN_INVALID: { status: 422, message: "La ubicación origen y destino no pueden ser la misma." },
     WMS_NOT_FOUND: { status: 404, message: "Registro no encontrado." },
     WMS_RESERVATION_MISSING: { status: 409, message: "Falta la reserva de stock asociada a la propuesta." },
+    WMS_E2_DISABLED: { status: 409, message: "La reposición automática todavía no está disponible." },
   };
 
   for (const [code, entry] of Object.entries(E2_ERROR_MESSAGES)) {
@@ -936,8 +939,10 @@ export async function executeWmsActionApi(
     );
   }
 
+  const payload = body.payload as Record<string, unknown>;
+
   const EXEC_ROLES = new Set(["OWNER", "ADMIN", "OPERATOR"]);
-  if (action === "REPLENISH" && "proposal_id" in (body.payload as Record<string, unknown>) && !EXEC_ROLES.has(authContext.role)) {
+  if (action === "REPLENISH" && "proposal_id" in payload && !EXEC_ROLES.has(authContext.role)) {
     return Response.json(
       {
         error: "WMS_FORBIDDEN: Se requiere rol de operario o administración.",
@@ -947,8 +952,17 @@ export async function executeWmsActionApi(
     );
   }
 
+  if (!isWmsE2Enabled() && isWmsE2Action(action, payload)) {
+    return Response.json(
+      {
+        error: "La reposición automática todavía no está disponible.",
+        code: "WMS_E2_DISABLED",
+      },
+      { status: 409 },
+    );
+  }
+
   if (rpcExecutor) {
-    const payload = body.payload && typeof body.payload === "object" ? body.payload : {};
     const idemKey = typeof body.idempotency_key === "string" ? body.idempotency_key.trim() : null;
     const result = await rpcExecutor(action, payload, idemKey);
     return Response.json(result, { status: 200 });

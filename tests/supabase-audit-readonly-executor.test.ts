@@ -8,6 +8,7 @@
 // 5. Full relational execution on PGlite with realistic ledger scenarios (operational core, e1_core, c3_load_controls).
 
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync, existsSync, unlinkSync } from "node:fs";
 import { resolve } from "node:path";
@@ -196,7 +197,7 @@ test("ReadOnly Executor — Ejecución relacional completa sobre PGlite con mock
   const sql1 = readFileSync(resolve(migrationDir, f1), "utf8");
   await db.query(
     "insert into supabase_migrations.schema_migrations (version, name, statements) values ($1, $2, $3);",
-    ["20260814120000", "cmr_canonical_model", [sql1]],
+    ["20260817142325", "cmr_canonical_model", [sql1]],
   );
 
   // 2. Migración estándar idéntica: 20260901_platform_telemetry
@@ -204,16 +205,17 @@ test("ReadOnly Executor — Ejecución relacional completa sobre PGlite con mock
   const sqlSec = readFileSync(resolve(migrationDir, fSec), "utf8");
   await db.query(
     "insert into supabase_migrations.schema_migrations (version, name, statements) values ($1, $2, $3);",
-    ["20260901120000", "platform_telemetry", [sqlSec]],
+    ["20260901173359", "platform_telemetry", [sqlSec]],
   );
 
   // 2b. Migración con ancla multi-elemento: 20260812_fornexa_operational_core (83 sentencias en ledger recortadas)
   const fCore = "20260812_fornexa_operational_core.sql";
   const sqlCore = readFileSync(resolve(migrationDir, fCore), "utf8");
-  const coreStmtsTrimmed = splitSqlStatements(sqlCore).slice(0, 83).map((s) => s.trim());
+  const coreStmtsTrimmed = splitSqlStatements(sqlCore).map((statement) => statement.trim());
+  assert.equal(coreStmtsTrimmed.length, 83, "La migración activa conserva las 83 sentencias del ledger");
   await db.query(
     "insert into supabase_migrations.schema_migrations (version, name, statements) values ($1, $2, $3);",
-    ["20260812120000", "fornexa_operational_core", coreStmtsTrimmed],
+    ["20260812", "fornexa_operational_core", coreStmtsTrimmed],
   );
 
   // 3. Migración insertada como nombre de archivo: 20261017110000_wms_e1_core
@@ -284,6 +286,8 @@ test("ReadOnly Executor — Ejecución relacional completa sobre PGlite con mock
     // fornexa_operational_core must be registered conforming to its multi-element anchors
     const coreEntry = parsedAudit.migrations.find((e: any) => e.remote_name === "fornexa_operational_core");
     assert.ok(coreEntry, "fornexa_operational_core debe estar presente en las entradas auditadas");
+    assert.equal(coreEntry.equivalent, true, "El fichero activo debe ser equivalente a las 83 sentencias del ledger");
+    assert.equal(coreEntry.matched_statements, 83);
 
     // e1_core must record its factual comparison without crashing
     const e1Entry = parsedAudit.migrations.find((e: any) => e.remote_name === "wms_e1_core");
@@ -465,22 +469,18 @@ test("ReadOnly Executor — Prohibición fail-closed de cualquier override de ca
 test("ReadOnly Executor — Compatibilidad con Candidate 5 / PR #145 (85 Git vs 83 remoto + rechazo en índice 44) (MUST-TEST-1)", () => {
   const migrationDir = resolve(import.meta.dirname, "../supabase/migrations");
 
-  // 1. Cargar fornexa_operational_core (83 sentencias de base) y armar el Git autorizado de 85 sentencias
+  // Candidate 5 had two ALTERs in its active file. Test that historical case
+  // against the pinned Candidate 5 tree, not by changing the active migration.
   const fCore = "20260812_fornexa_operational_core.sql";
-  const sqlCore = readFileSync(resolve(migrationDir, fCore), "utf8");
-  const coreStmts83 = splitSqlStatements(sqlCore).slice(0, 83);
+  const coreStmts83 = splitSqlStatements(readFileSync(resolve(migrationDir, fCore), "utf8"));
   assert.equal(coreStmts83.length, 83);
-
-  const alterMessages = "\n\nalter table public.customs_messages\n  add column if not exists tenant_id uuid not null default '00000000-0000-4000-8000-000000000001' references public.tenants(id) on delete restrict";
-  const alterEvents = "\n\nalter table public.customs_events\n  add column if not exists tenant_id uuid not null default '00000000-0000-4000-8000-000000000001' references public.tenants(id) on delete restrict";
-
-  const valid85Statements = [
-    ...coreStmts83.slice(0, 44),
-    alterMessages,
-    alterEvents,
-    ...coreStmts83.slice(44),
-  ];
+  const candidate5 = "b61a686bdce412acb14db845aa6c36977c6104c2";
+  const historical = execFileSync("git", ["show", `${candidate5}:supabase/migrations/${fCore}`], {
+    cwd: resolve(import.meta.dirname, ".."), encoding: "utf8",
+  });
+  const valid85Statements = splitSqlStatements(historical);
   assert.equal(valid85Statements.length, 85);
+  assert.deepEqual([...valid85Statements.slice(0, 44), ...valid85Statements.slice(46)], coreStmts83);
   const validGitSql85 = valid85Statements.join(";\n\n");
 
   // Cargar e1_core y c3_server_load_controls
@@ -661,5 +661,22 @@ test("ReadOnly Executor — Compatibilidad con Candidate 5 / PR #145 (85 Git vs 
     },
     { message: /literal-safe comparison failed/ },
     "Adulteración en el índice 44 debe fallar cerrado con literal-safe comparison failed",
+  );
+
+  // 3. Aserción negativa: omisión de sentencias o conteo discordante en Git sin el delta autorizado falla cerrado (SHOULD-1)
+  const invalid84Statements = valid85Statements.slice(0, 84);
+  assert.throws(
+    () => {
+      buildMigrationAudit({
+        capturedAt: new Date().toISOString(),
+        gitMigrationBaselineCommit: "d149789c4c73bb68eb259da3230a53c8c6366b27",
+        gitMigrations: [
+          { path: resolve(migrationDir, fCore), sql: invalid84Statements.join(";\n\n") },
+        ],
+        remoteRows: [syntheticRowCore],
+      });
+    },
+    { message: /literal-safe comparison failed|expected 83 remote and 85 git statements/ },
+    "Conteo discordante u omisión de ALTERs en fornexa_operational_core debe fallar cerrado",
   );
 });
