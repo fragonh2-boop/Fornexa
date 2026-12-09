@@ -1,12 +1,21 @@
 .page {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 20px;
   min-width: 0;
 }
 
+.page > header > div:has([id="wms-wh-select"]) {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+}
+
 .panel {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 16px;
+  min-width: 0;
 }
 
 .panelHead {
@@ -15,11 +24,18 @@
   align-items: center;
   gap: 12px;
   flex-wrap: wrap;
+  min-width: 0;
+}
+
+.panelHead > * {
+  min-width: 0;
+  max-width: 100%;
 }
 
 .panelHead h2 {
   margin: 3px 0;
   font-size: 20px;
+  overflow-wrap: anywhere;
 }
 
 .eyebrow {
@@ -36,6 +52,8 @@
   gap: 8px;
   align-items: center;
   flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .page button,
@@ -69,6 +87,7 @@
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
   gap: 12px;
+  min-width: 0;
 }
 
 .card {
@@ -77,14 +96,36 @@
   border-radius: 12px;
   background: var(--ui-surface-subtle);
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
+  min-width: 0;
 }
 
 .cardHeader {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: flex-start;
   gap: 8px;
+  min-width: 0;
+}
+
+.cardHeader > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.cardHeader strong,
+.card small {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.cardHeader > .badge {
+  white-space: normal;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  max-width: 100%;
 }
 
 .badge {
@@ -126,6 +167,8 @@
 
 .scroll {
   overflow-x: auto;
+  min-width: 0;
+  width: 100%;
   max-width: 100%;
 }
 
@@ -190,6 +233,8 @@
   flex-wrap: wrap;
   gap: 8px;
   align-items: center;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .policyGrid {
@@ -204,9 +249,11 @@
   border-radius: 10px;
   background: var(--ui-surface);
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
   gap: 8px;
+  min-width: 0;
   font-size: 12px;
 }
 
@@ -233,7 +280,42 @@
 }
 
 @media (max-width: 760px) {
-  .cards {
-    grid-template-columns: 1fr;
+  .cards,
+  .policyGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .panelHead > .badge {
+    white-space: normal;
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+    max-width: 100%;
+  }
+
+  .toolbar {
+    width: 100%;
+  }
+
+  .toolbar select,
+  .toolbar input,
+  .inlineForm input,
+  .inlineForm select {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    text-overflow: ellipsis;
+  }
+}
+
+@media (max-width: 520px) {
+  .page > section {
+    padding: 12px;
+  }
+
+  .toolbar button {
+    white-space: normal;
+    text-align: center;
+    height: auto;
+    max-width: 100%;
   }
 }

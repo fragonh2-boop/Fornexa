@@ -179,3 +179,31 @@ test("grid: el ancho de la tabla cubre la suma de sus columnas", () => {
   const grid = source("app/components/DataGrid.tsx");
   assert.match(grid, /"--grid-column-count":\s*String\(visibleColumns\.length\)/, "la rejilla debe publicar su número de columnas");
 });
+
+// --- Regresiones UIAPI-14: hidratación raíz y contención responsive WMS ------
+
+test("hidratación: <html> permite el atributo pre-pintado de DensityInitializer sin mismatch", () => {
+  const layout = source("app/layout.tsx");
+  assert.match(layout, /<html\b[^>]*\bsuppressHydrationWarning\b/, "<html> requiere suppressHydrationWarning para data-density");
+});
+
+test("responsive WMS: rejillas contenidas y sin desborde en pantallas estrechas", () => {
+  const wmsCss = source("app/dashboard/almacenes/wms.module.css");
+  for (const selector of [".page {", ".panel {"]) {
+    const body = ruleBody(wmsCss, selector);
+    assert.match(body, /grid-template-columns:\s*minmax\(0,\s*1fr\)/, `${selector} debe fijar pista minmax(0, 1fr)`);
+    assert.match(body, /min-width:\s*0/, `${selector} debe permitir compresión min-width: 0`);
+  }
+  assert.match(wmsCss, /\.policyGrid\s*\{[\s\S]*grid-template-columns:\s*minmax\(0,\s*1fr\)/, "@media estrecho debe colapsar .policyGrid a 1 columna");
+  assert.match(wmsCss, /\.panelHead\s*>\s*\.badge[\s\S]*white-space:\s*normal/, "el resumen de política debe poder partir líneas en móvil");
+
+  const wmsActionsBody = ruleBody(wmsCss, '.page > header > div:has([id="wms-wh-select"])');
+  assert.match(wmsActionsBody, /flex:\s*0\s+1\s+auto/, "el contenedor de acciones en Almacenes debe poder contraerse");
+  assert.match(wmsActionsBody, /min-width:\s*0/, "el contenedor de acciones en Almacenes debe admitir min-width: 0");
+  assert.match(wmsActionsBody, /max-width:\s*100%/, "el contenedor de acciones en Almacenes debe limitar max-width: 100%");
+
+  const screenCss = source("app/components/screen.module.css");
+  const actionsBody = ruleBody(screenCss, ".actions{");
+  assert.match(actionsBody, /flex:\s*0\s+0\s+auto/, "el CSS compartido .actions debe permanecer intacto");
+  assert.doesNotMatch(actionsBody, /min-width:\s*0/, "el CSS compartido .actions no debe mutar fuera de WMS");
+});
