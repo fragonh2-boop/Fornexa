@@ -5,16 +5,18 @@ import assert from 'node:assert/strict';
 
 export const rules = {
   wms: /wms|replenish|warehouse|almacen/i,
-  tms: /trip|transport|partida|expediente|order|service-catalog/i,
+  tms: /trip|transport|partida|expediente|expediti|expedici|order|service-catalog|cmr|epod|viaje/i,
   mobile: /^mobile-driver\/|\/mobile\/|mobile-transport|mobile-trip|mobile-access/i,
 };
+const webEntries=new Set(['proxy.ts','app/layout.tsx','app/dashboard/layout.tsx']);
+const dedicatedMobile=/^(?:mobile-driver\/|app\/api\/mobile\/)/;
 export function inventory(raw) {
   return raw.split('\0').filter(Boolean).map(line => {
     const m = /^(\d+) (blob|tree|commit) ([a-f0-9]+)\s+(\d+|-)\t([\s\S]+)$/.exec(line);
     if (!m) throw new Error('Unexpected git ls-tree format');
     return {mode:m[1],type:m[2],sha:m[3],bytes:Number(m[4]),path:m[5]};
   }).filter(x => x.type === 'blob' && /^100(644|755)$/.test(x.mode)
-    && /^(app|lib|tests|mobile-driver|supabase)\//.test(x.path)
+    && (x.path==='proxy.ts' || /^(app|lib|tests|mobile-driver|supabase)\//.test(x.path))
     && /\.(ts|tsx|js|mjs|sql)$/.test(x.path)
     && !/(^|\/)(\.[^/]+|node_modules|dist|build|coverage|generated|secrets?)(\/|$)/i.test(x.path)
     && !/(credential|private[-_]?key|secret|\.env)/i.test(x.path));
@@ -93,7 +95,13 @@ export function requiredPolicyMigrations(files,module,wmsPhase) {
 }
 export function select(files,module,wmsPhase) {
   const policies=new Set(requiredPolicyMigrations(files,module,wmsPhase));
-  return files.filter(x => policies.has(x.path)||rules[module].test(x.path));
+  return files.filter(({path}) => {
+    // SQL enters only via the audited policy set, never via code keyword matching.
+    if(path.endsWith('.sql')) return policies.has(path);
+    if(webEntries.has(path)) return module!=='mobile';
+    if(module==='tms'&&dedicatedMobile.test(path)) return false;
+    return rules[module].test(path);
+  });
 }
 function summary(files) { return {files:files.length,bytes:files.reduce((s,x)=>s+x.bytes,0)}; }
 function selfTest() {
@@ -101,14 +109,22 @@ function selfTest() {
   const raw=[`100644 blob ${sha} 10\tlib/wms.ts`,`100644 blob ${sha} 20\tapp/api/mobile/route.ts`,`100644 blob ${sha} 99\tlib/.env.ts`,`120000 blob ${sha} 10\tlib/wms-link.ts`,`100644 blob ${sha} 9\tlib/secret.ts`].join('\0')+'\0';
   const files=inventory(raw);
   assert.equal(files.length,2);
+  const coveragePaths=['proxy.ts','app/layout.tsx','app/dashboard/layout.tsx','app/dashboard/epod-cmr/page.tsx','app/api/expeditions/route.ts','app/dashboard/nuevo/viaje/page.tsx','app/api/mobile/cmr/route.ts','mobile-driver/App.tsx'];
+  const coverage=inventory(coveragePaths.map(path=>'100644 blob '+sha+' 1\t'+path).join('\0'));
+  assert.deepEqual(coverage.map(x=>x.path),coveragePaths);
   const allScoped={...webReviewVersions,...tmsCmrVersions};
   const scoped=Object.keys(allScoped);
   const versioned=[...new Set([...sharedPolicies,...Object.values(modulePolicies).flat(),...scoped])]
     .map((x,n)=>({path:`supabase/migrations/${allScoped[x]??'202601011200'+String(n).padStart(2,'0')}_${x}.sql`}));
-  const fixtures=[...files,...versioned];
+  const fixtures=[...files,...coverage,...versioned];
   for(const module of ['wms','tms','mobile']){
     const phase=module==='wms'?'pre-wms':undefined;
     const report=policyReport(fixtures,module,phase);
+    const selected=new Set(select(fixtures,module,phase).map(x=>x.path));
+    assert.deepEqual([...selected].filter(path=>path.endsWith('.sql')).sort(),report.policyMigrations);
+    for(const path of webEntries) assert.equal(selected.has(path),module!=='mobile');
+    for(const path of coveragePaths.slice(3,6)) assert.equal(selected.has(path),module==='tms');
+    for(const path of coveragePaths.slice(6)) assert.equal(selected.has(path),module==='mobile');
     for(const name of [...sharedPolicies,...modulePolicies[module],...Object.keys(scopedVersions[module])]){
       const path=versioned.find(x=>x.path.endsWith('_'+name+'.sql')).path;
       assert.ok(report.policyMigrations.includes(path));

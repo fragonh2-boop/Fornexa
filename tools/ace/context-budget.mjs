@@ -8,7 +8,7 @@ export function plan(graph, budget) {
   if(!/^[a-f0-9]{40}$/.test(graph.sha)||!Array.isArray(graph.nodes)||!Array.isArray(graph.seeds)||!Array.isArray(graph.tests)) throw new Error('Invalid graph');
   const nodes=new Map();
   for(const n of graph.nodes){
-    if(typeof n.path!=='string'||nodes.has(n.path)||! /^(app|lib|tests|mobile-driver|supabase)\//.test(n.path)||n.path.split('/').includes('..')) throw new Error('Invalid or duplicate path');
+    if(typeof n.path!=='string'||nodes.has(n.path)||(n.path!=='proxy.ts'&&!/^(app|lib|tests|mobile-driver|supabase)\//.test(n.path))||n.path.split('/').includes('..')) throw new Error('Invalid or duplicate path');
     nodes.set(n.path,n);
   }
   if(typeof graph.warning!=='string'||!graph.warning.trim()) throw new Error('Missing graph warning');
@@ -97,6 +97,8 @@ function selfTest(){
      assert.throws(()=>plan({...graph,[field]:[...graph[field],entry]},1024),/Unexpected E2 migration reference/);
    }
  }
+ const withProxy=plan({...graph,seeds:[...graph.seeds,'proxy.ts'],nodes:[...graph.nodes,{path:'proxy.ts'}]},4096);
+ assert.ok(withProxy.paths.includes('proxy.ts'));
  assert.deepEqual(p.skipped,graph.skipped);
  assert.deepEqual(p.policyMigrations,graph.policyMigrations);
  assert.throws(()=>plan({...graph,warning:undefined},1024),/Missing graph warning/);
