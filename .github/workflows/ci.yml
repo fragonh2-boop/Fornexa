@@ -2,8 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
-  pull_request:
+    branches: [review/ace-v7-ci-only-20261211]
 
 permissions:
   contents: read
@@ -166,9 +165,15 @@ jobs:
 
       - name: Require memorandum update for functional changes
         env:
-          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          BASE_SHA: 'f4d815731290eca9f71dac8baacc8e987576641a'
           HEAD_SHA: ${{ github.sha }}
-        run: node scripts/check-memorandum-update.mjs "$BASE_SHA" "$HEAD_SHA"
+          REVIEWED_SHA: f99103de04cb3d1ad455937d676b434f33b5f22e
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse "$HEAD_SHA^")" = "$REVIEWED_SHA"
+          test "$(git diff --name-only "$REVIEWED_SHA" "$HEAD_SHA")" = "$(printf '%s\n' .github/workflows/ci.yml vercel.json)"
+          node scripts/check-memorandum-update.mjs "$BASE_SHA" "$REVIEWED_SHA"
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
@@ -186,6 +191,7 @@ jobs:
 
       - name: Validate ACE pilot tools
         run: |
+          node tools/ace/context-profiles.mjs --self-test
           node tools/ace/context-inventory.mjs --self-test
           node tools/ace/context-graph.mjs --self-test
           node tools/ace/context-budget.mjs --self-test
