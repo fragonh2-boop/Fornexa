@@ -213,8 +213,9 @@ function stripUnquotedHashComment(line) {
   return line;
 }
 
-const DIRECT_NODE_RE = /^node\s+(?:'([^'\r\n]+)'|"([^"\r\n$`\\]+)"|([^\s'"`\\;&|<>()$]+))(?:\s+([^;&|`$()<>]*))?$/;
+const DIRECT_NODE_RE = /^node\s+(?:'([^'\r\n]+)'|"([^"\r\n$`\\]+)"|([^\s'"`\\;&|<>()$]+))$/;
 const SAFE_RM_RE = /^rm(?:\s+-[A-Za-z]+)*(?:\s+[A-Za-z0-9._/-]+)+$/;
+const LITERAL_WMS_VERIFIER_RE = /(?<![A-Za-z0-9_.-])(?:\.\/)?(scripts\/wms\/verify-[A-Za-z0-9._-]+\.mjs)(?![A-Za-z0-9._/-])/g;
 
 function parseDirectNodeScript(cmd) {
   const m = cmd.match(DIRECT_NODE_RE);
@@ -225,12 +226,43 @@ function parseDirectNodeScript(cmd) {
 }
 
 /**
+ * Conservative scan over uncommented CI text for literal verifier paths (e.g. `scripts/wms/verify-*.mjs`),
+ * used to fail closed on any unclaimed literal verifier even when execution cannot be accredited.
+ * Dynamically constructed paths are out of scope and intentionally not evaluated.
+ */
+export function findLiteralCiVerifierReferences(ciSource, pattern = /^scripts\/wms\/verify-[A-Za-z0-9._-]+\.mjs$/) {
+  if (typeof ciSource !== 'string') {
+    throw new Error('CI workflow source must be a string');
+  }
+  const byScript = new Map();
+  const lines = ciSource.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const lineNum = i + 1;
+    const active = stripUnquotedHashComment(lines[i]);
+    if (!active.trim()) continue;
+    LITERAL_WMS_VERIFIER_RE.lastIndex = 0;
+    let match;
+    while ((match = LITERAL_WMS_VERIFIER_RE.exec(active)) !== null) {
+      const scriptPath = match[1];
+      if (!pattern.test(scriptPath)) continue;
+      let list = byScript.get(scriptPath);
+      if (!list) {
+        list = [];
+        byScript.set(scriptPath, list);
+      }
+      if (!list.includes(lineNum)) list.push(lineNum);
+    }
+  }
+  return byScript;
+}
+
+/**
  * Parses an explicit, fail-closed `steps` / `run` subset in `.github/workflows/ci.yml`:
  * - `run` must be a direct key of a step item under `steps:` (ignoring nested `env:`/`with:`/`run:` keys).
- * - Inline `run: node <script>` must be a direct `node` script invocation without shell chaining.
+ * - Inline `run: node <script>` must be a bare `node` script invocation with zero extra arguments (no `--help`, no shell chaining).
  * - Multiline `run: |` accepts only literal scalars (`|`, `|-`, `|+`) — never folded `>` — and
- *   requires the entire block body to stay inside `{comments, simple rm, direct node <script>}`;
- *   any heredoc (`cat <<EOF`), `cat`/`echo`, or shell control flow voids all credits for that block.
+ *   requires the entire block body to stay inside `{comments, simple rm, bare node <script>}`;
+ *   any heredoc (`cat <<EOF`), `cat`/`echo`, extra arguments, or shell control flow voids all credits for that block.
  */
 export function parseCiVerifierInvocations(ciSource, pattern = /^scripts\/wms\/verify-[A-Za-z0-9._-]+\.mjs$/) {
   if (typeof ciSource !== 'string') {
@@ -454,11 +486,17 @@ export function resolveProfileEvidence({ sha, module, wmsPhase, lsTreeRaw, readB
     };
     const ciSource = readBlob(ciEntry.blobSha, '.github/workflows/ci.yml');
     ciInvocations = parseCiVerifierInvocations(ciSource, profile.ciVerifierPattern);
+    const ciLiteralRefs = findLiteralCiVerifierReferences(ciSource, profile.ciVerifierPattern);
 
     const expectedVerifiers = new Set(profile.evidence.filter(e => e.kind === 'verifier').map(e => e.path));
     for (const [ciScript, ciLines] of ciInvocations.entries()) {
       if (!expectedVerifiers.has(ciScript)) {
         throw new Error(`Unclaimed WMS verifier in CI for ${profile.profile}: ${ciScript} at line ${ciLines.join(',')}`);
+      }
+    }
+    for (const [ciScript, ciLines] of ciLiteralRefs.entries()) {
+      if (!expectedVerifiers.has(ciScript)) {
+        throw new Error(`Unclaimed WMS verifier reference in CI for ${profile.profile}: ${ciScript} at line ${ciLines.join(',')}`);
       }
     }
   }
@@ -754,7 +792,7 @@ function selfTest() {
     'jobs:',
     '  validate:',
     '    steps:',
-    '      - name: Run scripts/wms/verify-e2-postgres.mjs (name only must not count)',
+    '      - name: Run scripts/wms/verify-c3-postgres.mjs (name only must not count)',
     '        run: echo ok',
     '      - name: Verify C3',
     '        run: |',
@@ -878,9 +916,15 @@ function selfTest() {
     'steps:\n  - run: echo scripts/wms/verify-c3-postgres.mjs',
     'steps:\n  - run: echo "node scripts/wms/verify-c3-postgres.mjs"',
     'steps:\n  - run: node scripts/wms/helper.mjs scripts/wms/verify-c3-postgres.mjs',
+    'steps:\n  - run: node scripts/wms/verify-c3-postgres.mjs --help',
+    'steps:\n  - run: |\n      node scripts/wms/verify-c3-postgres.mjs --help',
+    'steps:\n  - run: node scripts/wms/verify-c3-postgres.mjs --extra',
     'steps:\n  - run: node -e "console.log(1)" scripts/wms/verify-c3-postgres.mjs',
     'steps:\n  - run: node --check scripts/wms/verify-c3-postgres.mjs',
     'steps:\n  - run: true && node scripts/wms/verify-c3-postgres.mjs',
+    'steps:\n  - run: node scripts/wms/verify-c3-postgres.mjs && echo ok',
+    'steps:\n  - run: pnpm exec node scripts/wms/verify-c3-postgres.mjs',
+    'steps:\n  - run: |\n      set -euo pipefail\n      node scripts/wms/verify-c3-postgres.mjs',
     'steps:\n  - run: node scripts/wms/verify-c3-postgres.mjs; echo ok',
     'steps:\n  - name: node scripts/wms/verify-c3-postgres.mjs\n    run: echo skip',
     [
@@ -908,7 +952,7 @@ function selfTest() {
       '        run: |',
       '          # comment before rm & node',
       '          rm -f docs/verification/receipt-m7-c3-postgres.json',
-      '          node scripts/other.mjs scripts/wms/verify-c3-postgres.mjs',
+      '          node scripts/other.mjs',
       '          node scripts/wms/verify-c3-postgres.mjs',
       '          node ./scripts/wms/verify-e2-postgres.mjs # inline comment',
     ].join('\n'))),
@@ -918,12 +962,37 @@ function selfTest() {
     },
   );
 
-  // Negative 3: commented, non-step, folded, or unsafe block CI invocations
+  // Conservative literal verifier scan detects uncommented literals anywhere while ignoring comments
+  assert.deepEqual(
+    Object.fromEntries(findLiteralCiVerifierReferences([
+      '# node scripts/wms/verify-e2-ignored.mjs',
+      'steps:',
+      '  - run: |',
+      '      set -euo pipefail',
+      '      node scripts/wms/verify-e2-a.mjs',
+      '  - run: node scripts/wms/verify-e2-b.mjs && echo ok # scripts/wms/verify-e2-ignored2.mjs',
+      '  - run: pnpm exec node ./scripts/wms/verify-e2-c.mjs',
+    ].join('\n'))),
+    {
+      'scripts/wms/verify-e2-a.mjs': [5],
+      'scripts/wms/verify-e2-b.mjs': [6],
+      'scripts/wms/verify-e2-c.mjs': [7],
+    },
+  );
+
+  // Negative 3: commented, non-step, extra-arg (--help), folded, or unsafe block CI invocations
   assert.throws(() => resolveProfileEvidence({
     sha,
     module: 'wms',
     wmsPhase: 'pre-wms',
     lsTreeRaw: buildTree(preEntries.map(e => e[2] === '.github/workflows/ci.yml' ? ['100644', 'blob', e[2], 'steps:\n  - run: |\n      # node scripts/wms/verify-c3-postgres.mjs'] : e)),
+    readBlob: bSha => blobs.get(bSha),
+  }), /lacks active CI invocation/);
+  assert.throws(() => resolveProfileEvidence({
+    sha,
+    module: 'wms',
+    wmsPhase: 'pre-wms',
+    lsTreeRaw: buildTree(preEntries.map(e => e[2] === '.github/workflows/ci.yml' ? ['100644', 'blob', e[2], 'steps:\n  - run: node scripts/wms/verify-c3-postgres.mjs --help'] : e)),
     readBlob: bSha => blobs.get(bSha),
   }), /lacks active CI invocation/);
   assert.throws(() => resolveProfileEvidence({
@@ -941,14 +1010,34 @@ function selfTest() {
     readBlob: bSha => blobs.get(bSha),
   }), /lacks active CI invocation/);
 
-  // Negative 4: unclaimed verify-*.mjs added to CI
-  assert.throws(() => resolveProfileEvidence({
-    sha: sha2,
-    module: 'wms',
-    wmsPhase: 'wms-e2',
-    lsTreeRaw: buildTree(e2Entries.map(e => e[2] === '.github/workflows/ci.yml' ? ['100644', 'blob', e[2], `${ciE2}\n      - run: node scripts/wms/verify-e2-unclaimed.mjs\n`] : e)),
-    readBlob: bSha => blobs.get(bSha),
-  }), /Unclaimed WMS verifier in CI/);
+  // Negative 4: unclaimed verify-*.mjs added to CI (direct & non-accredited literal forms, plus pre-wms E2)
+  for (const unclaimedSnippet of [
+    '      - run: node scripts/wms/verify-e2-unclaimed.mjs',
+    '      - run: |\n          set -euo pipefail\n          node scripts/wms/verify-e2-unclaimed.mjs',
+    '      - run: node scripts/wms/verify-e2-unclaimed.mjs && echo ok',
+    '      - run: pnpm exec node scripts/wms/verify-e2-unclaimed.mjs',
+  ]) {
+    assert.throws(() => resolveProfileEvidence({
+      sha: sha2,
+      module: 'wms',
+      wmsPhase: 'wms-e2',
+      lsTreeRaw: buildTree(e2Entries.map(e => e[2] === '.github/workflows/ci.yml' ? ['100644', 'blob', e[2], `${ciE2}\n${unclaimedSnippet}\n`] : e)),
+      readBlob: bSha => blobs.get(bSha),
+    }), /Unclaimed WMS verifier reference in CI|Unclaimed WMS verifier in CI/);
+  }
+  for (const preWmsLeak of [
+    '      - run: |\n          set -euo pipefail\n          node scripts/wms/verify-e2-postgres.mjs',
+    '      - run: node scripts/wms/verify-e2-postgres.mjs && echo ok',
+    '      - run: pnpm exec node scripts/wms/verify-e2-postgres.mjs',
+  ]) {
+    assert.throws(() => resolveProfileEvidence({
+      sha,
+      module: 'wms',
+      wmsPhase: 'pre-wms',
+      lsTreeRaw: buildTree(preEntries.map(e => e[2] === '.github/workflows/ci.yml' ? ['100644', 'blob', e[2], `${ciPre}\n${preWmsLeak}\n`] : e)),
+      readBlob: bSha => blobs.get(bSha),
+    }), /Unclaimed WMS verifier reference in CI for wms:pre-wms/);
+  }
 
   // Negative 5: separation test does not cite required policy (commented out C3)
   assert.throws(() => resolveProfileEvidence({
