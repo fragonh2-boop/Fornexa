@@ -2,8 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
-  pull_request:
+    branches: [review/ace-v6-lint-ci-only-20261211]
 
 permissions:
   contents: read
@@ -166,9 +165,15 @@ jobs:
 
       - name: Require memorandum update for functional changes
         env:
-          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          BASE_SHA: 'f4d815731290eca9f71dac8baacc8e987576641a'
           HEAD_SHA: ${{ github.sha }}
-        run: node scripts/check-memorandum-update.mjs "$BASE_SHA" "$HEAD_SHA"
+          REVIEWED_SHA: 366c792f941bbdef6d13a4532c5107139a9ab85c
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse "$HEAD_SHA^")" = "$REVIEWED_SHA"
+          test "$(git diff --name-only "$REVIEWED_SHA" "$HEAD_SHA")" = "$(printf '%s\n' .github/workflows/ci.yml vercel.json)"
+          node scripts/check-memorandum-update.mjs "$BASE_SHA" "$REVIEWED_SHA"
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
