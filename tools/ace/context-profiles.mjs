@@ -214,8 +214,9 @@ function stripUnquotedHashComment(line) {
 }
 
 /**
- * Parses uncommented `run:` invocations in `.github/workflows/ci.yml` and computes
- * 1-based line numbers dynamically per commit SHA.
+ * Parses explicit direct `node <script>` invocations in uncommented `.github/workflows/ci.yml`
+ * `run:` steps (inline or block) without interpreting arbitrary shell, computing 1-based line numbers
+ * dynamically per commit SHA.
  */
 export function parseCiVerifierInvocations(ciSource, pattern = /^scripts\/wms\/verify-[A-Za-z0-9._-]+\.mjs$/) {
   if (typeof ciSource !== 'string') {
@@ -226,22 +227,21 @@ export function parseCiVerifierInvocations(ciSource, pattern = /^scripts\/wms\/v
   let blockIndent = null;
 
   const recordCommand = (cmd, lineNum) => {
-    const segments = cmd.split(/\s*(?:&&|\|\||;|\|)\s*/);
-    for (const rawSeg of segments) {
-      const seg = rawSeg.trim();
-      if (!seg || /^(?:echo|printf|true|:|rm)\b/.test(seg)) continue;
-      const tokens = seg.match(/(?:[^\s'"]+|'[^']*'|"[^"]*")+/g) ?? [];
-      for (const rawTok of tokens) {
-        const tok = rawTok.replace(/^['"]|['"]$/g, '').replace(/^\.\//, '');
-        if (!pattern.test(tok)) continue;
-        let list = byScript.get(tok);
-        if (!list) {
-          list = [];
-          byScript.set(tok, list);
-        }
-        if (!list.includes(lineNum)) list.push(lineNum);
-      }
+    const trimmed = cmd.trim();
+    if (!trimmed) return;
+    // Explicit subset matching real workflows: only direct `node <script>` invocations
+    // (no cat/echo/arbitrary commands, no shell chaining/subshells, no trailing arg after another script).
+    const cmdMatch = trimmed.match(/^node\s+(?:'([^'\r\n]+)'|"([^"\r\n$`\\]+)"|([^\s'"`\\;&|<>()$]+))(?:\s+([^;&|`$()<>]*))?$/);
+    if (!cmdMatch) return;
+    const rawScript = cmdMatch[1] ?? cmdMatch[2] ?? cmdMatch[3];
+    const scriptPath = rawScript.replace(/^\.\//, '');
+    if (!pattern.test(scriptPath)) return;
+    let list = byScript.get(scriptPath);
+    if (!list) {
+      list = [];
+      byScript.set(scriptPath, list);
     }
+    if (!list.includes(lineNum)) list.push(lineNum);
   };
 
   for (let i = 0; i < lines.length; i++) {
@@ -256,11 +256,11 @@ export function parseCiVerifierInvocations(ciSource, pattern = /^scripts\/wms\/v
       }
       blockIndent = null;
     }
-    const runMatch = active.match(/^\s*(?:-\s*)?run\s*:\s*(.*)$/);
+    const runMatch = active.match(/^(\s*(?:-\s*)?)run\s*:\s*(.*)$/);
     if (!runMatch) continue;
-    const rhs = runMatch[1].trim();
+    const rhs = runMatch[2].trim();
     if (/^[|>][+-]?\d*$/.test(rhs)) {
-      blockIndent = indent;
+      blockIndent = runMatch[1].length;
     } else if (rhs) {
       recordCommand(rhs, lineNum);
     }
@@ -776,12 +776,65 @@ function selfTest() {
     readBlob: bSha => blobs.get(bSha),
   }), /Non-regular git object/);
 
-  // Negative 3: commented CI invocation only
+  // Direct unit tests for parseCiVerifierInvocations: inline/block negatives & positives
+  for (const negCi of [
+    'run: cat scripts/wms/verify-c3-postgres.mjs',
+    '- run: cat scripts/wms/verify-c3-postgres.mjs',
+    'run: echo scripts/wms/verify-c3-postgres.mjs',
+    'run: echo "node scripts/wms/verify-c3-postgres.mjs"',
+    'run: node scripts/wms/helper.mjs scripts/wms/verify-c3-postgres.mjs',
+    'run: node -e "console.log(1)" scripts/wms/verify-c3-postgres.mjs',
+    'run: node --check scripts/wms/verify-c3-postgres.mjs',
+    'run: true && node scripts/wms/verify-c3-postgres.mjs',
+    'run: node scripts/wms/verify-c3-postgres.mjs; echo ok',
+    '- name: node scripts/wms/verify-c3-postgres.mjs\n  run: echo skip',
+    [
+      'steps:',
+      '  - run: |',
+      '      cat scripts/wms/verify-c3-postgres.mjs',
+      '      echo node scripts/wms/verify-c3-postgres.mjs',
+      '      node scripts/other.mjs scripts/wms/verify-c3-postgres.mjs',
+      '      node -e "1" scripts/wms/verify-c3-postgres.mjs',
+      '      false && node scripts/wms/verify-c3-postgres.mjs',
+      '      # node scripts/wms/verify-c3-postgres.mjs',
+      '    env:',
+      '      CMD: node scripts/wms/verify-c3-postgres.mjs',
+    ].join('\n'),
+  ]) {
+    assert.equal(parseCiVerifierInvocations(negCi).size, 0, `Expected 0 hits for CI input: ${negCi}`);
+  }
+  assert.deepEqual(
+    Object.fromEntries(parseCiVerifierInvocations('- run: node ./scripts/wms/verify-c3-postgres.mjs # active inline')),
+    { 'scripts/wms/verify-c3-postgres.mjs': [1] },
+  );
+  assert.deepEqual(
+    Object.fromEntries(parseCiVerifierInvocations([
+      'steps:',
+      '  - run: |',
+      '      cat scripts/wms/verify-c3-postgres.mjs',
+      '      node scripts/other.mjs scripts/wms/verify-c3-postgres.mjs',
+      '      node scripts/wms/verify-c3-postgres.mjs',
+      '      node ./scripts/wms/verify-e2-postgres.mjs # inline comment',
+    ].join('\n'))),
+    {
+      'scripts/wms/verify-c3-postgres.mjs': [5],
+      'scripts/wms/verify-e2-postgres.mjs': [6],
+    },
+  );
+
+  // Negative 3: commented or non-node CI invocation only (block & inline)
   assert.throws(() => resolveProfileEvidence({
     sha,
     module: 'wms',
     wmsPhase: 'pre-wms',
     lsTreeRaw: buildTree(preEntries.map(e => e[2] === '.github/workflows/ci.yml' ? ['100644', 'blob', e[2], 'run: |\n  # node scripts/wms/verify-c3-postgres.mjs'] : e)),
+    readBlob: bSha => blobs.get(bSha),
+  }), /lacks active CI invocation/);
+  assert.throws(() => resolveProfileEvidence({
+    sha,
+    module: 'wms',
+    wmsPhase: 'pre-wms',
+    lsTreeRaw: buildTree(preEntries.map(e => e[2] === '.github/workflows/ci.yml' ? ['100644', 'blob', e[2], 'run: cat scripts/wms/verify-c3-postgres.mjs'] : e)),
     readBlob: bSha => blobs.get(bSha),
   }), /lacks active CI invocation/);
 
