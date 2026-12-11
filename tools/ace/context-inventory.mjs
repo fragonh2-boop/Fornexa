@@ -117,19 +117,19 @@ function selfTest() {
   const versioned=[...new Set([...sharedPolicies,...Object.values(modulePolicies).flat(),...scoped])]
     .map((x,n)=>({path:`supabase/migrations/${allScoped[x]??'202601011200'+String(n).padStart(2,'0')}_${x}.sql`}));
   const fixtures=[...files,...coverage,...versioned];
-  for(const module of ['wms','tms','mobile']){
-    const phase=module==='wms'?'pre-wms':undefined;
-    const report=policyReport(fixtures,module,phase);
-    const selected=new Set(select(fixtures,module,phase).map(x=>x.path));
+  for(const moduleName of ['wms','tms','mobile']){
+    const phase=moduleName==='wms'?'pre-wms':undefined;
+    const report=policyReport(fixtures,moduleName,phase);
+    const selected=new Set(select(fixtures,moduleName,phase).map(x=>x.path));
     assert.deepEqual([...selected].filter(path=>path.endsWith('.sql')).sort(),report.policyMigrations);
-    for(const path of webEntries) assert.equal(selected.has(path),module!=='mobile');
-    for(const path of coveragePaths.slice(3,6)) assert.equal(selected.has(path),module==='tms');
-    for(const path of coveragePaths.slice(6)) assert.equal(selected.has(path),module==='mobile');
-    for(const name of [...sharedPolicies,...modulePolicies[module],...Object.keys(scopedVersions[module])]){
+    for(const path of webEntries) assert.equal(selected.has(path),moduleName!=='mobile');
+    for(const path of coveragePaths.slice(3,6)) assert.equal(selected.has(path),moduleName==='tms');
+    for(const path of coveragePaths.slice(6)) assert.equal(selected.has(path),moduleName==='mobile');
+    for(const name of [...sharedPolicies,...modulePolicies[moduleName],...Object.keys(scopedVersions[moduleName])]){
       const path=versioned.find(x=>x.path.endsWith('_'+name+'.sql')).path;
       assert.ok(report.policyMigrations.includes(path));
-      assert.ok(select(fixtures,module,phase).some(x=>x.path===path));
-      assert.throws(()=>select(fixtures.filter(x=>x.path!==path),module,phase),/Required policy migration/);
+      assert.ok(select(fixtures,moduleName,phase).some(x=>x.path===path));
+      assert.throws(()=>select(fixtures.filter(x=>x.path!==path),moduleName,phase),/Required policy migration/);
     }
   }
   const atomic=`supabase/migrations/${e2Version}_${e2Name}.sql`;
