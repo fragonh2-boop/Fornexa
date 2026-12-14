@@ -1,0 +1,586 @@
+// ACE v8: diff-bounded change manifest planner within strict UTF-8 byte budget.
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+import { plan as v7BudgetPlan } from './context-budget.mjs';
+import { CATALOG_FORMAT_VERSION, TOOL_VERSION } from './context-relations.mjs';
+
+const SHA_RE = /^[a-f0-9]{40}$/;
+
+function gitDiffNameStatus(baseSha, headSha, repoDir = process.cwd()) {
+  if (!SHA_RE.test(baseSha) || !SHA_RE.test(headSha)) {
+    throw new Error(`Invalid base/head 40-hex SHA: ${baseSha} -> ${headSha}`);
+  }
+  const raw = execFileSync(
+    'git',
+    ['-c', 'core.quotepath=false', 'diff', '--name-status', '--no-renames', baseSha, headSha],
+    {
+      cwd: repoDir,
+      encoding: 'utf8',
+      maxBuffer: 16 * 1024 * 1024,
+      env: { ...process.env, GIT_NO_LAZY_FETCH: '1' },
+    },
+  );
+  return raw
+    .split(/\r?\n/)
+    .filter(Boolean)
+    .map(line => {
+      const [status, ...rest] = line.split('\t');
+      return { status, path: rest.join('\t') };
+    });
+}
+
+export function validateV8Catalog(catalog) {
+  if (
+    !catalog ||
+    typeof catalog !== 'object' ||
+    catalog.formatVersion !== CATALOG_FORMAT_VERSION ||
+    !Array.isArray(catalog.entries) ||
+    !Array.isArray(catalog.relations) ||
+    !Array.isArray(catalog.unresolved) ||
+    !catalog.negatives ||
+    !catalog.wms ||
+    !catalog.summary
+  ) {
+    throw new Error(
+      `Unsupported ACE catalog format: expected formatVersion ${CATALOG_FORMAT_VERSION} with entries, relations, unresolved, negatives, wms, and summary`,
+    );
+  }
+}
+
+function isInModuleScope(entry, targetModule) {
+  if (!targetModule) return entry.kind !== 'demo' && entry.area !== 'demo';
+  if (entry.kind === 'demo' || entry.area === 'demo') return false;
+  return entry.module === targetModule || entry.module === 'shared';
+}
+
+export function serializeManifest(value) {
+  return JSON.stringify(value, null, 2) + '\n';
+}
+
+function bytesOf(value) {
+  return Buffer.byteLength(serializeManifest(value), 'utf8');
+}
+
+export function planChange({ baseSha, headSha, diffEntries, catalog, budget, module: targetModule = null }) {
+  validateV8Catalog(catalog);
+  if (!Number.isSafeInteger(budget) || budget < 1024 || budget > 1048576) {
+    throw new Error(`Invalid byte budget: ${String(budget)}`);
+  }
+  if (!SHA_RE.test(baseSha) || !SHA_RE.test(headSha)) {
+    throw new Error('Invalid baseSha or headSha (expected 40-hex)');
+  }
+  if (typeof catalog.sha !== 'string' || !SHA_RE.test(catalog.sha)) {
+    throw new Error(`Invalid or missing catalog.sha (expected 40-hex): ${String(catalog.sha)}`);
+  }
+  if (catalog.sha !== headSha) {
+    throw new Error(`Catalog SHA mismatch: catalog has ${catalog.sha}, expected headSha ${headSha}`);
+  }
+
+  const byId = new Map();
+  const byPath = new Map();
+  for (const e of catalog.entries) {
+    byId.set(e.id, e);
+    if (e.path) {
+      if (!byPath.has(e.path)) byPath.set(e.path, []);
+      byPath.get(e.path).push(e);
+    }
+  }
+
+  const diffByPath = new Map();
+  for (const d of diffEntries) {
+    if (d && d.path) diffByPath.set(d.path, d.status || 'M');
+  }
+
+  const inScopeIds = new Set(
+    catalog.entries.filter(e => isInModuleScope(e, targetModule)).map(e => e.id),
+  );
+
+  // Track reasons and earliest tier for each selected entry id.
+  const selected = new Map(); // id -> { entry, tier, priorityOrder, reasons: [] }
+  const addSelection = (id, tier, priorityOrder, reason) => {
+    if (!inScopeIds.has(id)) return false;
+    const entry = byId.get(id);
+    if (!entry) return false;
+    let rec = selected.get(id);
+    if (!rec) {
+      rec = { entry, tier, priorityOrder, reasons: [] };
+      selected.set(id, rec);
+    }
+    if (priorityOrder < rec.priorityOrder) {
+      rec.priorityOrder = priorityOrder;
+      rec.tier = tier;
+    }
+    if (!rec.reasons.includes(reason)) rec.reasons.push(reason);
+    return true;
+  };
+
+  // Adjacency lists within module scope.
+  const outRels = new Map();
+  const inRels = new Map();
+  for (const r of catalog.relations) {
+    if (!inScopeIds.has(r.from) || !inScopeIds.has(r.to)) continue;
+    if (!outRels.has(r.from)) outRels.set(r.from, []);
+    outRels.get(r.from).push(r);
+    if (!inRels.has(r.to)) inRels.set(r.to, []);
+    inRels.get(r.to).push(r);
+  }
+
+  // Tier 1: changed nodes.
+  const changedPathsDeleted = [];
+  const changedPathsOutsideScope = [];
+  const tier1Ids = [];
+  for (const [path, diffStatus] of [...diffByPath.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+    if (diffStatus === 'D') {
+      changedPathsDeleted.push(path);
+      continue;
+    }
+    const matches = byPath.get(path) || [];
+    let addedAny = false;
+    for (const e of matches) {
+      if (isInModuleScope(e, targetModule)) {
+        addSelection(e.id, 'changed', 1, `changed in diff (${diffStatus}): ${e.module}`);
+        tier1Ids.push(e.id);
+        addedAny = true;
+      }
+    }
+    if (!addedAny && matches.length > 0) {
+      changedPathsOutsideScope.push(path);
+    }
+  }
+
+  // Tier 2: direct 1-hop relations in both directions.
+  const tier2Ids = new Set();
+  for (const id of tier1Ids) {
+    const srcLabel = byId.get(id)?.path || id;
+    for (const r of outRels.get(id) || []) {
+      if (!selected.has(r.to) && addSelection(r.to, 'hop1', 2, `hop1 outgoing (${r.rule}) from ${srcLabel}`)) {
+        tier2Ids.add(r.to);
+      }
+    }
+    for (const r of inRels.get(id) || []) {
+      if (!selected.has(r.from) && addSelection(r.from, 'hop1', 2, `hop1 incoming (${r.rule}) to ${srcLabel}`)) {
+        tier2Ids.add(r.from);
+      }
+    }
+  }
+
+  // Tier 3: covering tests, CI workflows, data, and policies for Tier 1 + Tier 2.
+  const coverageAnchors = new Set([...tier1Ids, ...tier2Ids]);
+  const tier3Ids = new Set();
+  for (const id of [...coverageAnchors].sort()) {
+    const anchorLabel = byId.get(id)?.path || id;
+    for (const r of inRels.get(id) || []) {
+      if (r.kind === 'test' || r.kind === 'ci' || r.kind === 'policy' || r.kind === 'data') {
+        if (!selected.has(r.from) && addSelection(r.from, 'coverage', 3, `coverage (${r.rule}) for ${anchorLabel}`)) {
+          tier3Ids.add(r.from);
+        }
+      }
+    }
+    for (const r of outRels.get(id) || []) {
+      if (r.kind === 'policy' || r.kind === 'data' || r.kind === 'ci') {
+        if (!selected.has(r.to) && addSelection(r.to, 'coverage', 3, `policy/data (${r.rule}) from ${anchorLabel}`)) {
+          tier3Ids.add(r.to);
+        }
+        // Pull data->policy one step further when anchor uses a table/rpc.
+        if (r.kind === 'data') {
+          for (const pr of outRels.get(r.to) || []) {
+            if (pr.kind === 'policy' && !selected.has(pr.to)) {
+              if (addSelection(pr.to, 'coverage', 3, `policy (${pr.rule}) defining ${r.to}`)) {
+                tier3Ids.add(pr.to);
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Tier 4: 2-hop relations in both directions from Tier 2 / Tier 3, plus tests/CI/policies covering hop2 nodes.
+  const hop2Anchors = new Set([...tier2Ids, ...tier3Ids]);
+  const tier4Ids = new Set();
+  for (const id of [...hop2Anchors].sort()) {
+    const anchorLabel = byId.get(id)?.path || id;
+    for (const r of outRels.get(id) || []) {
+      if (!selected.has(r.to) && addSelection(r.to, 'hop2', 4, `hop2 outgoing (${r.rule}) from ${anchorLabel}`)) {
+        tier4Ids.add(r.to);
+      }
+    }
+    for (const r of inRels.get(id) || []) {
+      if (!selected.has(r.from) && addSelection(r.from, 'hop2', 4, `hop2 incoming (${r.rule}) to ${anchorLabel}`)) {
+        tier4Ids.add(r.from);
+      }
+    }
+  }
+  for (const id of [...tier4Ids].sort()) {
+    const anchorLabel = byId.get(id)?.path || id;
+    for (const r of inRels.get(id) || []) {
+      if (r.kind === 'test' || r.kind === 'ci' || r.kind === 'policy') {
+        addSelection(r.from, 'hop2', 4, `hop2 coverage (${r.rule}) for ${anchorLabel}`);
+      }
+    }
+    for (const r of outRels.get(id) || []) {
+      if (r.kind === 'policy' || r.kind === 'data') {
+        addSelection(r.to, 'hop2', 4, `hop2 policy/data (${r.rule}) from ${anchorLabel}`);
+      }
+    }
+  }
+
+  // Deterministic ordering: priority tier ascending, target-module before shared, domain/core kinds before ancillary data/assets, then id.
+  const kindWeight = entry => {
+    if (entry.kind === 'handler' || entry.kind === 'action' || entry.kind === 'page') return 0;
+    if (entry.kind === 'policy') return 1;
+    if (entry.kind === 'script' && entry.path?.includes('/verify-')) return 2;
+    if (entry.kind === 'code') return 3;
+    if (entry.kind === 'test' || entry.kind === 'ci') return 4;
+    if (entry.kind === 'script') return 5;
+    if (entry.kind === 'data') return 6;
+    return 7;
+  };
+  const orderedRecords = [...selected.values()].sort((a, b) => {
+    if (a.priorityOrder !== b.priorityOrder) return a.priorityOrder - b.priorityOrder;
+    if (targetModule) {
+      const aMod = a.entry.module === targetModule ? 0 : 1;
+      const bMod = b.entry.module === targetModule ? 0 : 1;
+      if (aMod !== bMod) return aMod - bMod;
+    }
+    const aAudit = a.entry.path?.includes('scripts/audit/') || a.entry.path?.includes('supabase-audit') ? 1 : 0;
+    const bAudit = b.entry.path?.includes('scripts/audit/') || b.entry.path?.includes('supabase-audit') ? 1 : 0;
+    if (aAudit !== bAudit) return aAudit - bAudit;
+    const aW = kindWeight(a.entry);
+    const bW = kindWeight(b.entry);
+    if (aW !== bW) return aW - bW;
+    return a.entry.id.localeCompare(b.entry.id);
+  });
+
+  const formatEntry = rec => ({
+    id: rec.entry.id,
+    kind: rec.entry.kind,
+    path: rec.entry.path,
+    module: rec.entry.module,
+    status: rec.entry.status,
+    operationId: rec.entry.operationId,
+    tier: rec.tier,
+    reasons: rec.reasons,
+  });
+
+  const formatRelation = r => ({
+    from: r.from,
+    to: r.to,
+    kind: r.kind,
+    rule: r.rule,
+    status: r.status,
+    evidence: r.evidence.map(ev => ({ path: ev.path, line: ev.line })),
+  });
+
+  const tier1Items = orderedRecords.filter(r => r.priorityOrder === 1).map(formatEntry);
+  const optionalRecords = orderedRecords.filter(r => r.priorityOrder > 1);
+
+  const tier1IdSet = new Set(tier1Items.map(i => i.id));
+  const allRelevantRels = catalog.relations
+    .filter(r => selected.has(r.from) && selected.has(r.to) && inScopeIds.has(r.from) && inScopeIds.has(r.to))
+    .map(formatRelation);
+
+  const buildManifest = (items, rels, omittedList, status, extra = {}) => {
+    const draft = {
+      formatVersion: CATALOG_FORMAT_VERSION,
+      toolVersion: TOOL_VERSION,
+      sha: headSha,
+      baseSha,
+      headSha,
+      module: targetModule || 'all',
+      unit: 'UTF-8 manifest bytes (not tokens or source bytes)',
+      budget,
+      status,
+      warning: 'Static candidate change manifest only. SQL/RLS, authorization, and manual diff inspection remain mandatory.',
+      wms: structuredClone(catalog.wms),
+      diff: {
+        totalFiles: diffEntries.length,
+        inScopeChanged: tier1Items.length,
+        deletedFiles: changedPathsDeleted,
+        excludedOutsideScopeCount: changedPathsOutsideScope.length,
+      },
+      manualChecks: [
+        'Full git diff by commit SHA',
+        'SQL/RLS and migration ordering',
+        'Authorization and tenant isolation',
+        'Runtime flags default OFF verification',
+      ],
+      items,
+      relations: rels,
+      omitted: omittedList,
+      degraded: omittedList.length > 0 || (status === 'candidate-only' && rels.length < allRelevantRels.filter(r => {
+        const ids = new Set(items.map(i => i.id));
+        return ids.has(r.from) && ids.has(r.to);
+      }).length),
+      counts: {
+        included: items.length,
+        relations: rels.length,
+        omitted: omittedList.length,
+      },
+      ...extra,
+      bytes: 0,
+    };
+    let finalBytes = bytesOf(draft);
+    draft.bytes = finalBytes;
+    const adjusted = bytesOf(draft);
+    if (adjusted !== finalBytes) {
+      draft.bytes = adjusted;
+      // Handle rare decimal digit length carry when bytes crosses a power of 10.
+      const again = bytesOf(draft);
+      if (again !== draft.bytes) draft.bytes = again;
+    }
+    return draft;
+  };
+
+  // Mandatory minimum manifest: Tier 1 items (+ Tier 1 internal relations only if they fit or omit relations on tight floor).
+  const tier1InternalRels = allRelevantRels.filter(r => tier1IdSet.has(r.from) && tier1IdSet.has(r.to));
+  const minWithRels = buildManifest(tier1Items, tier1InternalRels, optionalRecords.map(r => r.entry.id), 'candidate-only');
+  const minNoRels = buildManifest(tier1Items, [], optionalRecords.map(r => r.entry.id), 'candidate-only');
+
+  const baseMandatory = minWithRels.bytes <= budget ? minWithRels : minNoRels;
+  if (baseMandatory.bytes > budget) {
+    const insuff = buildManifest([], [], [], 'budget-insufficient', {
+      minimumBytes: minNoRels.bytes,
+      requiredChangedIds: tier1Items.map(i => i.id),
+      reason: `Budget ${budget} bytes cannot hold mandatory Tier-1 changed items (${minNoRels.bytes} bytes needed)`,
+    });
+    const insuffSerialized = serializeManifest(insuff);
+    assert.equal(Buffer.byteLength(insuffSerialized, 'utf8'), insuff.bytes);
+    return { manifest: insuff, serialized: insuffSerialized, exitCode: 2 };
+  }
+
+  const chosenItems = [...tier1Items];
+  const chosenIds = new Set(tier1IdSet);
+  const allOptionalIds = optionalRecords.map(r => r.entry.id);
+
+  // When probing adding candidateItem, include all remaining unchosen optional IDs inside omitted[]
+  // so final manifest.bytes never creeps above budget after omittedIds finishes assembling.
+  for (const rec of optionalRecords) {
+    const candidateItem = formatEntry(rec);
+    const nextItems = [...chosenItems, candidateItem];
+    const nextChosenSet = new Set([...chosenIds, candidateItem.id]);
+    const remainingOmitted = allOptionalIds.filter(id => !nextChosenSet.has(id));
+    const probe = buildManifest(nextItems, baseMandatory.relations, remainingOmitted, 'candidate-only');
+    if (probe.bytes <= budget) {
+      chosenItems.push(candidateItem);
+      chosenIds.add(candidateItem.id);
+    }
+  }
+  const omittedIds = allOptionalIds.filter(id => !chosenIds.has(id));
+
+  // Now pack relations joining chosenIds in priority order.
+  const chosenRels = [];
+  const candidateRels = allRelevantRels
+    .filter(r => chosenIds.has(r.from) && chosenIds.has(r.to))
+    .sort((a, b) => {
+      const aP = Math.min(selected.get(a.from)?.priorityOrder ?? 9, selected.get(a.to)?.priorityOrder ?? 9);
+      const bP = Math.min(selected.get(b.from)?.priorityOrder ?? 9, selected.get(b.to)?.priorityOrder ?? 9);
+      if (aP !== bP) return aP - bP;
+      return `${a.from}|${a.to}|${a.rule}`.localeCompare(`${b.from}|${b.to}|${b.rule}`);
+    });
+
+  for (const rel of candidateRels) {
+    const nextRels = [...chosenRels, rel];
+    const probe = buildManifest(chosenItems, nextRels, omittedIds, 'candidate-only');
+    if (probe.bytes <= budget) {
+      chosenRels.push(rel);
+    }
+  }
+
+  const manifest = buildManifest(chosenItems, chosenRels, omittedIds, 'candidate-only');
+  const serialized = serializeManifest(manifest);
+  const actualBytes = Buffer.byteLength(serialized, 'utf8');
+  assert.equal(actualBytes, manifest.bytes, `Serialized byte mismatch: ${actualBytes} !== ${manifest.bytes}`);
+  assert.ok(actualBytes <= budget, `Internal budget invariant violated: ${actualBytes} > ${budget}`);
+  return { manifest, serialized, exitCode: 0 };
+}
+
+function selfTest() {
+  const baseSha = 'a'.repeat(40);
+  const headSha = 'b'.repeat(40);
+
+  // 1. Unidirectional incompatibility checks (v7 <-> v8) and strict catalog.sha validation (QA-1700).
+  assert.throws(
+    () => v7BudgetPlan({ formatVersion: CATALOG_FORMAT_VERSION, sha: headSha, nodes: [], seeds: [], tests: [] }, 32768),
+    /Unsupported ACE graph format/,
+  );
+  assert.throws(
+    () => planChange({
+      baseSha,
+      headSha,
+      diffEntries: [],
+      catalog: { formatVersion: 7, sha: headSha, nodes: [], seeds: [], tests: [] },
+      budget: 32768,
+    }),
+    /Unsupported ACE catalog format/,
+  );
+  const validShell = {
+    formatVersion: CATALOG_FORMAT_VERSION,
+    sha: headSha,
+    entries: [],
+    relations: [],
+    unresolved: [],
+    negatives: { count: 0, sample: [] },
+    wms: { schemaPhase: 'pre-wms', runtimeGates: [] },
+    summary: {},
+  };
+  for (const badSha of [undefined, null, '', 'not-a-sha', 'z'.repeat(40), '1234', 'c'.repeat(40)]) {
+    const expectedRe = badSha === 'c'.repeat(40) ? /Catalog SHA mismatch/ : /Invalid or missing catalog\.sha/;
+    assert.throws(
+      () => planChange({
+        baseSha,
+        headSha,
+        diffEntries: [],
+        catalog: { ...validShell, sha: badSha },
+        budget: 32768,
+      }),
+      expectedRe,
+    );
+  }
+
+  // 2. Priority tiers, module filtering (no mobile in wms), degraded omission, and exit 2 floor.
+  const syntheticCatalog = {
+    formatVersion: CATALOG_FORMAT_VERSION,
+    sha: headSha,
+    tree: 'c'.repeat(40),
+    toolVersion: TOOL_VERSION,
+    wms: {
+      schemaPhase: 'wms-e2',
+      runtimeGates: [{ kind: 'env', path: 'lib/wms-e2-rollout.ts', line: 3, defaultEnabled: false }],
+    },
+    entries: [
+      { id: 'asset:app/dashboard/almacenes/wms.module.css', kind: 'asset', path: 'app/dashboard/almacenes/wms.module.css', module: 'wms', status: 'mapped', operationId: 'op.v1:asset:app/dashboard/almacenes/wms.module.css' },
+      { id: 'code:app/layout.tsx', kind: 'code', path: 'app/layout.tsx', module: 'shared', status: 'mapped', operationId: 'op.v1:code:app/layout.tsx' },
+      { id: 'config:vercel.json', kind: 'config', path: 'vercel.json', module: 'shared', status: 'unresolved', operationId: 'op.v1:config:vercel.json' },
+      { id: 'code:lib/wms.ts', kind: 'code', path: 'lib/wms.ts', module: 'wms', status: 'mapped', operationId: 'op.v1:code:lib/wms.ts' },
+      { id: 'api:GET /api/wms', kind: 'handler', path: 'app/api/wms/route.ts', module: 'wms', status: 'mapped', method: 'GET', methods: ['GET'], operationId: 'op.v1:GET /api/wms' },
+      { id: 'api:POST /api/wms', kind: 'handler', path: 'app/api/wms/route.ts', module: 'wms', status: 'mapped', method: 'POST', methods: ['POST'], operationId: 'op.v1:POST /api/wms' },
+      { id: 'code:lib/wms-e2-rollout.ts', kind: 'code', path: 'lib/wms-e2-rollout.ts', module: 'wms', status: 'mapped', operationId: 'op.v1:code:lib/wms-e2-rollout.ts' },
+      { id: 'test:tests/wms-e2-rollout.test.ts', kind: 'test', path: 'tests/wms-e2-rollout.test.ts', module: 'wms', status: 'mapped', operationId: 'op.v1:test:tests/wms-e2-rollout.test.ts' },
+      { id: 'policy:supabase/migrations/20261208120000_wms_e2_replenishment_atomic.sql', kind: 'policy', path: 'supabase/migrations/20261208120000_wms_e2_replenishment_atomic.sql', module: 'wms', status: 'mapped', operationId: 'op.v1:policy:20261208120000_wms_e2_replenishment_atomic.sql' },
+      { id: 'mobile:mobile-driver/TripApp.tsx', kind: 'mobile', path: 'mobile-driver/TripApp.tsx', module: 'mobile', status: 'mapped', operationId: 'op.v1:mobile:mobile-driver/TripApp.tsx' },
+      { id: 'api:POST /api/mobile/trips/current', kind: 'handler', path: 'app/api/mobile/trips/current/route.ts', module: 'mobile', status: 'mapped', method: 'POST', methods: ['POST'], operationId: 'op.v1:POST /api/mobile/trips/current' },
+    ],
+    relations: [
+      { from: 'api:POST /api/wms', to: 'code:lib/wms.ts', kind: 'import', rule: 'R1 import', status: 'mapped', evidence: [{ path: 'app/api/wms/route.ts', line: 1 }] },
+      { from: 'api:POST /api/wms', to: 'code:lib/wms-e2-rollout.ts', kind: 'import', rule: 'R1 import', status: 'mapped', evidence: [{ path: 'app/api/wms/route.ts', line: 2 }] },
+      { from: 'test:tests/wms-e2-rollout.test.ts', to: 'code:lib/wms-e2-rollout.ts', kind: 'test', rule: 'R8 test', status: 'mapped', evidence: [{ path: 'tests/wms-e2-rollout.test.ts', line: 1 }] },
+      { from: 'mobile:mobile-driver/TripApp.tsx', to: 'api:POST /api/mobile/trips/current', kind: 'call', rule: 'R5 api-base', status: 'mapped', evidence: [{ path: 'mobile-driver/TripApp.tsx', line: 129 }] },
+    ],
+    unresolved: [],
+    negatives: { count: 0, sample: [] },
+    summary: {},
+  };
+
+  const diffEntries = [
+    { status: 'M', path: 'app/dashboard/almacenes/wms.module.css' },
+    { status: 'M', path: 'app/layout.tsx' },
+    { status: 'A', path: 'vercel.json' },
+    { status: 'M', path: 'lib/wms.ts' },
+    { status: 'M', path: 'mobile-driver/TripApp.tsx' },
+  ];
+
+  // Generous budget fits Tier 1 + hop1 + coverage + hop2 cleanly, without mobile!
+  const fullRun = planChange({ baseSha, headSha, diffEntries, catalog: syntheticCatalog, budget: 32768, module: 'wms' });
+  assert.equal(fullRun.exitCode, 0);
+  assert.equal(fullRun.manifest.status, 'candidate-only');
+  assert.ok(fullRun.manifest.bytes <= 32768);
+  const fullIds = new Set(fullRun.manifest.items.map(i => i.id));
+  assert.ok(fullIds.has('asset:app/dashboard/almacenes/wms.module.css'));
+  assert.ok(fullIds.has('code:app/layout.tsx'));
+  assert.ok(fullIds.has('config:vercel.json'));
+  assert.ok(fullIds.has('api:POST /api/wms'));
+  assert.ok(fullIds.has('code:lib/wms-e2-rollout.ts'));
+  assert.ok(fullIds.has('test:tests/wms-e2-rollout.test.ts'));
+  assert.ok(!fullIds.has('mobile:mobile-driver/TripApp.tsx'));
+  assert.ok(!fullRun.manifest.relations.some(r => r.from.startsWith('mobile:')));
+
+  // Tight budget just below fullRun size degrades cleanly (retaining all Tier 1 changed).
+  const tightBudget = Math.max(2048, fullRun.manifest.bytes - 350);
+  const tightRun = planChange({ baseSha, headSha, diffEntries, catalog: syntheticCatalog, budget: tightBudget, module: 'wms' });
+  assert.equal(tightRun.exitCode, 0);
+  assert.ok(tightRun.manifest.bytes <= tightBudget);
+  const tightIds = new Set(tightRun.manifest.items.map(i => i.id));
+  assert.ok(tightIds.has('asset:app/dashboard/almacenes/wms.module.css'));
+  assert.ok(tightIds.has('code:app/layout.tsx'));
+  assert.ok(tightIds.has('config:vercel.json'));
+
+  // Insufficient budget returns exit code 2 and exact minimumBytes.
+  const tooSmall = planChange({ baseSha, headSha, diffEntries, catalog: syntheticCatalog, budget: 1024, module: 'wms' });
+  assert.equal(tooSmall.exitCode, 2);
+  assert.equal(tooSmall.manifest.status, 'budget-insufficient');
+  assert.ok(tooSmall.manifest.minimumBytes > 1024);
+
+  // QA-1800: single changed file at 1024 B must measure the exact emitted stdout (indented + LF),
+  // never report candidate-only under 1024 when indented stdout exceeds 1024 bytes.
+  const singleFileCatalog = {
+    ...validShell,
+    entries: [
+      { id: 'code:lib/wms.ts', kind: 'code', path: 'lib/wms.ts', module: 'wms', status: 'mapped', operationId: 'op.v1:code:lib/wms.ts' },
+    ],
+  };
+  const singleAt1024 = planChange({
+    baseSha,
+    headSha,
+    diffEntries: [{ status: 'M', path: 'lib/wms.ts' }],
+    catalog: singleFileCatalog,
+    budget: 1024,
+    module: 'wms',
+  });
+  assert.equal(singleAt1024.exitCode, 2);
+  assert.equal(singleAt1024.manifest.status, 'budget-insufficient');
+  assert.ok(singleAt1024.manifest.minimumBytes > 1024);
+
+  // When minimumBytes IS given as budget, actual emitted output (with indent + trailing LF) fits exactly.
+  const singleExact = planChange({
+    baseSha,
+    headSha,
+    diffEntries: [{ status: 'M', path: 'lib/wms.ts' }],
+    catalog: singleFileCatalog,
+    budget: singleAt1024.manifest.minimumBytes,
+    module: 'wms',
+  });
+  assert.equal(singleExact.exitCode, 0);
+  assert.equal(singleExact.manifest.status, 'candidate-only');
+  assert.equal(Buffer.byteLength(singleExact.serialized, 'utf8'), singleExact.manifest.bytes);
+  assert.ok(Buffer.byteLength(singleExact.serialized, 'utf8') <= singleAt1024.manifest.minimumBytes);
+
+  // Verify real fullRun emitted output byte length === manifest.bytes <= budget.
+  assert.equal(Buffer.byteLength(fullRun.serialized, 'utf8'), fullRun.manifest.bytes);
+  assert.ok(Buffer.byteLength(fullRun.serialized, 'utf8') <= 32768);
+  assert.equal(Buffer.byteLength(tightRun.serialized, 'utf8'), tightRun.manifest.bytes);
+  assert.ok(Buffer.byteLength(tightRun.serialized, 'utf8') <= tightBudget);
+
+  console.log('context-change self-test: PASS');
+}
+
+function main() {
+  const args = process.argv.slice(2);
+  if (args.includes('--self-test')) {
+    selfTest();
+    return;
+  }
+  const modIdx = args.indexOf('--module');
+  const targetModule = modIdx >= 0 ? args[modIdx + 1] : null;
+  const positional = [];
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '--module') { i++; continue; }
+    if (!args[i].startsWith('-')) positional.push(args[i]);
+  }
+  const [baseSha, headSha, catalogPath, budgetStr] = positional;
+  if (!baseSha || !headSha || !catalogPath || !budgetStr) {
+    throw new Error('Usage: node tools/ace/context-change.mjs <baseSha> <headSha> <catalog.json> <bytes> [--module m]');
+  }
+  const budget = Number(budgetStr);
+  const catalog = JSON.parse(readFileSync(catalogPath, 'utf8'));
+  const diffEntries = gitDiffNameStatus(baseSha, headSha);
+  const { serialized, exitCode } = planChange({ baseSha, headSha, diffEntries, catalog, budget, module: targetModule });
+  process.stdout.write(serialized);
+  if (exitCode !== 0) process.exitCode = exitCode;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main();
+}

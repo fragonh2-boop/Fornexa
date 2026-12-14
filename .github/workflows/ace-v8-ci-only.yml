@@ -1,0 +1,60 @@
+name: ACE v8 isolated trial
+on:
+  push:
+    branches: [review/ace-v8-ci-only-20261214]
+permissions:
+  contents: read
+jobs:
+  ace-v8-informational:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/checkout@v4
+        with:
+          ref: b2b891077c94a6e08d941dbed9dd8d76e0a92e6e
+          path: .ace-base
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/checkout@v4
+        with:
+          ref: f4d815731290eca9f71dac8baacc8e987576641a
+          path: .ace-target
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+          run_install: false
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Validate pinned ACE tools and historical trees
+        shell: bash
+        env:
+          GIT_NO_LAZY_FETCH: '1'
+        run: |
+          set -euo pipefail
+          base=b2b891077c94a6e08d941dbed9dd8d76e0a92e6e
+          head=f4d815731290eca9f71dac8baacc8e987576641a
+          candidate=95192ee22263a94feb606e2ace09a6fc4aa4f5fb
+          [[ "$(git -C .ace-base rev-parse HEAD)" == "$base" ]]
+          [[ "$(git -C .ace-target rev-parse HEAD)" == "$head" ]]
+          git fetch --no-tags --no-recurse-submodules --depth=1 ./.ace-base HEAD
+          git fetch --no-tags --no-recurse-submodules --depth=1 ./.ace-target HEAD
+          d="$(mktemp -d)"
+          trap 'rm -rf -- "$d"' EXIT
+          for suite in profiles inventory graph budget catalog change; do
+            node "tools/ace/context-$suite.mjs" --self-test
+          done
+          node tools/ace/context-catalog.mjs "$head" --wms-phase wms-e2 > "$d/catalog.json"
+          node tools/ace/context-change.mjs "$base" "$head" "$d/catalog.json" 65536 --module wms > "$d/manifest.json"
+          rc=0
+          node tools/ace/context-change.mjs "$base" "$head" "$d/catalog.json" 16384 --module wms > "$d/small.json" || rc=$?
+          [[ "$rc" == 2 ]]
+          node -e 'const fs=require("node:fs"),a=require("node:assert/strict");const c=require(process.argv[1]);const m=fs.readFileSync(process.argv[2]); a.equal(JSON.parse(m).status,"candidate-only"); a.ok(m.length<=65536); a.equal(require(process.argv[3]).status,"budget-insufficient");a.ok(c.relations.some(r=>r.from==="page:/dashboard/servicios"&&r.to==="page:/dashboard/clientes"&&r.via==="permanentRedirect"));a.ok(c.relations.some(r=>JSON.stringify(r).includes("verify-c3-apply-workflow.py")));console.log("ACE v8: positive case and expected rejection passed")' "$d/catalog.json" "$d/manifest.json" "$d/small.json"
+          printf 'ACE v8 candidate: %s\n' "$candidate" >> "$GITHUB_STEP_SUMMARY"
