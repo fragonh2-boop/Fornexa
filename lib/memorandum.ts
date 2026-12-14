@@ -23,6 +23,13 @@ export const memorandumCommitCoverage = 688;
 
 export const memorandumPending: MemorandumPending[] = [
   {
+    area: "Técnico",
+    title: "ACE v8 — piloto informativo en CI",
+    summary: "El PR borrador #168 ensaya el catálogo de impacto en GitHub Actions. Solo la rama del piloto queda excluida del despliegue automático de Vercel. No cambia la aplicación, la configuración de producción ni Supabase. Quedan 14 métodos sin relación confirmada y Almacenes sin verificar; el piloto no es un control obligatorio.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
     area: "Funcional",
     title: "Soporte de usuarios",
     summary: "El formulario de soporte admite varios adjuntos y capturas pegadas en la descripción. Los tickets nuevos se notifican al buzón de soporte con sus datos y archivos.",
