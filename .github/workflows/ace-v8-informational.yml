@@ -1,0 +1,54 @@
+name: ACE v8 informativo
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+permissions:
+  contents: read
+jobs:
+  ace-v8-informativo:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'review/ace-v8-ci-info-20261214'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify the tree actually tested by PR CI
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          MERGE: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$MERGE"
+          test "$(git show -s --format=%P HEAD)" = "$BASE $HEAD_SHA"
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Run ACE suites and diagnostic without runtime credentials
+        run: |
+          set -euo pipefail
+          for script in profiles inventory graph budget change relations; do
+            node "tools/ace/context-${script}.mjs" --self-test
+          done
+          node tools/ace/context-catalog.mjs "$(git rev-parse HEAD)" --diagnostic > "$RUNNER_TEMP/ace-v8-catalog.json"
+          node - "$RUNNER_TEMP/ace-v8-catalog.json" "$(git rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY" <<'JS'
+          const assert = require('node:assert/strict');
+          const fs = require('node:fs');
+          const c = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+          assert.equal(c.sha, process.argv[3]);
+          assert.equal(c.formatVersion, 8);
+          if (c.wms.verificationStatus === 'unverified') assert.equal(c.wms.e2DefaultOff, null);
+          console.log('ACE v8 informativo. No certifica cobertura ni ejecución real.');
+          for (const k of ['page', 'demo', 'handler', 'action', 'mobile', 'data', 'policy', 'test']) {
+            const s = c.summary[k];
+            console.log('- ' + k + ': ' + s.total + ' inventariados, ' + s.unresolved + ' sin resolver, ' + s.partial + ' parciales');
+          }
+          console.log('- Almacenes: ' + c.wms.verificationStatus);
+          JS
