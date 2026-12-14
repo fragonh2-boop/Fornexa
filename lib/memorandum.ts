@@ -23,6 +23,13 @@ export const memorandumCommitCoverage = 691;
 
 export const memorandumPending: MemorandumPending[] = [
   {
+    area: "Técnico",
+    title: "ACE v8: revisión informativa en CI",
+    summary: "GitHub Actions inventaría pantallas, rutas, métodos y relaciones de impacto en los PR de Fornexa. El diagnóstico no bloquea la publicación ni certifica que un método se use. En la auditoría inicial quedaron 14 vínculos sin uso verificado.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
     area: "Funcional",
     title: "Soporte de usuarios",
     summary: "El formulario de soporte admite varios adjuntos y capturas pegadas en la descripción. Los tickets nuevos se notifican al buzón de soporte con sus datos y archivos. En preparación el cierre automático a las 24 h desde Resuelto y la vista de trazabilidad para tickets cerrados, pendiente de revisión, migración y decisión de planificación periódica. El detalle conserva la lectura durante la transición de esquema; el cierre periódico sigue pendiente de activación.",
