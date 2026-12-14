@@ -1,6 +1,8 @@
 // ACE v8: deterministic per-SHA architecture catalog and relation engine (pure, git-free).
+import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { posix } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import ts from 'typescript';
 import {
   inventory,
@@ -1087,6 +1089,9 @@ function buildLexicalBinder(ast) {
           }
           rec.propMutated = true;
         }
+      } else if (lhs && ts.isElementAccessExpression(lhs) && ts.isIdentifier(lhs.expression)) {
+        const rec = refMap.get(lhs.expression);
+        if (rec) rec.propMutated = true;
       } else if (lhs && (ts.isObjectLiteralExpression(lhs) || ts.isArrayLiteralExpression(lhs))) {
         const markAll = pat => {
           if (ts.isIdentifier(pat)) {
@@ -1489,83 +1494,417 @@ const SAFE_GLOBAL_STRING_FNS = new Set(['String', 'encodeURI']);
 const QR_DIRECT_METHODS = new Set(['toString', 'toDataURL', 'toBuffer', 'create']);
 const EMAIL_TRANSPORT_URL_RE = /^https:\/\/api\.(?:resend|postmarkapp|sendgrid|mailgun)\.(?:com|net)\//i;
 const EMAIL_SDK_SPECS = new Set(['resend', 'nodemailer', '@sendgrid/mail', 'postmark']);
+const ALLOWED_HTML_ESCAPE_CHARS = new Set(['&', '<', '>', '"', "'"]);
+const HTML_ENTITY_BY_CHAR = new Map([
+  ['&', new Set(['&amp;', '&#38;', '&#038;', '&#x26;'])],
+  ['<', new Set(['&lt;', '&#60;', '&#060;', '&#x3c;'])],
+  ['>', new Set(['&gt;', '&#62;', '&#062;', '&#x3e;'])],
+  ['"', new Set(['&quot;', '&#34;', '&#034;', '&#x22;'])],
+  ["'", new Set(['&#39;', '&#039;', '&apos;', '&#x27;'])],
+]);
 
-function isHtmlEscapeReplaceCall(callExpr) {
-  if (!callExpr || !ts.isCallExpression(callExpr) || !ts.isPropertyAccessExpression(callExpr.expression)) return false;
-  const mName = callExpr.expression.name.text;
-  if (mName !== 'replace' && mName !== 'replaceAll') return false;
-  if (!callExpr.arguments || callExpr.arguments.length < 2) return false;
-  const arg0 = unwrapTypeExpr(callExpr.arguments[0]);
-  if (!arg0) return false;
-  if (ts.isStringLiteral(arg0) || ts.isNoSubstitutionTemplateLiteral(arg0)) {
-    return /^[&<>"']+$/.test(arg0.text) || arg0.text === '\n' || arg0.text === '\r\n';
-  }
-  if (ts.isRegularExpressionLiteral(arg0)) {
-    const raw = arg0.text;
-    const lastSlash = raw.lastIndexOf('/');
-    if (lastSlash <= 1) return false;
-    const body = raw.slice(1, lastSlash);
-    if (/^\[(?:[&<>"'\\]|\\u[0-9a-fA-F]{4}|\\x[0-9a-fA-F]{2})+\]$/.test(body)) return true;
-    if (/^(?:[&<>"']|\\r\?\\n|\\n)(?:\|(?:[&<>"']|\\r\?\\n|\\n))*$/.test(body)) return true;
-    return false;
-  }
-  return false;
+function isSafeHtmlEntityForChar(ch, entity) {
+  if (typeof entity !== 'string') return false;
+  const allowed = HTML_ENTITY_BY_CHAR.get(ch);
+  return Boolean(allowed && allowed.has(entity.toLowerCase()));
 }
 
-function exprIsStringPassThroughOfParam0(expr, fnNode, ast, binder, visited = new Set()) {
-  const cur = unwrapTypeExpr(expr);
-  if (!cur) return false;
-  if (ts.isIdentifier(cur)) {
+function combineTransformKinds(a, b) {
+  if (!a || !b) return null;
+  return a === 'html-escape' || b === 'html-escape' ? 'html-escape' : 'passthrough';
+}
+
+function decodeRegexSingleHtmlCharToken(src, idx, unicodeFlag) {
+  if (idx >= src.length) return null;
+  const ch = src[idx];
+  if (ch === '-' || ch === '^' || ch === '[' || ch === ']' || ch === '|' || ch === '.') {
+    return null;
+  }
+  if (ch !== '\\') {
+    return ALLOWED_HTML_ESCAPE_CHARS.has(ch) ? { ch, nextIdx: idx + 1 } : null;
+  }
+  if (idx + 1 >= src.length) return null;
+  const esc = src[idx + 1];
+  if (ALLOWED_HTML_ESCAPE_CHARS.has(esc)) {
+    return { ch: esc, nextIdx: idx + 2 };
+  }
+  if (esc === 'x') {
+    const m = /^([0-9a-fA-F]{2})/.exec(src.slice(idx + 2));
+    if (!m) return null;
+    const decoded = String.fromCodePoint(parseInt(m[1], 16));
+    return ALLOWED_HTML_ESCAPE_CHARS.has(decoded) ? { ch: decoded, nextIdx: idx + 4 } : null;
+  }
+  if (esc === 'u') {
+    if (src[idx + 2] === '{') {
+      if (!unicodeFlag) return null;
+      const m = /^([0-9a-fA-F]{1,6})\}/.exec(src.slice(idx + 3));
+      if (!m) return null;
+      const cp = parseInt(m[1], 16);
+      if (cp > 0x10ffff) return null;
+      const decoded = String.fromCodePoint(cp);
+      return ALLOWED_HTML_ESCAPE_CHARS.has(decoded)
+        ? { ch: decoded, nextIdx: idx + 3 + m[0].length }
+        : null;
+    }
+    const m = /^([0-9a-fA-F]{4})/.exec(src.slice(idx + 2));
+    if (!m) return null;
+    const decoded = String.fromCodePoint(parseInt(m[1], 16));
+    return ALLOWED_HTML_ESCAPE_CHARS.has(decoded) ? { ch: decoded, nextIdx: idx + 6 } : null;
+  }
+  return null;
+}
+
+function extractMatchedHtmlChars(arg0, isReplaceAll, binder = null, visited = new Set()) {
+  const cur = unwrapTypeExpr(arg0);
+  if (!cur) return null;
+  if (ts.isIdentifier(cur) && binder) {
     const rec = binder.resolveRef(cur);
-    if (rec?.kind === 'param' && rec.fnNode === fnNode && rec.paramIndex === 0) return true;
     if (rec?.kind === 'const' && !rec.reassigned && !rec.urlMutated && rec.initExpr && !visited.has(rec)) {
       const nv = new Set(visited);
       nv.add(rec);
-      return exprIsStringPassThroughOfParam0(rec.initExpr, fnNode, ast, binder, nv);
+      return extractMatchedHtmlChars(rec.initExpr, isReplaceAll, binder, nv);
     }
-    return false;
+    return null;
+  }
+  if (ts.isStringLiteral(cur) || ts.isNoSubstitutionTemplateLiteral(cur)) {
+    if (cur.text.length === 1 && ALLOWED_HTML_ESCAPE_CHARS.has(cur.text)) {
+      return new Set([cur.text]);
+    }
+    return null;
+  }
+  if (ts.isRegularExpressionLiteral(cur)) {
+    const raw = cur.text;
+    const lastSlash = raw.lastIndexOf('/');
+    if (lastSlash <= 1) return null;
+    const body = raw.slice(1, lastSlash);
+    const flags = raw.slice(lastSlash + 1);
+    if (!/^[gimsu]*$/.test(flags)) return null;
+    if (isReplaceAll && !flags.includes('g')) return null;
+    const unicodeFlag = flags.includes('u');
+    const chars = new Set();
+
+    if (body.startsWith('[') && body.endsWith(']')) {
+      const inside = body.slice(1, -1);
+      if (!inside.length || inside[0] === '^') return null;
+      let idx = 0;
+      while (idx < inside.length) {
+        const tok = decodeRegexSingleHtmlCharToken(inside, idx, unicodeFlag);
+        if (!tok) return null;
+        chars.add(tok.ch);
+        idx = tok.nextIdx;
+      }
+      return chars.size > 0 ? chars : null;
+    }
+
+    let idx = 0;
+    while (idx < body.length) {
+      const tok = decodeRegexSingleHtmlCharToken(body, idx, unicodeFlag);
+      if (!tok) return null;
+      chars.add(tok.ch);
+      idx = tok.nextIdx;
+      if (idx < body.length) {
+        if (body[idx] !== '|') return null;
+        idx += 1;
+        if (idx >= body.length) return null;
+      }
+    }
+    return chars.size > 0 ? chars : null;
+  }
+  return null;
+}
+
+function extractStaticStringMap(expr, binder, visited = new Set()) {
+  const cur = unwrapTypeExpr(expr);
+  if (!cur) return null;
+  if (ts.isIdentifier(cur) && binder) {
+    const rec = binder.resolveRef(cur);
+    if (rec?.kind === 'const' && !rec.reassigned && !rec.propMutated && !rec.urlMutated && rec.initExpr && !visited.has(rec)) {
+      const nv = new Set(visited);
+      nv.add(rec);
+      return extractStaticStringMap(rec.initExpr, binder, nv);
+    }
+    return null;
+  }
+  if (!ts.isObjectLiteralExpression(cur)) return null;
+  const map = new Map();
+  for (const prop of cur.properties) {
+    if (!ts.isPropertyAssignment(prop) || ts.isComputedPropertyName(prop.name)) return null;
+    if (!ts.isIdentifier(prop.name) && !ts.isStringLiteral(prop.name)) return null;
+    const val = unwrapTypeExpr(prop.initializer);
+    if (!val || (!ts.isStringLiteral(val) && !ts.isNoSubstitutionTemplateLiteral(val))) return null;
+    map.set(prop.name.text, val.text);
+  }
+  return map;
+}
+
+function isStaticHtmlEntityMapSafe(map) {
+  for (const [k, v] of map.entries()) {
+    if (!ALLOWED_HTML_ESCAPE_CHARS.has(k)) return false;
+    if (v !== k && !isSafeHtmlEntityForChar(k, v)) return false;
+  }
+  return true;
+}
+
+function isHtmlBoundarySafeTemplateSpan(tplExpr, spanIdx, options = {}) {
+  const allowHtmlMarkup = Boolean(options.allowHtmlMarkup);
+  const allowPlainProse = Boolean(options.allowPlainProse);
+  const sp = tplExpr.templateSpans[spanIdx];
+  const beforeLit = spanIdx === 0 ? tplExpr.head.text : tplExpr.templateSpans[spanIdx - 1].literal.text;
+  const afterLit = sp.literal.text;
+  const isDegenerate = tplExpr.templateSpans.length === 1 && tplExpr.head.text === '' && afterLit === '';
+  if (isDegenerate) return true;
+  if (!allowHtmlMarkup && !allowPlainProse) return false;
+  if (spanIdx > 0 && beforeLit === '') return false;
+  if (spanIdx < tplExpr.templateSpans.length - 1 && afterLit === '') return false;
+
+  if (allowHtmlMarkup) {
+    const hrefMatch = /(?:^|[\s<])href\s*=\s*(["'])$/i.exec(beforeLit);
+    if (hrefMatch) {
+      const q = hrefMatch[1];
+      return afterLit === q || (afterLit.startsWith(q) && (/^[\s>]/.test(afterLit[1]) || afterLit.startsWith(`${q}/>`)));
+    }
+    const beforeHtmlSafe = (spanIdx === 0 && beforeLit === '') || /(?:>|\s)$/.test(beforeLit);
+    const afterHtmlSafe = (spanIdx === tplExpr.templateSpans.length - 1 && afterLit === '') || /^(?:<|\s)/.test(afterLit);
+    return beforeHtmlSafe && afterHtmlSafe;
+  }
+
+  const beforeProseSafe = (spanIdx === 0 && beforeLit === '') || /\s$/.test(beforeLit);
+  const afterProseSafe = (spanIdx === tplExpr.templateSpans.length - 1 && afterLit === '') || /^\s/.test(afterLit);
+  return beforeProseSafe && afterProseSafe;
+}
+
+function collectPlusOperands(expr, out = []) {
+  const cur = unwrapTypeExpr(expr);
+  if (cur && ts.isBinaryExpression(cur) && cur.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+    collectPlusOperands(cur.left, out);
+    collectPlusOperands(cur.right, out);
+  } else if (cur) {
+    out.push(cur);
+  }
+  return out;
+}
+
+function isSafePlusContextAtOperand(operands, idx, options = {}) {
+  if (!options.allowHtmlMarkup && !options.allowPlainProse) return false;
+  let beforeLit = '';
+  if (idx > 0) {
+    const prev = operands[idx - 1];
+    if (!ts.isStringLiteral(prev) && !ts.isNoSubstitutionTemplateLiteral(prev)) return false;
+    beforeLit = prev.text;
+  }
+  let afterLit = '';
+  if (idx < operands.length - 1) {
+    const next = operands[idx + 1];
+    if (!ts.isStringLiteral(next) && !ts.isNoSubstitutionTemplateLiteral(next)) return false;
+    afterLit = next.text;
+  }
+  if (options.allowHtmlMarkup) {
+    const hrefMatch = /(?:^|[\s<])href\s*=\s*(["'])$/i.exec(beforeLit);
+    if (hrefMatch) {
+      const q = hrefMatch[1];
+      return afterLit === q || (afterLit.startsWith(q) && (/^[\s>]/.test(afterLit[1]) || afterLit.startsWith(`${q}/>`)));
+    }
+    const beforeOk = (idx === 0 && beforeLit === '') || /(?:>|\s)$/.test(beforeLit);
+    const afterOk = (idx === operands.length - 1 && afterLit === '') || /^(?:<|\s)/.test(afterLit);
+    return beforeOk && afterOk;
+  }
+  const beforeOk = (idx === 0 && beforeLit === '') || /\s$/.test(beforeLit);
+  const afterOk = (idx === operands.length - 1 && afterLit === '') || /^\s/.test(afterLit);
+  return beforeOk && afterOk;
+}
+
+function resolveCallbackReturnOutcome(expr, paramDecl, matchedChars, binder, depth = 0, covered = new Set()) {
+  if (depth > 8) return null;
+  const cur = unwrapTypeExpr(expr);
+  if (!cur) return null;
+
+  if (ts.isIdentifier(cur)) {
+    if (binder.resolveRef(cur) !== paramDecl) return null;
+    return 'passthrough';
+  }
+
+  if (ts.isStringLiteral(cur) || ts.isNoSubstitutionTemplateLiteral(cur)) {
+    const remaining = [...matchedChars].filter(c => !covered.has(c));
+    if (remaining.length !== 1) return null;
+    const targetChar = remaining[0];
+    if (cur.text === targetChar) return 'passthrough';
+    if (isSafeHtmlEntityForChar(targetChar, cur.text)) return 'html-escape';
+    return null;
+  }
+
+  if (ts.isBinaryExpression(cur) && (cur.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken || cur.operatorToken.kind === ts.SyntaxKind.BarBarToken)) {
+    const rhs = unwrapTypeExpr(cur.right);
+    const lhs = unwrapTypeExpr(cur.left);
+    if (!rhs || !ts.isIdentifier(rhs) || binder.resolveRef(rhs) !== paramDecl) return null;
+    if (!lhs || !ts.isElementAccessExpression(lhs)) return null;
+    const idxNode = unwrapTypeExpr(lhs.argumentExpression);
+    if (!idxNode || !ts.isIdentifier(idxNode) || binder.resolveRef(idxNode) !== paramDecl) return null;
+    const map = extractStaticStringMap(lhs.expression, binder);
+    if (!map || !isStaticHtmlEntityMapSafe(map)) return null;
+    let didEscape = false;
+    for (const ch of matchedChars) {
+      if (covered.has(ch)) continue;
+      if (map.has(ch) && isSafeHtmlEntityForChar(ch, map.get(ch))) didEscape = true;
+    }
+    return didEscape ? 'html-escape' : 'passthrough';
+  }
+
+  if (ts.isElementAccessExpression(cur)) {
+    const idxNode = unwrapTypeExpr(cur.argumentExpression);
+    if (!idxNode || !ts.isIdentifier(idxNode) || binder.resolveRef(idxNode) !== paramDecl) return null;
+    const map = extractStaticStringMap(cur.expression, binder);
+    if (!map || !isStaticHtmlEntityMapSafe(map)) return null;
+    let didEscape = false;
+    for (const ch of matchedChars) {
+      if (covered.has(ch)) continue;
+      if (!map.has(ch)) return null;
+      if (isSafeHtmlEntityForChar(ch, map.get(ch))) didEscape = true;
+    }
+    return didEscape ? 'html-escape' : 'passthrough';
+  }
+
+  if (ts.isConditionalExpression(cur)) {
+    const cond = unwrapTypeExpr(cur.condition);
+    if (
+      cond &&
+      ts.isBinaryExpression(cond) &&
+      (cond.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken || cond.operatorToken.kind === ts.SyntaxKind.EqualsEqualsToken)
+    ) {
+      const l = unwrapTypeExpr(cond.left);
+      const r = unwrapTypeExpr(cond.right);
+      let litChar = null;
+      if (l && ts.isIdentifier(l) && binder.resolveRef(l) === paramDecl && r && ts.isStringLiteral(r) && r.text.length === 1) {
+        litChar = r.text;
+      } else if (r && ts.isIdentifier(r) && binder.resolveRef(r) === paramDecl && l && ts.isStringLiteral(l) && l.text.length === 1) {
+        litChar = l.text;
+      }
+      if (litChar && ALLOWED_HTML_ESCAPE_CHARS.has(litChar)) {
+        const tVal = unwrapTypeExpr(cur.whenTrue);
+        if (!tVal || (!ts.isStringLiteral(tVal) && !ts.isNoSubstitutionTemplateLiteral(tVal))) return null;
+        let branchKind = null;
+        if (tVal.text === litChar) branchKind = 'passthrough';
+        else if (isSafeHtmlEntityForChar(litChar, tVal.text)) branchKind = 'html-escape';
+        else return null;
+        const nextCovered = new Set(covered);
+        nextCovered.add(litChar);
+        const elseKind = resolveCallbackReturnOutcome(cur.whenFalse, paramDecl, matchedChars, binder, depth + 1, nextCovered);
+        return combineTransformKinds(branchKind, elseKind);
+      }
+    }
+    return null;
+  }
+
+  return null;
+}
+
+function classifyHtmlEscapeReplaceCall(callExpr, binder) {
+  if (!callExpr || !ts.isCallExpression(callExpr) || !ts.isPropertyAccessExpression(callExpr.expression)) return null;
+  const mName = callExpr.expression.name.text;
+  if (mName !== 'replace' && mName !== 'replaceAll') return null;
+  if (!callExpr.arguments || callExpr.arguments.length < 2) return null;
+
+  const matchedChars = extractMatchedHtmlChars(callExpr.arguments[0], mName === 'replaceAll', binder);
+  if (!matchedChars || matchedChars.size === 0) return null;
+
+  let arg1 = unwrapTypeExpr(callExpr.arguments[1]);
+  if (arg1 && ts.isIdentifier(arg1) && binder) {
+    const rec = binder.resolveRef(arg1);
+    if (rec?.kind === 'const' && !rec.reassigned && !rec.urlMutated && rec.initExpr) {
+      arg1 = unwrapTypeExpr(rec.initExpr);
+    } else {
+      return null;
+    }
+  }
+  if (!arg1) return null;
+
+  if (ts.isStringLiteral(arg1) || ts.isNoSubstitutionTemplateLiteral(arg1)) {
+    if (matchedChars.size !== 1) return null;
+    const ch = [...matchedChars][0];
+    if (arg1.text === ch) return 'passthrough';
+    if (isSafeHtmlEntityForChar(ch, arg1.text)) return 'html-escape';
+    return null;
+  }
+
+  if (ts.isArrowFunction(arg1) || ts.isFunctionExpression(arg1)) {
+    if (!arg1.parameters?.length) return null;
+    const p0 = arg1.parameters[0];
+    if (p0.dotDotDotToken || !ts.isIdentifier(p0.name)) return null;
+    const paramDecl = binder ? binder.getDecl(p0) : null;
+    if (!paramDecl) return null;
+    let bodyExpr = null;
+    if (!ts.isBlock(arg1.body)) {
+      bodyExpr = arg1.body;
+    } else if (arg1.body.statements.length === 1 && ts.isReturnStatement(arg1.body.statements[0]) && arg1.body.statements[0].expression) {
+      bodyExpr = arg1.body.statements[0].expression;
+    }
+    if (!bodyExpr) return null;
+    return resolveCallbackReturnOutcome(bodyExpr, paramDecl, matchedChars, binder);
+  }
+
+  return null;
+}
+
+function classifyStringPassThroughOfParam0(expr, fnNode, ast, binder, visited = new Set()) {
+  const cur = unwrapTypeExpr(expr);
+  if (!cur) return null;
+  if (ts.isIdentifier(cur)) {
+    const rec = binder.resolveRef(cur);
+    if (rec?.kind === 'param' && rec.fnNode === fnNode && rec.paramIndex === 0) return 'passthrough';
+    if (rec?.kind === 'const' && !rec.reassigned && !rec.urlMutated && rec.initExpr && !visited.has(rec)) {
+      const nv = new Set(visited);
+      nv.add(rec);
+      return classifyStringPassThroughOfParam0(rec.initExpr, fnNode, ast, binder, nv);
+    }
+    return null;
   }
   if (ts.isCallExpression(cur)) {
     if (ts.isPropertyAccessExpression(cur.expression)) {
-      if (SAFE_STRING_METHODS.has(cur.expression.name.text) || isHtmlEscapeReplaceCall(cur)) {
-        return exprIsStringPassThroughOfParam0(cur.expression.expression, fnNode, ast, binder, visited);
+      const mName = cur.expression.name.text;
+      if (SAFE_STRING_METHODS.has(mName)) {
+        return classifyStringPassThroughOfParam0(cur.expression.expression, fnNode, ast, binder, visited);
       }
-      return false;
+      const rc = classifyHtmlEscapeReplaceCall(cur, binder);
+      if (rc) {
+        const inner = classifyStringPassThroughOfParam0(cur.expression.expression, fnNode, ast, binder, visited);
+        return combineTransformKinds(inner, rc);
+      }
+      return null;
     }
     if (ts.isIdentifier(cur.expression)) {
       const rec = binder.resolveRef(cur.expression);
       if (!rec && SAFE_GLOBAL_STRING_FNS.has(cur.expression.text) && cur.arguments.length >= 1) {
-        return exprIsStringPassThroughOfParam0(cur.arguments[0], fnNode, ast, binder, visited);
+        const inner = classifyStringPassThroughOfParam0(cur.arguments[0], fnNode, ast, binder, visited);
+        if (cur.expression.text === 'encodeURI' && inner !== 'passthrough') return null;
+        return inner;
       }
     }
-    return false;
+    return null;
   }
-  if (ts.isTemplateExpression(cur)) {
-    return cur.templateSpans.some(sp => exprIsStringPassThroughOfParam0(sp.expression, fnNode, ast, binder, visited));
-  }
-  if (ts.isBinaryExpression(cur) && cur.operatorToken.kind === ts.SyntaxKind.PlusToken) {
-    return (
-      exprIsStringPassThroughOfParam0(cur.left, fnNode, ast, binder, visited) ||
-      exprIsStringPassThroughOfParam0(cur.right, fnNode, ast, binder, visited)
-    );
-  }
-  return false;
+  return null;
 }
 
-function isStringPassThroughFn(fnNode, ast, binder) {
-  if (!fnNode?.body || !fnNode.parameters?.length) return false;
-  if (!ts.isIdentifier(fnNode.parameters[0].name)) return false;
+function classifyStringPassThroughFn(fnNode, ast, binder) {
+  if (!fnNode?.body || !fnNode.parameters?.length) return null;
+  if (fnNode.parameters[0].dotDotDotToken || !ts.isIdentifier(fnNode.parameters[0].name)) return null;
   if (!ts.isBlock(fnNode.body)) {
-    return exprIsStringPassThroughOfParam0(fnNode.body, fnNode, ast, binder);
+    return classifyStringPassThroughOfParam0(fnNode.body, fnNode, ast, binder);
   }
   const returns = [];
   function walk(node) {
-    if (node !== fnNode.body && (ts.isFunctionLike(node))) return;
+    if (node !== fnNode.body && ts.isFunctionLike(node)) return;
     if (ts.isReturnStatement(node)) returns.push(node.expression ?? null);
     ts.forEachChild(node, walk);
   }
   walk(fnNode.body);
-  return returns.length > 0 && returns.every(ret => ret && exprIsStringPassThroughOfParam0(ret, fnNode, ast, binder));
+  if (returns.length === 0) return null;
+  let combined = 'passthrough';
+  for (const ret of returns) {
+    if (!ret) return null;
+    const k = classifyStringPassThroughOfParam0(ret, fnNode, ast, binder);
+    if (!k) return null;
+    combined = combineTransformKinds(combined, k);
+  }
+  return combined;
 }
 
 function collectSpreadTouchedKeys(expr, binder, visited = new Set()) {
@@ -1634,70 +1973,109 @@ function extractObjectLiteralProps(argNode, binder, visited = new Set()) {
   return props;
 }
 
-function exprToParamSlot(expr, ownerFnNode, ast, binder, stringPassThroughLocals, visited = new Set()) {
+function exprToParamSlot(
+  expr,
+  ownerFnNode,
+  ast,
+  binder,
+  stringPassThroughLocals,
+  visited = new Set(),
+  options = { allowHtmlEscape: false, allowHtmlMarkup: false, allowPlainProse: false },
+) {
   const cur = unwrapTypeExpr(expr);
   if (!cur) return null;
   if (ts.isIdentifier(cur)) {
     const rec = binder.resolveRef(cur);
     if (!rec) return null;
     if (rec.kind === 'param' && rec.fnNode === ownerFnNode) {
-      return { paramIndex: rec.paramIndex, propName: null };
+      return { paramIndex: rec.paramIndex, propName: null, transformKind: 'passthrough' };
     }
     if (rec.kind === 'param-destructured' && rec.fnNode === ownerFnNode) {
-      return { paramIndex: rec.paramIndex, propName: rec.propKey };
+      return { paramIndex: rec.paramIndex, propName: rec.propKey, transformKind: 'passthrough' };
     }
     if (rec.kind === 'const' && !rec.reassigned && !rec.urlMutated && rec.initExpr && !visited.has(rec)) {
       const nv = new Set(visited);
       nv.add(rec);
-      return exprToParamSlot(rec.initExpr, ownerFnNode, ast, binder, stringPassThroughLocals, nv);
+      return exprToParamSlot(rec.initExpr, ownerFnNode, ast, binder, stringPassThroughLocals, nv, options);
     }
     if (rec.kind === 'const-destructured' && !rec.reassigned && !rec.urlMutated && rec.sourceInit && !visited.has(rec)) {
       const nv = new Set(visited);
       nv.add(rec);
-      const base = exprToParamSlot(rec.sourceInit, ownerFnNode, ast, binder, stringPassThroughLocals, nv);
-      if (base && !base.propName) return { paramIndex: base.paramIndex, propName: rec.propKey };
+      const base = exprToParamSlot(rec.sourceInit, ownerFnNode, ast, binder, stringPassThroughLocals, nv, options);
+      if (base && !base.propName) {
+        return { paramIndex: base.paramIndex, propName: rec.propKey, transformKind: base.transformKind };
+      }
     }
     return null;
   }
   if (ts.isPropertyAccessExpression(cur)) {
     const propName = cur.name.text;
     if (propName === 'length' || propName === 'origin' || propName === 'search' || propName === 'protocol') return null;
+    const rawOpts = { ...options, allowHtmlMarkup: false, allowPlainProse: false };
     if (propName === 'href') {
-      return exprToParamSlot(cur.expression, ownerFnNode, ast, binder, stringPassThroughLocals, visited);
+      return exprToParamSlot(cur.expression, ownerFnNode, ast, binder, stringPassThroughLocals, visited, rawOpts);
     }
-    const baseSlot = exprToParamSlot(cur.expression, ownerFnNode, ast, binder, stringPassThroughLocals, visited);
+    const baseSlot = exprToParamSlot(cur.expression, ownerFnNode, ast, binder, stringPassThroughLocals, visited, rawOpts);
     if (baseSlot && baseSlot.propName === null) {
-      return { paramIndex: baseSlot.paramIndex, propName };
+      return { paramIndex: baseSlot.paramIndex, propName, transformKind: baseSlot.transformKind };
     }
     return null;
   }
   if (ts.isCallExpression(cur)) {
-    if (ts.isPropertyAccessExpression(cur.expression) && (SAFE_STRING_METHODS.has(cur.expression.name.text) || isHtmlEscapeReplaceCall(cur))) {
-      return exprToParamSlot(cur.expression.expression, ownerFnNode, ast, binder, stringPassThroughLocals, visited);
+    const rawOpts = { ...options, allowHtmlMarkup: false, allowPlainProse: false };
+    if (ts.isPropertyAccessExpression(cur.expression)) {
+      const mName = cur.expression.name.text;
+      if (SAFE_STRING_METHODS.has(mName)) {
+        return exprToParamSlot(cur.expression.expression, ownerFnNode, ast, binder, stringPassThroughLocals, visited, rawOpts);
+      }
+      const rc = classifyHtmlEscapeReplaceCall(cur, binder);
+      if (!rc) return null;
+      if (rc === 'html-escape' && !options.allowHtmlEscape) return null;
+      const inner = exprToParamSlot(cur.expression.expression, ownerFnNode, ast, binder, stringPassThroughLocals, visited, rawOpts);
+      if (!inner) return null;
+      const combined = combineTransformKinds(inner.transformKind, rc);
+      return combined ? { ...inner, transformKind: combined } : null;
     }
     if (ts.isIdentifier(cur.expression) && cur.arguments.length >= 1) {
       const rec = binder.resolveRef(cur.expression);
       if (!rec && SAFE_GLOBAL_STRING_FNS.has(cur.expression.text)) {
-        return exprToParamSlot(cur.arguments[0], ownerFnNode, ast, binder, stringPassThroughLocals, visited);
+        const inner = exprToParamSlot(cur.arguments[0], ownerFnNode, ast, binder, stringPassThroughLocals, visited, rawOpts);
+        if (!inner) return null;
+        if (cur.expression.text === 'encodeURI' && inner.transformKind !== 'passthrough') return null;
+        return inner;
       }
-      if (rec?.kind === 'fn' && rec.fnNode && stringPassThroughLocals?.has(rec.fnNode)) {
-        return exprToParamSlot(cur.arguments[0], ownerFnNode, ast, binder, stringPassThroughLocals, visited);
+      if (rec && (rec.kind === 'fn' || rec.kind === 'const')) {
+        const fnNode = rec.kind === 'fn' ? rec.fnNode : (!rec.reassigned && !rec.urlMutated && rec.initExpr ? unwrapTypeExpr(rec.initExpr) : null);
+        if (fnNode && stringPassThroughLocals?.has(fnNode)) {
+          const localKind = stringPassThroughLocals.get(fnNode);
+          if (localKind === 'html-escape' && !options.allowHtmlEscape) return null;
+          const inner = exprToParamSlot(cur.arguments[0], ownerFnNode, ast, binder, stringPassThroughLocals, visited, rawOpts);
+          if (!inner) return null;
+          const combined = combineTransformKinds(inner.transformKind, localKind);
+          return combined ? { ...inner, transformKind: combined } : null;
+        }
       }
     }
     return null;
   }
   if (ts.isTemplateExpression(cur)) {
-    for (const sp of cur.templateSpans) {
-      const slot = exprToParamSlot(sp.expression, ownerFnNode, ast, binder, stringPassThroughLocals, visited);
+    const innerOpts = { ...options, allowHtmlMarkup: false, allowPlainProse: false };
+    for (let i = 0; i < cur.templateSpans.length; i++) {
+      if (!isHtmlBoundarySafeTemplateSpan(cur, i, options)) continue;
+      const slot = exprToParamSlot(cur.templateSpans[i].expression, ownerFnNode, ast, binder, stringPassThroughLocals, visited, innerOpts);
       if (slot) return slot;
     }
     return null;
   }
   if (ts.isBinaryExpression(cur) && cur.operatorToken.kind === ts.SyntaxKind.PlusToken) {
-    return (
-      exprToParamSlot(cur.left, ownerFnNode, ast, binder, stringPassThroughLocals, visited) ||
-      exprToParamSlot(cur.right, ownerFnNode, ast, binder, stringPassThroughLocals, visited)
-    );
+    const ops = collectPlusOperands(cur);
+    const innerOpts = { ...options, allowHtmlMarkup: false, allowPlainProse: false };
+    for (let i = 0; i < ops.length; i++) {
+      if (!isSafePlusContextAtOperand(ops, i, options)) continue;
+      const slot = exprToParamSlot(ops[i], ownerFnNode, ast, binder, stringPassThroughLocals, visited, innerOpts);
+      if (slot) return slot;
+    }
+    return null;
   }
   return null;
 }
@@ -1751,14 +2129,21 @@ function analyzeEmailEmitterExport(fnNode, ast, binder, stringPassThroughLocals)
       for (const key of EMAIL_CONTENT_KEYS) {
         const val = props.get(key);
         if (!val) continue;
-        const slot = exprToParamSlot(val, fnNode, ast, binder, stringPassThroughLocals);
+        const slotOpts = key === 'html'
+          ? { allowHtmlEscape: true, allowHtmlMarkup: true, allowPlainProse: false }
+          : { allowHtmlEscape: false, allowHtmlMarkup: false, allowPlainProse: true };
+        const slot = exprToParamSlot(val, fnNode, ast, binder, stringPassThroughLocals, new Set(), slotOpts);
         if (slot && slot.paramIndex === 0 && (slot.propName === null || slot.propName === key)) {
           contentKeys.add(key);
         }
       }
       return;
     }
-    const directSlot = exprToParamSlot(payloadExpr, fnNode, ast, binder, stringPassThroughLocals);
+    const directSlot = exprToParamSlot(payloadExpr, fnNode, ast, binder, stringPassThroughLocals, new Set(), {
+      allowHtmlEscape: false,
+      allowHtmlMarkup: false,
+      allowPlainProse: true,
+    });
     if (directSlot && directSlot.paramIndex === 0 && directSlot.propName === null) {
       contentKeys.add('html');
       contentKeys.add('text');
@@ -1903,14 +2288,22 @@ function analyzeQrExports(ast, binder, topLevelFns, stringPassThroughLocals) {
   return out;
 }
 
-function exprCarriesUrlProvenance(expr, ast, binder, stringPassThroughLocals, visited = new Set()) {
+function exprCarriesUrlProvenance(
+  expr,
+  ast,
+  binder,
+  stringPassThroughLocals,
+  visited = new Set(),
+  options = { allowHtmlMarkup: false, allowPlainProse: false },
+) {
   const cur = unwrapTypeExpr(expr);
   if (!cur) return [];
   const results = [];
+  const encodeVtKey = t => `${t.kind || ''}:${t.spec || t.fnName || ''}:${t.importedName || t.transformKind || ''}`;
   const addRes = item => {
-    const tKey = (item.viaTransforms || []).map(t => `${t.spec || ''}:${t.importedName || t.fnName || ''}`).join(',');
+    const tKey = (item.viaTransforms || []).map(encodeVtKey).join(',');
     const k = `${item.kind}|${item.spec || ''}|${item.importedName || ''}|${item.route || ''}|${item.line}|${tKey}`;
-    if (!results.some(x => `${x.kind}|${x.spec || ''}|${x.importedName || ''}|${x.route || ''}|${x.line}|${(x.viaTransforms || []).map(t => `${t.spec || ''}:${t.importedName || t.fnName || ''}`).join(',')}` === k)) {
+    if (!results.some(x => `${x.kind}|${x.spec || ''}|${x.importedName || ''}|${x.route || ''}|${x.line}|${(x.viaTransforms || []).map(encodeVtKey).join(',')}` === k)) {
       results.push(item);
     }
   };
@@ -1944,7 +2337,7 @@ function exprCarriesUrlProvenance(expr, ast, binder, stringPassThroughLocals, vi
     if (rec?.kind === 'const' && !rec.reassigned && !rec.urlMutated && rec.initExpr && !visited.has(rec)) {
       const nv = new Set(visited);
       nv.add(rec);
-      for (const r of exprCarriesUrlProvenance(rec.initExpr, ast, binder, stringPassThroughLocals, nv)) {
+      for (const r of exprCarriesUrlProvenance(rec.initExpr, ast, binder, stringPassThroughLocals, nv, options)) {
         addRes(r);
       }
     }
@@ -1953,14 +2346,23 @@ function exprCarriesUrlProvenance(expr, ast, binder, stringPassThroughLocals, vi
 
   if (ts.isPropertyAccessExpression(cur)) {
     if (cur.name.text === 'href') {
-      return exprCarriesUrlProvenance(cur.expression, ast, binder, stringPassThroughLocals, visited);
+      return exprCarriesUrlProvenance(
+        cur.expression,
+        ast,
+        binder,
+        stringPassThroughLocals,
+        visited,
+        { allowHtmlMarkup: false, allowPlainProse: false },
+      );
     }
     return results;
   }
 
   if (ts.isTemplateExpression(cur)) {
-    for (const sp of cur.templateSpans) {
-      for (const r of exprCarriesUrlProvenance(sp.expression, ast, binder, stringPassThroughLocals, visited)) {
+    const innerOpts = { allowHtmlMarkup: false, allowPlainProse: false };
+    for (let i = 0; i < cur.templateSpans.length; i++) {
+      if (!isHtmlBoundarySafeTemplateSpan(cur, i, options)) continue;
+      for (const r of exprCarriesUrlProvenance(cur.templateSpans[i].expression, ast, binder, stringPassThroughLocals, visited, innerOpts)) {
         addRes(r);
       }
     }
@@ -1968,29 +2370,71 @@ function exprCarriesUrlProvenance(expr, ast, binder, stringPassThroughLocals, vi
   }
 
   if (ts.isBinaryExpression(cur) && cur.operatorToken.kind === ts.SyntaxKind.PlusToken) {
-    for (const r of exprCarriesUrlProvenance(cur.left, ast, binder, stringPassThroughLocals, visited)) addRes(r);
-    for (const r of exprCarriesUrlProvenance(cur.right, ast, binder, stringPassThroughLocals, visited)) addRes(r);
+    const ops = collectPlusOperands(cur);
+    const innerOpts = { allowHtmlMarkup: false, allowPlainProse: false };
+    for (let i = 0; i < ops.length; i++) {
+      if (!isSafePlusContextAtOperand(ops, i, options)) continue;
+      for (const r of exprCarriesUrlProvenance(ops[i], ast, binder, stringPassThroughLocals, visited, innerOpts)) {
+        addRes(r);
+      }
+    }
     return results;
   }
 
   if (ts.isCallExpression(cur)) {
+    const rawOpts = { allowHtmlMarkup: false, allowPlainProse: false };
     if (ts.isPropertyAccessExpression(cur.expression)) {
       if (SAFE_STRING_METHODS.has(cur.expression.name.text)) {
-        return exprCarriesUrlProvenance(cur.expression.expression, ast, binder, stringPassThroughLocals, visited);
+        return exprCarriesUrlProvenance(cur.expression.expression, ast, binder, stringPassThroughLocals, visited, rawOpts);
+      }
+      const rc = classifyHtmlEscapeReplaceCall(cur, binder);
+      if (rc) {
+        for (const inner of exprCarriesUrlProvenance(cur.expression.expression, ast, binder, stringPassThroughLocals, visited, rawOpts)) {
+          addRes({
+            ...inner,
+            viaTransforms: [
+              ...(inner.viaTransforms || []),
+              { kind: 'inline', transformKind: rc },
+            ],
+          });
+        }
       }
       return results;
     }
     if (ts.isIdentifier(cur.expression)) {
       const rec = binder.resolveRef(cur.expression);
       if (!rec && SAFE_GLOBAL_STRING_FNS.has(cur.expression.text) && cur.arguments.length >= 1) {
-        return exprCarriesUrlProvenance(cur.arguments[0], ast, binder, stringPassThroughLocals, visited);
+        const innerItems = exprCarriesUrlProvenance(cur.arguments[0], ast, binder, stringPassThroughLocals, visited, rawOpts);
+        if (cur.expression.text === 'encodeURI') {
+          return innerItems.map(it => ({
+            ...it,
+            viaTransforms: [
+              ...(it.viaTransforms || []),
+              { kind: 'inline', transformKind: 'passthrough', requiresPassthroughInner: true },
+            ],
+          }));
+        }
+        return innerItems;
       }
-      if (rec?.kind === 'fn' && rec.fnNode && stringPassThroughLocals?.has(rec.fnNode) && cur.arguments.length >= 1) {
-        return exprCarriesUrlProvenance(cur.arguments[0], ast, binder, stringPassThroughLocals, visited);
+      if (rec && (rec.kind === 'fn' || rec.kind === 'const') && cur.arguments.length >= 1) {
+        const fnNode = rec.kind === 'fn' ? rec.fnNode : (!rec.reassigned && !rec.urlMutated && rec.initExpr ? unwrapTypeExpr(rec.initExpr) : null);
+        if (fnNode && stringPassThroughLocals?.has(fnNode)) {
+          const localKind = stringPassThroughLocals.get(fnNode);
+          for (const inner of exprCarriesUrlProvenance(cur.arguments[0], ast, binder, stringPassThroughLocals, visited, rawOpts)) {
+            addRes({
+              ...inner,
+              viaTransforms: [
+                ...(inner.viaTransforms || []),
+                { kind: 'local', fnName: cur.expression.text, transformKind: localKind },
+              ],
+            });
+          }
+          return results;
+        }
       }
       if (rec?.kind === 'import') {
         if (cur.arguments.length >= 1) {
-          for (const inner of exprCarriesUrlProvenance(cur.arguments[0], ast, binder, stringPassThroughLocals, visited)) {
+          for (const inner of exprCarriesUrlProvenance(cur.arguments[0], ast, binder, stringPassThroughLocals, visited, rawOpts)) {
             addRes({
               ...inner,
               viaTransforms: [
@@ -2056,7 +2500,7 @@ function extractTsFileFacts(filePath, source, tsPathsSet) {
   const localBindingLines = new Map();
   const topLevelFns = [];
   const testReaderFnDecls = new Set();
-  const stringPassThroughLocals = new Set();
+  const stringPassThroughLocals = new Map();
   const stringPassThroughExports = {};
   const emailEmitterExports = {};
 
@@ -2295,9 +2739,10 @@ function extractTsFileFacts(filePath, source, tsPathsSet) {
             const isHandler = isExp && HTTP_METHODS.has(name);
             if (isAction) serverActions.push({ name, line: dLine, localName: name });
             if (isHandler) handlersExported.push({ method: name, line: dLine, localName: name });
-            if (isStringPassThroughFn(decl.initializer, ast, binder)) {
-              stringPassThroughLocals.add(decl.initializer);
-              if (isExp) stringPassThroughExports[name] = true;
+            const ptKind = classifyStringPassThroughFn(decl.initializer, ast, binder);
+            if (ptKind) {
+              stringPassThroughLocals.set(decl.initializer, ptKind);
+              if (isExp) stringPassThroughExports[name] = ptKind;
             }
             if (isExp) {
               analyzeWrapperFunction(name, decl.initializer, dLine, ast, wrappers, binder);
@@ -2330,9 +2775,10 @@ function extractTsFileFacts(filePath, source, tsPathsSet) {
       const isAction = isExp && isUseServer;
       if (isHandler) handlersExported.push({ method: fnName, line: fnLine, localName: fnName });
       if (isAction) serverActions.push({ name: fnName, line: fnLine, localName: fnName });
-      if (isStringPassThroughFn(stmt, ast, binder)) {
-        stringPassThroughLocals.add(stmt);
-        if (isExp) stringPassThroughExports[fnName] = true;
+      const ptKind = classifyStringPassThroughFn(stmt, ast, binder);
+      if (ptKind) {
+        stringPassThroughLocals.set(stmt, ptKind);
+        if (isExp) stringPassThroughExports[fnName] = ptKind;
       }
       if (isExp) {
         analyzeWrapperFunction(fnName, stmt, fnLine, ast, wrappers, binder);
@@ -2597,7 +3043,14 @@ function extractTsFileFacts(filePath, source, tsPathsSet) {
               for (const contentKey of EMAIL_CONTENT_KEYS) {
                 const contentExpr = emailProps.get(contentKey);
                 if (!contentExpr) continue;
-                const provItems = exprCarriesUrlProvenance(contentExpr, ast, binder, stringPassThroughLocals);
+                const provItems = exprCarriesUrlProvenance(
+                  contentExpr,
+                  ast,
+                  binder,
+                  stringPassThroughLocals,
+                  new Set(),
+                  { allowHtmlMarkup: contentKey === 'html', allowPlainProse: contentKey === 'text' },
+                );
                 if (provItems.length > 0) {
                   externalContracts.push({
                     via: 'email-link',
@@ -4042,79 +4495,112 @@ function buildEntryRecord(fields) {
   return entry;
 }
 
+function matchRoutePatternMeta(urlSegments, pattern) {
+  const patSegs = pattern === '/' ? [] : pattern.slice(1).split('/');
+  const ranks = [];
+  let catchAll = false;
+  for (let i = 0; i < patSegs.length; i++) {
+    const pSeg = patSegs[i];
+    if (/^\[\[\.\.\.[^\]]+\]\]$/.test(pSeg)) {
+      catchAll = true;
+      if (urlSegments.length < i) return null;
+      for (let j = i; j < urlSegments.length; j++) ranks.push(1);
+      if (urlSegments.length === i) ranks.push(1);
+      break;
+    }
+    if (/^\[\.\.\.[^\]]+\]$/.test(pSeg)) {
+      catchAll = true;
+      if (urlSegments.length <= i) return null;
+      for (let j = i; j < urlSegments.length; j++) ranks.push(2);
+      break;
+    }
+    if (i >= urlSegments.length) return null;
+    const uSeg = urlSegments[i];
+    if (pSeg.startsWith('[') && pSeg.endsWith(']')) {
+      ranks.push(3);
+    } else if (pSeg === uSeg) {
+      ranks.push(4);
+    } else {
+      return null;
+    }
+  }
+  if (!catchAll && urlSegments.length !== patSegs.length) return null;
+  if (!catchAll) ranks.push(5);
+  return ranks;
+}
+
+function compareRouteSpecificity(ranksA, ranksB) {
+  const minLen = Math.min(ranksA.length, ranksB.length);
+  for (let i = 0; i < minLen; i++) {
+    if (ranksA[i] !== ranksB[i]) return ranksA[i] - ranksB[i];
+  }
+  return ranksA.length - ranksB.length;
+}
+
 function matchHandlersByUrl(urlSegments, handlerEntries) {
   let bestPattern = null;
-  let bestScore = -1;
+  let bestRanks = null;
+  let bestGroup = null;
   const groups = new Map();
   for (const h of handlerEntries) {
     if (!groups.has(h.pattern)) groups.set(h.pattern, []);
     groups.get(h.pattern).push(h);
   }
   for (const [pattern, list] of groups) {
-    const patSegs = pattern === '/' ? [] : pattern.slice(1).split('/');
-    let matched = true;
-    let score = 0;
-    let catchAll = false;
-    for (let i = 0; i < patSegs.length; i++) {
-      const pSeg = patSegs[i];
-      if (/^\[\[?\.\.\.[^\]]+\]?\]$/.test(pSeg)) {
-        catchAll = true;
-        if (urlSegments.length < i) matched = false;
-        break;
-      }
-      if (i >= urlSegments.length) {
-        matched = false;
-        break;
-      }
-      const uSeg = urlSegments[i];
-      if (pSeg.startsWith('[') && pSeg.endsWith(']')) score += 1;
-      else if (pSeg === uSeg) score += 10;
-      else { matched = false; break; }
-    }
-    if (!matched) continue;
-    if (!catchAll && urlSegments.length !== patSegs.length) continue;
-    if (score > bestScore) {
-      bestScore = score;
-      bestPattern = [...list].sort((a, b) => a.id.localeCompare(b.id));
+    const ranks = matchRoutePatternMeta(urlSegments, pattern);
+    if (!ranks) continue;
+    const cmp = bestRanks ? compareRouteSpecificity(ranks, bestRanks) : 1;
+    if (cmp > 0 || (cmp === 0 && pattern.localeCompare(bestPattern) < 0)) {
+      bestPattern = pattern;
+      bestRanks = ranks;
+      bestGroup = list;
     }
   }
-  return bestPattern || [];
+  return bestGroup ? [...bestGroup].sort((a, b) => a.id.localeCompare(b.id)) : [];
+}
+
+function resolveBestRouteTarget(urlSegments, routeEntries) {
+  const groups = new Map();
+  for (const r of routeEntries) {
+    if (!r.pattern) continue;
+    if (!groups.has(r.pattern)) groups.set(r.pattern, []);
+    groups.get(r.pattern).push(r);
+  }
+  let bestPattern = null;
+  let bestRanks = null;
+  let bestGroup = null;
+  for (const [pattern, list] of groups) {
+    const ranks = matchRoutePatternMeta(urlSegments, pattern);
+    if (!ranks) continue;
+    const cmp = bestRanks ? compareRouteSpecificity(ranks, bestRanks) : 1;
+    if (cmp > 0 || (cmp === 0 && pattern.localeCompare(bestPattern) < 0)) {
+      bestPattern = pattern;
+      bestRanks = ranks;
+      bestGroup = list;
+    }
+  }
+  if (!bestGroup) {
+    return { target: null, methodMismatch: false, winningPattern: null, exportedMethods: [] };
+  }
+  const nonHandlers = bestGroup
+    .filter(e => e.kind !== 'handler')
+    .sort((a, b) => (a.kind === 'page' ? 0 : 1) - (b.kind === 'page' ? 0 : 1) || a.id.localeCompare(b.id));
+  if (nonHandlers.length > 0) {
+    return { target: nonHandlers[0], methodMismatch: false, winningPattern: bestPattern, exportedMethods: [] };
+  }
+  const handlers = bestGroup
+    .filter(e => e.kind === 'handler')
+    .sort((a, b) => a.id.localeCompare(b.id));
+  const getHit = handlers.find(h => h.method === 'GET') || null;
+  const exportedMethods = [...new Set(handlers.map(h => h.method))].sort();
+  if (getHit) {
+    return { target: getHit, methodMismatch: false, winningPattern: bestPattern, exportedMethods };
+  }
+  return { target: null, methodMismatch: true, winningPattern: bestPattern, exportedMethods };
 }
 
 function matchUrlToRouteEntries(urlSegments, routeEntries) {
-  const getHandlerHits = matchHandlersByUrl(
-    urlSegments,
-    routeEntries.filter(e => e.kind === 'handler' && e.method === 'GET'),
-  );
-  const nonHandlerPages = routeEntries.filter(e => e.kind !== 'handler');
-  let best = null;
-  let bestScore = -1;
-  for (const r of [...nonHandlerPages, ...getHandlerHits]) {
-    const patSegs = r.pattern === '/' ? [] : r.pattern.slice(1).split('/');
-    let matched = true;
-    let score = r.kind !== 'handler' ? 0.5 : 0;
-    let catchAll = false;
-    for (let i = 0; i < patSegs.length; i++) {
-      const pSeg = patSegs[i];
-      if (/^\[\[?\.\.\.[^\]]+\]?\]$/.test(pSeg)) {
-        catchAll = true;
-        if (urlSegments.length < i) matched = false;
-        break;
-      }
-      if (i >= urlSegments.length) { matched = false; break; }
-      const uSeg = urlSegments[i];
-      if (pSeg.startsWith('[') && pSeg.endsWith(']')) score += 1;
-      else if (pSeg === uSeg) score += 10;
-      else { matched = false; break; }
-    }
-    if (!matched) continue;
-    if (!catchAll && urlSegments.length !== patSegs.length) continue;
-    if (score > bestScore) {
-      bestScore = score;
-      best = r;
-    }
-  }
-  return best;
+  return resolveBestRouteTarget(urlSegments, routeEntries).target;
 }
 
 function computeFileAnalyses(treeMap, readBlob, options = {}) {
@@ -4808,20 +5294,29 @@ export function relate(entries, analysesInput) {
         }
       }
 
-      const verifyUrlProvenanceTransforms = (fromFile, provItem) => {
+      const verifyUrlProvenanceTransforms = (fromFile, provItem, targetContext) => {
+        let currentKind = 'passthrough';
         for (const vt of provItem.viaTransforms || []) {
-          if (vt.kind === 'import') {
+          let tk = null;
+          if (vt.kind === 'inline' || vt.kind === 'local') {
+            tk = vt.transformKind;
+          } else if (vt.kind === 'import') {
             const imp = resolveImportBySpecAndName(analysesObj, tsPathsSet, fromFile, vt.spec, vt.importedName);
-            if (!imp?.targetFacts?.stringPassThroughExports?.[imp.importedName]) return false;
+            tk = imp?.targetFacts?.stringPassThroughExports?.[imp.importedName] ?? null;
           } else {
             return false;
           }
+          if (vt.requiresPassthroughInner && currentKind !== 'passthrough') return false;
+          if (tk !== 'passthrough' && tk !== 'html-escape') return false;
+          if (tk === 'html-escape' && targetContext !== 'email-html') return false;
+          currentKind = combineTransformKinds(currentKind, tk);
+          if (!currentKind) return false;
         }
         return true;
       };
 
-      const resolveProvenanceTarget = (fromFile, provItem, baseEvidence) => {
-        if (!verifyUrlProvenanceTransforms(fromFile, provItem)) return null;
+      const resolveProvenanceTarget = (fromFile, provItem, baseEvidence, targetContext) => {
+        if (!verifyUrlProvenanceTransforms(fromFile, provItem, targetContext)) return null;
         if (provItem.kind === 'new-url') {
           return {
             segments: provItem.segments,
@@ -4853,12 +5348,13 @@ export function relate(entries, analysesInput) {
           const emImp = resolveImportBySpecAndName(analysesObj, tsPathsSet, p, ec.emitterSpec, ec.emitterImportedName);
           const emitterInfo = emImp?.targetFacts?.emailEmitterExports?.[emImp.importedName];
           if (!emitterInfo || !emitterInfo.contentKeys?.includes(ec.contentKey)) continue;
+          const targetContext = ec.contentKey === 'html' ? 'email-html' : 'email-text';
           const baseEv = [{ path: p, line: ec.sinkLine, blob: facts.blob }];
           if (emitterInfo.transportLine) {
             baseEv.push({ path: emImp.targetPath, line: emitterInfo.transportLine, blob: emImp.targetFacts.blob });
           }
           for (const provItem of ec.provenanceItems || []) {
-            const target = resolveProvenanceTarget(p, provItem, baseEv);
+            const target = resolveProvenanceTarget(p, provItem, baseEv, targetContext);
             if (!target?.segments?.length) continue;
             const resolved = resolveHandlerTargets(target.segments, 'GET', true);
             if (!resolved.handlers.length || resolved.methodMismatch) continue;
@@ -4880,7 +5376,7 @@ export function relate(entries, analysesInput) {
         } else if (ec.via === 'qr-url' && ec.directQrcode) {
           const baseEv = [{ path: p, line: ec.sinkLine, blob: facts.blob }];
           for (const provItem of ec.provenanceItems || []) {
-            const target = resolveProvenanceTarget(p, provItem, baseEv);
+            const target = resolveProvenanceTarget(p, provItem, baseEv, 'qr-url');
             if (!target?.segments?.length) continue;
             const resolved = resolveHandlerTargets(target.segments, 'GET', true);
             if (!resolved.handlers.length || resolved.methodMismatch) continue;
@@ -4914,7 +5410,7 @@ export function relate(entries, analysesInput) {
               baseEv.push({ path: hImp.targetPath, line: matchedFlow.sinkLine, blob: hImp.targetFacts.blob });
             }
             for (const provItem of slot.provenanceItems || []) {
-              const target = resolveProvenanceTarget(p, provItem, baseEv);
+              const target = resolveProvenanceTarget(p, provItem, baseEv, 'qr-url');
               if (!target?.segments?.length) continue;
               const resolved = resolveHandlerTargets(target.segments, 'GET', true);
               if (!resolved.handlers.length || resolved.methodMismatch) continue;
@@ -5073,10 +5569,9 @@ export function relate(entries, analysesInput) {
           }
           continue;
         }
-        const target = matchUrlToRouteEntries(navSegs, idx.routeEntries);
-        if (!target) {
-          const handlerHits = matchHandlersByUrl(navSegs, idx.handlerEntries);
-          if (handlerHits.length > 0) {
+        const resolution = resolveBestRouteTarget(navSegs, idx.routeEntries);
+        if (!resolution.target) {
+          if (resolution.methodMismatch) {
             const targetPath = nv.staticPath || `/${navSegs.join('/')}`;
             negatives.push({
               rule: 'N6',
@@ -5086,12 +5581,14 @@ export function relate(entries, analysesInput) {
               line: nv.line,
               method: 'GET',
               targetPath,
-              exportedMethods: handlerHits.map(h => h.method),
-              sample: `${nv.via || 'nav'} -> GET ${targetPath} (exported: ${handlerHits.map(h => h.method).join(',')})`,
+              exportedMethods: resolution.exportedMethods,
+              winningPattern: resolution.winningPattern,
+              sample: `${nv.via || 'nav'} -> GET ${targetPath} (exported: ${resolution.exportedMethods.join(',')})`,
             });
           }
           continue;
         }
+        const target = resolution.target;
         for (const fromId of fromIds) {
           addRelation({
             from: fromId,
@@ -6022,4 +6519,371 @@ export function buildCatalogFromTree({ sha, treeSha = null, rawLsTree = null, tr
     skipped,
     summary,
   };
+}
+
+function makeSyntheticTree(files) {
+  const blobs = new Map();
+  const chunks = [];
+  for (const [p, content] of Object.entries(files).sort((a, b) => a[0].localeCompare(b[0]))) {
+    const buf = Buffer.from(content, 'utf8');
+    const blobSha = createHash('sha1').update(`blob ${buf.byteLength}\0`).update(buf).digest('hex');
+    blobs.set(blobSha, content);
+    chunks.push(`100644 blob ${blobSha} ${String(buf.byteLength).padStart(7, ' ')}\t${p}\0`);
+  }
+  return {
+    rawLsTree: chunks.join(''),
+    readBlob: sha => blobs.get(sha),
+  };
+}
+
+function buildSyntheticCatalog(files) {
+  const tree = makeSyntheticTree(files);
+  const sha = 'a'.repeat(40);
+  const treeSha = 'b'.repeat(40);
+  return buildCatalogFromTree({
+    sha,
+    treeSha,
+    rawLsTree: tree.rawLsTree,
+    readBlob: tree.readBlob,
+    wmsMode: 'diagnostic',
+  });
+}
+
+function runSelfTests() {
+  // 1. R10 specificity before GET filtering: static POST vs dynamic GET, dynamic POST vs catch-all GET,
+  //    dual GET/POST, catch-all only GET/POST ([...slug] vs [[...slug]]), page redirects, and R12 gates.
+  const r10Catalog = buildSyntheticCatalog({
+    'package.json': JSON.stringify({ name: 'synthetic-r10' }),
+    'app/layout.tsx': 'export default function RootLayout({ children }: any) { return children; }\n',
+    'app/api/orders/export/route.ts': 'export async function POST() { return Response.json({}); }\n',
+    'app/api/orders/[id]/route.ts': 'export async function GET() { return Response.json({}); }\n',
+    'app/api/files/[id]/route.ts': 'export async function POST() { return Response.json({}); }\n',
+    'app/api/files/[...rest]/route.ts': 'export async function GET() { return Response.json({}); }\n',
+    'app/api/items/route.ts': [
+      'export async function GET() { return Response.json({}); }',
+      'export async function POST() { return Response.json({}); }',
+    ].join('\n') + '\n',
+    'app/api/docs-post/[...slug]/route.ts': 'export async function POST() { return Response.json({}); }\n',
+    'app/api/docs-get/[...slug]/route.ts': 'export async function GET() { return Response.json({}); }\n',
+    'app/api/docs-opt/[[...slug]]/route.ts': 'export async function POST() { return Response.json({}); }\n',
+    'app/api/dual-gate-ok/route.ts': 'export async function GET() { return Response.json({}); }\n',
+    'app/api/gate-post-only/route.ts': 'export async function POST() { return Response.json({}); }\n',
+    'app/api/gate-dyn/[id]/route.ts': 'export async function GET() { return Response.json({}); }\n',
+    'app/dashboard/target-page/page.tsx': 'export default function TargetPage() { return null; }\n',
+    'app/dashboard/nav-spec/page.tsx': [
+      'import Link from "next/link";',
+      'import { permanentRedirect, redirect } from "next/navigation";',
+      'export default function NavSpec({ cond, router }: any) {',
+      '  if (cond === 1) redirect("/api/orders/export");',
+      '  if (cond === 2) router.push("/api/files/doc-42");',
+      '  if (cond === 3) permanentRedirect("/dashboard/target-page");',
+      '  return (',
+      '    <div>',
+      '      <Link href="/api/orders/export">static-post</Link>',
+      '      <Link href="/api/files/doc-99">dyn-post</Link>',
+      '      <Link href="/api/items">dual</Link>',
+      '      <Link href="/api/docs-post/a/b">catch-post</Link>',
+      '      <Link href="/api/docs-post">catch-too-short</Link>',
+      '      <Link href="/api/docs-get/a/b">catch-get</Link>',
+      '      <Link href="/api/docs-opt">opt-catch-post</Link>',
+      '    </div>',
+      '  );',
+      '}',
+    ].join('\n') + '\n',
+    'proxy.ts': [
+      'import { NextResponse } from "next/server";',
+      'export const protectedApiPaths = ["/api/dual-gate-ok", "/api/orders"];',
+      'export function proxy(req: Request) {',
+      '  const u = new URL(req.url);',
+      '  if (u.pathname === "/old-page") return NextResponse.redirect(new URL("/dashboard/target-page", req.url));',
+      '  if (u.pathname === "/gate-api") return NextResponse.redirect(new URL("/api/dual-gate-ok", req.url));',
+      '  return NextResponse.next();',
+      '}',
+    ].join('\n') + '\n',
+    'next.config.ts': [
+      'const nextConfig = {',
+      '  async redirects() {',
+      '    return [',
+      '      { source: "/legacy-page", destination: "/dashboard/target-page", permanent: true },',
+      '      { source: "/legacy-post-only", destination: "/api/gate-post-only", permanent: false },',
+      '    ];',
+      '  },',
+      '};',
+      'export default nextConfig;',
+    ].join('\n') + '\n',
+  });
+
+  // Static POST vs dynamic GET: must NOT fall through to /api/orders/[id]; must emit N6 with 0 links.
+  assert.equal(r10Catalog.entries.find(e => e.id === 'api:POST /api/orders/export')?.status, 'unresolved');
+  assert.equal(r10Catalog.entries.find(e => e.id === 'api:GET /api/orders/[id]')?.status, 'unresolved');
+  assert.equal(r10Catalog.relations.filter(r => r.to === 'api:POST /api/orders/export' && r.rule !== 'R12 gate').length, 0);
+  assert.equal(r10Catalog.relations.filter(r => r.to === 'api:GET /api/orders/[id]' && r.rule !== 'R12 gate').length, 0);
+  assert.ok(r10Catalog.relations.some(r => r.from === 'config:proxy.ts' && r.to === 'api:GET /api/orders/[id]' && r.kind === 'gate' && r.rule === 'R12 gate'));
+  assert.ok(
+    r10Catalog.negatives.sample.some(
+      n =>
+        n.rule === 'N6' &&
+        n.reason === 'unexported-http-method' &&
+        n.targetPath === '/api/orders/export' &&
+        n.winningPattern === '/api/orders/export' &&
+        n.method === 'GET' &&
+        Array.isArray(n.exportedMethods) &&
+        n.exportedMethods.join(',') === 'POST',
+    ),
+    'Static POST /api/orders/export should emit N6 without falling through to GET /api/orders/[id]',
+  );
+
+  // Dynamic POST vs catch-all GET: must NOT fall through to /api/files/[...rest]; must emit N6 with 0 links.
+  assert.equal(r10Catalog.entries.find(e => e.id === 'api:POST /api/files/[id]')?.status, 'unresolved');
+  assert.equal(r10Catalog.entries.find(e => e.id === 'api:GET /api/files/[...rest]')?.status, 'unresolved');
+  assert.equal(r10Catalog.relations.filter(r => r.to === 'api:POST /api/files/[id]').length, 0);
+  assert.equal(r10Catalog.relations.filter(r => r.to === 'api:GET /api/files/[...rest]').length, 0);
+  assert.ok(
+    r10Catalog.negatives.sample.some(
+      n =>
+        n.rule === 'N6' &&
+        n.reason === 'unexported-http-method' &&
+        n.targetPath === '/api/files/doc-42' &&
+        n.winningPattern === '/api/files/[id]',
+    ),
+    'Dynamic POST /api/files/[id] should emit N6 without falling through to GET /api/files/[...rest]',
+  );
+
+  // Dual GET/POST: only GET gets R10 nav; POST stays unresolved.
+  assert.equal(r10Catalog.entries.find(e => e.id === 'api:GET /api/items')?.status, 'mapped');
+  assert.equal(r10Catalog.entries.find(e => e.id === 'api:POST /api/items')?.status, 'unresolved');
+  assert.ok(
+    r10Catalog.relations.some(r => r.from === 'page:/dashboard/nav-spec' && r.to === 'api:GET /api/items' && r.rule === 'R10 nav'),
+  );
+
+  // Catch-all only ([...slug] requires >= 1 seg; [[...slug]] accepts 0 segs).
+  assert.equal(r10Catalog.entries.find(e => e.id === 'api:GET /api/docs-get/[...slug]')?.status, 'mapped');
+  assert.equal(r10Catalog.entries.find(e => e.id === 'api:POST /api/docs-post/[...slug]')?.status, 'unresolved');
+  assert.equal(r10Catalog.entries.find(e => e.id === 'api:POST /api/docs-opt/[[...slug]]')?.status, 'unresolved');
+  assert.ok(r10Catalog.negatives.sample.some(n => n.rule === 'N6' && n.targetPath === '/api/docs-post/a/b'));
+  assert.ok(!r10Catalog.negatives.sample.some(n => n.rule === 'N6' && n.targetPath === '/api/docs-post'));
+  assert.ok(r10Catalog.negatives.sample.some(n => n.rule === 'N6' && n.targetPath === '/api/docs-opt'));
+
+  // Page redirects + R12 gate preservation without counting gates as callers.
+  assert.ok(
+    r10Catalog.relations.some(
+      r => r.from === 'page:/dashboard/nav-spec' && r.to === 'page:/dashboard/target-page' && r.rule === 'R10 nav' && r.via === 'permanentRedirect',
+    ),
+  );
+  assert.ok(
+    r10Catalog.relations.some(
+      r => r.from === 'config:proxy.ts' && r.to === 'page:/dashboard/target-page' && r.kind === 'gate' && r.rule === 'R12 gate',
+    ),
+  );
+  assert.ok(
+    r10Catalog.relations.some(
+      r => r.from === 'config:next.config.ts' && r.to === 'page:/dashboard/target-page' && r.kind === 'gate' && r.rule === 'R12 gate',
+    ),
+  );
+  assert.ok(
+    r10Catalog.relations.some(
+      r => r.from === 'config:proxy.ts' && r.to === 'api:GET /api/dual-gate-ok' && r.kind === 'gate' && r.rule === 'R12 gate',
+    ),
+  );
+  assert.equal(r10Catalog.entries.find(e => e.id === 'api:GET /api/dual-gate-ok')?.status, 'unresolved');
+  assert.equal(r10Catalog.relations.filter(r => r.from === 'config:next.config.ts' && r.to === 'api:GET /api/gate-dyn/[id]').length, 0);
+
+  // 2. R13 conservative HTML class escapes, passthrough vs html-escape separation, URL preservation & mapping proof.
+  const r13Catalog = buildSyntheticCatalog({
+    'package.json': JSON.stringify({ name: 'synthetic-r13' }),
+    'app/layout.tsx': 'export default function RootLayout({ children }: any) { return children; }\n',
+    'lib/email-service.ts': [
+      'const STATIC_ENTITIES = { "&": "&amp;", "<": "&lt;", ">": "&gt;", \'"\': "&quot;", "\x27": "&#039;" };',
+      'const MUTATED_MAP: Record<string, string> = { "&": "&amp;" };',
+      'MUTATED_MAP["&"] = "/evil";',
+      'export function escapeEmailHtml(value: string) {',
+      '  return value.replace(/[&<>"\x27]/g, character => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", \'"\': "&quot;", "\x27": "&#039;" })[character] ?? character);',
+      '}',
+      'export function escapeUnicodeHtml(value: string) {',
+      '  return value.replace(/[\\x26\\u003c\\u003e\\u{22}\\u{27}]/gu, ch => STATIC_ENTITIES[ch] || ch);',
+      '}',
+      'export function escapeAltHtml(value: string) {',
+      '  return value.replace(/&|<|>|"|\x27/g, c => (c === "&" ? "&amp;" : c === "<" ? "&lt;" : c));',
+      '}',
+      'export function escapeIdentity(value: string) {',
+      '  return value.replace(/[&<>"\x27]/g, c => c);',
+      '}',
+      'export function badUnicodeSlash(value: string) { return value.replace(/[\\u002f]/g, "/"); }',
+      'export function badRangeEscape(value: string) { return value.replace(/[&-\x27]/g, c => c); }',
+      'export function badNegatedClass(value: string) { return value.replace(/[^&]/g, c => c); }',
+      'export function badBroadWordClass(value: string) { return value.replace(/[\\w]/g, c => c); }',
+      'export function badRouteEntityMap(value: string) { return value.replace(/[&]/g, c => ({ "&": "/evil" })[c] ?? c); }',
+      'export function badMutatedMap(value: string) { return value.replace(/[&]/g, c => MUTATED_MAP[c] ?? c); }',
+      'export function badDynamicMap(value: string, dyn: Record<string, string>) { return value.replace(/[&]/g, c => dyn[c] ?? c); }',
+      'export function badIncompleteNoFallback(value: string) { return value.replace(/[&<]/g, c => ({ "&": "&amp;" })[c]); }',
+      'export function badWrongFallback(value: string) { return value.replace(/[&<]/g, c => ({ "&": "&amp;" })[c] ?? "X"); }',
+      'export function badRouteAppendFn(value: string) { return value + "/extra"; }',
+      'export async function sendEmail(input: { html?: string; text?: string }) {',
+      '  return fetch("https://api.resend.com/emails", {',
+      '    method: "POST",',
+      '    body: JSON.stringify({ html: input.html, text: input.text }),',
+      '  });',
+      '}',
+    ].join('\n') + '\n',
+    'lib/regulatory-documents.ts': [
+      'export function buildRegulatoryDownloadUrl(origin: string, token: string) {',
+      '  return `${origin}/regulatory/d/${token}`;',
+      '}',
+    ].join('\n') + '\n',
+    'lib/deca-pdf.ts': [
+      'import * as QRCode from "qrcode";',
+      'import { escapeEmailHtml } from "./email-service";',
+      'export function generateOkQr(input: { publicUrl: string }) {',
+      '  return QRCode.create(input.publicUrl, { errorCorrectionLevel: "M" });',
+      '}',
+      'export function badQrEscapedHelper(input: { publicUrl: string }) {',
+      '  return QRCode.toString(escapeEmailHtml(input.publicUrl));',
+      '}',
+      'export function badQrConcatHelper(input: { publicUrl: string }) {',
+      '  return QRCode.toString(`${input.publicUrl}/extra`);',
+      '}',
+    ].join('\n') + '\n',
+    'app/auth/confirm/route.ts': 'export async function GET() { return Response.json({}); }\n',
+    'app/regulatory/d/[token]/route.ts': 'export async function GET() { return Response.json({}); }\n',
+    'app/api/r13-pos-unicode/route.ts': 'export async function GET() { return Response.json({}); }\n',
+    'app/api/r13-pos-alt/route.ts': 'export async function GET() { return Response.json({}); }\n',
+    'app/api/r13-pos-identity-html/route.ts': 'export async function GET() { return Response.json({}); }\n',
+    'app/api/r13-pos-identity-text/route.ts': 'export async function GET() { return Response.json({}); }\n',
+    'app/api/r13-pos-identity-qr/route.ts': 'export async function GET() { return Response.json({}); }\n',
+    'app/api/r13-neg-slash/route.ts': 'export async function GET() { return Response.json({}); }\n',
+    'app/api/r13-neg-range/route.ts': 'export async function GET() { return Response.json({}); }\n',
+    'app/api/r13-neg-negation/route.ts': 'export async function GET() { return Response.json({}); }\n',
+    'app/api/r13-neg-broad/route.ts': 'export async function GET() { return Response.json({}); }\n',
+    'app/api/r13-neg-route-replace/route.ts': 'export async function GET() { return Response.json({}); }\n',
+    'app/api/r13-neg-mut-map/route.ts': 'export async function GET() { return Response.json({}); }\n',
+    'app/api/r13-neg-dyn-fn/route.ts': 'export async function GET() { return Response.json({}); }\n',
+    'app/api/r13-neg-incomplete-map/route.ts': 'export async function GET() { return Response.json({}); }\n',
+    'app/api/r13-neg-wrong-fallback/route.ts': 'export async function GET() { return Response.json({}); }\n',
+    'app/api/r13-neg-non-global-all/route.ts': 'export async function GET() { return Response.json({}); }\n',
+    'app/api/r13-neg-escape-in-text/route.ts': 'export async function GET() { return Response.json({}); }\n',
+    'app/api/r13-neg-escape-in-qr/route.ts': 'export async function GET() { return Response.json({}); }\n',
+    'app/api/r13-neg-escape-in-qr-helper/route.ts': 'export async function GET() { return Response.json({}); }\n',
+    'app/api/r13-neg-inline-escape-qr/route.ts': 'export async function GET() { return Response.json({}); }\n',
+    'app/api/r13-neg-tpl-extra/route.ts': 'export async function GET() { return Response.json({}); }\n',
+    'app/api/r13-neg-href-extra/route.ts': 'export async function GET() { return Response.json({}); }\n',
+    'app/api/r13-neg-plus-extra/route.ts': 'export async function GET() { return Response.json({}); }\n',
+    'app/api/r13-neg-encodeuri-escaped/route.ts': 'export async function GET() { return Response.json({}); }\n',
+    'app/api/r13-neg-qr-tpl-extra/route.ts': 'export async function GET() { return Response.json({}); }\n',
+    'app/api/r13-neg-qr-concat-helper/route.ts': 'export async function GET() { return Response.json({}); }\n',
+    'app/api/auth/recovery/route.ts': [
+      'import {',
+      '  escapeEmailHtml,',
+      '  escapeUnicodeHtml,',
+      '  escapeAltHtml,',
+      '  escapeIdentity,',
+      '  badUnicodeSlash,',
+      '  badRangeEscape,',
+      '  badNegatedClass,',
+      '  badBroadWordClass,',
+      '  badRouteEntityMap,',
+      '  badMutatedMap,',
+      '  badDynamicMap,',
+      '  badIncompleteNoFallback,',
+      '  badWrongFallback,',
+      '  badRouteAppendFn,',
+      '  sendEmail,',
+      '} from "@/lib/email-service";',
+      'import QRCode from "qrcode";',
+      'import { buildRegulatoryDownloadUrl } from "@/lib/regulatory-documents";',
+      'import { generateOkQr, badQrEscapedHelper, badQrConcatHelper } from "@/lib/deca-pdf";',
+      'export async function POST(dynRep: (s: string) => string) {',
+      '  const origin = "https://app.example";',
+      '  const confirm = new URL("/auth/confirm", origin);',
+      '  confirm.searchParams.set("type", "recovery");',
+      '  const safeHref = escapeEmailHtml(confirm.toString());',
+      '  await sendEmail({ html: `<a href="${safeHref}" style="color:#fff">Confirm</a>` });',
+      '  const qrBuilderUrl = buildRegulatoryDownloadUrl(origin, "tok-qr-ok");',
+      '  generateOkQr({ publicUrl: qrBuilderUrl });',
+      '  await sendEmail({ html: escapeUnicodeHtml(new URL("/api/r13-pos-unicode", origin).toString()) });',
+      '  await sendEmail({ html: escapeAltHtml(new URL("/api/r13-pos-alt", origin).toString()) });',
+      '  await sendEmail({ html: escapeIdentity(new URL("/api/r13-pos-identity-html", origin).toString()) });',
+      '  await sendEmail({ text: escapeIdentity(new URL("/api/r13-pos-identity-text", origin).toString()) });',
+      '  await QRCode.toString(escapeIdentity(new URL("/api/r13-pos-identity-qr", origin).toString()));',
+      '  await sendEmail({ html: badUnicodeSlash(new URL("/api/r13-neg-slash", origin).toString()) });',
+      '  await sendEmail({ html: badRangeEscape(new URL("/api/r13-neg-range", origin).toString()) });',
+      '  await sendEmail({ html: badNegatedClass(new URL("/api/r13-neg-negation", origin).toString()) });',
+      '  await sendEmail({ html: badBroadWordClass(new URL("/api/r13-neg-broad", origin).toString()) });',
+      '  await sendEmail({ html: badRouteEntityMap(new URL("/api/r13-neg-route-replace", origin).toString()) });',
+      '  await sendEmail({ html: new URL("/api/r13-neg-route-replace", origin).toString().replace(/&/g, "/evil") });',
+      '  await sendEmail({ html: badMutatedMap(new URL("/api/r13-neg-mut-map", origin).toString()) });',
+      '  await sendEmail({ html: badDynamicMap(new URL("/api/r13-neg-dyn-fn", origin).toString(), {}) });',
+      '  await sendEmail({ html: new URL("/api/r13-neg-dyn-fn", origin).toString().replace(/[&]/g, dynRep) });',
+      '  await sendEmail({ html: badIncompleteNoFallback(new URL("/api/r13-neg-incomplete-map", origin).toString()) });',
+      '  await sendEmail({ html: badWrongFallback(new URL("/api/r13-neg-wrong-fallback", origin).toString()) });',
+      '  await sendEmail({ html: new URL("/api/r13-neg-non-global-all", origin).toString().replaceAll(/&/, "&amp;") });',
+      '  await sendEmail({ text: escapeEmailHtml(new URL("/api/r13-neg-escape-in-text", origin).toString()) });',
+      '  await QRCode.toString(escapeEmailHtml(new URL("/api/r13-neg-escape-in-qr", origin).toString()));',
+      '  badQrEscapedHelper({ publicUrl: new URL("/api/r13-neg-escape-in-qr-helper", origin).toString() });',
+      '  await QRCode.toString(new URL("/api/r13-neg-inline-escape-qr", origin).toString().replace(/&/g, "&amp;"));',
+      '  const tplExtra = `${new URL("/api/r13-neg-tpl-extra", origin).href}/extra`;',
+      '  await sendEmail({ html: `<a href="${tplExtra}">Bad</a>` });',
+      '  await sendEmail({ html: `<a href="${new URL("/api/r13-neg-href-extra", origin).href}/extra">Bad</a>` });',
+      '  await sendEmail({ html: badRouteAppendFn(new URL("/api/r13-neg-plus-extra", origin).toString()) });',
+      '  await sendEmail({ html: `${escapeEmailHtml(new URL("/api/r13-neg-plus-extra", origin).toString())}/extra` });',
+      '  await sendEmail({ html: encodeURI(escapeEmailHtml(new URL("/api/r13-neg-encodeuri-escaped", origin).toString())) });',
+      '  await QRCode.toString(`${new URL("/api/r13-neg-qr-tpl-extra", origin).href}/extra`);',
+      '  badQrConcatHelper({ publicUrl: new URL("/api/r13-neg-qr-concat-helper", origin).toString() });',
+      '  return Response.json({ ok: true });',
+      '}',
+    ].join('\n') + '\n',
+  });
+
+  // Preserved real recovery & QR + verified HTML class & passthrough positives
+  for (const posId of [
+    'api:GET /auth/confirm',
+    'api:GET /regulatory/d/[token]',
+    'api:GET /api/r13-pos-unicode',
+    'api:GET /api/r13-pos-alt',
+    'api:GET /api/r13-pos-identity-html',
+    'api:GET /api/r13-pos-identity-text',
+    'api:GET /api/r13-pos-identity-qr',
+  ]) {
+    const entry = r13Catalog.entries.find(e => e.id === posId);
+    assert.equal(entry?.status, 'mapped', `expected ${posId} mapped`);
+    assert.equal(entry?.callerClassification, 'confirmed-external-contract', `expected external-contract for ${posId}`);
+  }
+
+  // Every R13 negative MUST stay unresolved / unknown with zero R13 edges
+  for (const negId of [
+    'api:GET /api/r13-neg-slash',
+    'api:GET /api/r13-neg-range',
+    'api:GET /api/r13-neg-negation',
+    'api:GET /api/r13-neg-broad',
+    'api:GET /api/r13-neg-route-replace',
+    'api:GET /api/r13-neg-mut-map',
+    'api:GET /api/r13-neg-dyn-fn',
+    'api:GET /api/r13-neg-incomplete-map',
+    'api:GET /api/r13-neg-wrong-fallback',
+    'api:GET /api/r13-neg-non-global-all',
+    'api:GET /api/r13-neg-escape-in-text',
+    'api:GET /api/r13-neg-escape-in-qr',
+    'api:GET /api/r13-neg-escape-in-qr-helper',
+    'api:GET /api/r13-neg-inline-escape-qr',
+    'api:GET /api/r13-neg-tpl-extra',
+    'api:GET /api/r13-neg-href-extra',
+    'api:GET /api/r13-neg-plus-extra',
+    'api:GET /api/r13-neg-encodeuri-escaped',
+    'api:GET /api/r13-neg-qr-tpl-extra',
+    'api:GET /api/r13-neg-qr-concat-helper',
+  ]) {
+    const entry = r13Catalog.entries.find(e => e.id === negId);
+    assert.equal(entry?.status, 'unresolved', `expected ${negId} unresolved`);
+    assert.equal(entry?.callerClassification, 'unknown', `expected ${negId} unknown`);
+    assert.equal(
+      r13Catalog.relations.filter(r => r.to === negId && r.rule === 'R13 external-contract').length,
+      0,
+      `expected 0 R13 edges to ${negId}`,
+    );
+  }
+
+  console.log('context-relations self-test: PASS');
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href && process.argv.includes('--self-test')) {
+  runSelfTests();
 }
