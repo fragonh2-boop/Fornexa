@@ -23,13 +23,6 @@ export const memorandumCommitCoverage = 691;
 
 export const memorandumPending: MemorandumPending[] = [
   {
-    area: "Funcional",
-    title: "Almacenes — validación de cantidad en Recepción y Playa",
-    summary: "La candidatura muestra junto a la confirmación que la cantidad debe ser un número mayor de cero y rechaza con HTTP 422 los valores explícitos no válidos. La pantalla conserva la cantidad registrada. El ensayo aislado confirmó cinco rechazos sin alterar el stock y disponibilidad solo tras ubicar las 24 cajas. Pendiente de integración; sin cambios de esquema ni despliegue.",
-    priority: "Ahora",
-    state: "En seguimiento",
-  },
-  {
     area: "Técnico",
     title: "ACE v8: revisión informativa en CI",
     summary: "GitHub Actions inventaría pantallas, rutas, métodos y relaciones de impacto en los PR de Fornexa. El diagnóstico no bloquea la publicación ni certifica que un método se use. En la auditoría inicial quedaron 14 vínculos sin uso verificado.",
@@ -61,6 +54,13 @@ export const memorandumPending: MemorandumPending[] = [
     area: "Funcional",
     title: "Almacenes — reglas de reposición, propuestas y lote sintético (E2 / F4 / F5)",
     summary: "El núcleo operativo de Almacenes (recepción con chequeo en playa, ubicación dirigida, reservas por línea, picking con rotación FIFO/LIFO/FEFO, recursos, políticas jerárquicas y control de etiqueta, estado, peso y volumen antes de la carga) ya está implementado y su migración E1 aplicada y verificada en producción, con los 30 códigos de rechazo acreditados mediante ensayo transaccional y sonda con pre/postestado medido y diagnóstico explícito de fixtures ausentes (SHOULD-1 y robustez M5 verificados en producción). La migración C-3 está aplicada y el código de aplicación está desplegado en producción tras revisión independiente. Admite el peso y volumen vigentes y editables de SGA y las reposiciones de distintas órdenes hacia una misma ubicación, respetando el saldo reservado compartido. La verificación funcional autenticada en producción sigue pendiente; el despliegue no acredita por sí solo el recorrido completo de controles de estado y carga. La corrección E2 de capacidad, preservación de palés y cancelación por merma con reservas compartidas ha superado la revisión independiente y está incorporada a la candidata de integración. El conjunto final sigue pendiente de validación y revisión antes de su entrega. El código de interfaz y API de E2 ya se integró en la aplicación principal, con la activación deshabilitada. La candidata actual prepara sus migraciones, recuperación y pruebas de 21 escenarios; siguen pendientes la validación del conjunto y el recorrido autenticado completo de Fornexa. Quedan pendientes la carga del lote sintético de escenarios de almacén y la verificación funcional punto a punto en producción.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
+    area: "Funcional",
+    title: "Almacenes — validación de cantidad en Recepción y Playa",
+    summary: "La candidatura muestra junto a la confirmación que la cantidad debe ser un número mayor de cero y rechaza con HTTP 422 los valores explícitos no válidos. La pantalla conserva la cantidad registrada. El ensayo aislado confirmó cinco rechazos sin alterar el stock y disponibilidad solo tras ubicar las 24 cajas. Pendiente de integración; sin cambios de esquema ni despliegue.",
     priority: "Ahora",
     state: "En seguimiento",
   },
