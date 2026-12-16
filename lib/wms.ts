@@ -50,10 +50,12 @@ export const WMS_ACTIONS = [
 
 export type WmsAction = (typeof WMS_ACTIONS)[number];
 
-export const WMS_RECEIPT_QUANTITY_RULE = "La cantidad debe ser un número mayor de cero.";
+// La cantidad de recepción se guarda como numeric(12,3).
+const WMS_MIN_RECEIPT_QUANTITY = 0.001;
+export const WMS_RECEIPT_QUANTITY_RULE = "La cantidad debe ser un número mayor de cero. El mínimo es 0,001.";
 
 export function isPositiveWmsReceiptQuantity(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value) && value > 0;
+  return typeof value === "number" && Number.isFinite(value) && value >= WMS_MIN_RECEIPT_QUANTITY;
 }
 
 /**
