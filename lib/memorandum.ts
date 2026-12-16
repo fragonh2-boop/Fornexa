@@ -58,6 +58,13 @@ export const memorandumPending: MemorandumPending[] = [
     state: "En seguimiento",
   },
   {
+    area: "Funcional",
+    title: "Almacenes — validación de cantidad en Recepción y Playa",
+    summary: "La candidatura muestra junto a la confirmación que la cantidad debe ser un número mayor de cero y rechaza con HTTP 422 los valores explícitos no válidos, fuera del rango 0,001–999.999.999,999 o con más de tres decimales. La pantalla conserva la cantidad registrada. El ensayo aislado confirmó cinco rechazos sin alterar el stock y disponibilidad solo tras ubicar las 24 cajas. Pendiente de integración; sin cambios de esquema ni despliegue.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
     area: "Técnico",
     title: "Tablas: caja por debajo del pliegue en pantallas bajas",
     summary: "Las cabeceras ya se mantienen fijas y la barra horizontal vive dentro de la caja de la tabla. Aun así, cuando el módulo acumula métricas y filtros por encima, la caja puede empezar por debajo del pliegue en pantallas de poca altura y obliga a desplazar la página antes de llegar a ella. Falta decidir si conviene anclarla también en vertical.",

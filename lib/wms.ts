@@ -50,6 +50,21 @@ export const WMS_ACTIONS = [
 
 export type WmsAction = (typeof WMS_ACTIONS)[number];
 
+// La cantidad de recepción se guarda como numeric(12,3).
+const WMS_MIN_RECEIPT_QUANTITY = 0.001;
+const WMS_MAX_RECEIPT_QUANTITY = 999_999_999.999;
+export const WMS_RECEIPT_QUANTITY_RULE = "La cantidad debe ser un número mayor de cero, entre 0,001 y 999.999.999,999, con hasta tres decimales.";
+
+export function isPositiveWmsReceiptQuantity(value: unknown): value is number {
+  // Match the number's canonical JSON representation. In this range the
+  // representation never uses scientific notation, and decimals are exact to 3 places.
+  return typeof value === "number"
+    && Number.isFinite(value)
+    && value >= WMS_MIN_RECEIPT_QUANTITY
+    && value <= WMS_MAX_RECEIPT_QUANTITY
+    && /^\d+(?:\.\d{1,3})?$/.test(String(value));
+}
+
 /**
  * Closed catalogue of 30 canonical WMS_* error codes from §3.1 of docs/architecture/wms-fase2-20261017.md
  */

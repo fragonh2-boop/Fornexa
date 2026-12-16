@@ -3,7 +3,7 @@ import { NextResponse } from "next/server.js";
 import { getAuthenticatedContext } from "../../../lib/auth-context.ts";
 import { createSupabaseAdmin } from "../../../lib/supabase-admin.ts";
 import { loadWmsData } from "../../../lib/wms-loader.ts";
-import { validateWmsActionPayloadSecurity, wmsRpcFailure, type WmsAction } from "../../../lib/wms.ts";
+import { isPositiveWmsReceiptQuantity, WMS_RECEIPT_QUANTITY_RULE, validateWmsActionPayloadSecurity, wmsRpcFailure, type WmsAction } from "../../../lib/wms.ts";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -113,6 +113,10 @@ export async function POST(request: Request) {
 
     if (!isWmsE2Enabled() && isWmsE2Action(action, payload)) {
       return response({ error: "La reposición automática todavía no está disponible.", code: "WMS_E2_DISABLED" }, 409);
+    }
+
+    if (action === "RECEIVE_CHECK" && "quantity" in payload && !isPositiveWmsReceiptQuantity(payload.quantity)) {
+      return response({ error: WMS_RECEIPT_QUANTITY_RULE, code: "WMS_INVALID_RECEIPT_QUANTITY" }, 422);
     }
 
     const idempotencyKey =
