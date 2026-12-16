@@ -25,7 +25,7 @@ export const memorandumPending: MemorandumPending[] = [
   {
     area: "Técnico",
     title: "ACE v8: revisión informativa en CI",
-    summary: "GitHub Actions inventaría pantallas, rutas, métodos y relaciones de impacto en los PR de Fornexa. El diagnóstico no bloquea la publicación ni certifica que un método se use. En la auditoría inicial quedaron 14 vínculos sin uso verificado.",
+    summary: "GitHub Actions inventaría pantallas, rutas, métodos y relaciones de impacto en los PR de Fornexa. El diagnóstico no bloquea la publicación ni certifica que un método se use. En la auditoría inicial quedaron 14 vínculos sin uso verificado. El PR borrador de ensayo verifica que ACE se ejecute sin cambios en la aplicación ni en las migraciones; solo su rama tiene desactivado el despliegue automático. El resultado del ensayo no equivale a cobertura completa.",
     priority: "Ahora",
     state: "En seguimiento",
   },
