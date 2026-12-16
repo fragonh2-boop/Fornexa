@@ -10,6 +10,8 @@ import {
   computePickAllocationProposals,
   computePutawayProposal,
   resolveEffectiveWmsPolicy,
+  isPositiveWmsReceiptQuantity,
+  WMS_RECEIPT_QUANTITY_RULE,
   type WmsFlowState,
   type WmsHuState,
 } from "@/lib/wms";
@@ -63,7 +65,7 @@ export default function WmsWorkspace({
 
   // Per-row interactive inputs
   const [receiptInputs, setReceiptInputs] = useState<
-    Record<string, { batch: string; expiry: string; qty: string }>
+    Record<string, { batch: string; expiry: string }>
   >({});
   const [putawayInputs, setPutawayInputs] = useState<
     Record<string, { binId: string; resourceId: string }>
@@ -506,13 +508,15 @@ export default function WmsWorkspace({
                       const input = receiptInputs[hu.id] ?? {
                         batch: content?.batch_number ?? "",
                         expiry: content?.expiry_date ?? "",
-                        qty: String(content?.quantity ?? 100),
                       };
                       const needsLot = pol.capture_lot_on_receipt || prod?.is_batch_managed;
                       const needsExpiry =
                         pol.capture_expiry_on_receipt || prod?.shelf_life_days !== null;
+                      const validReceiptQuantity = isPositiveWmsReceiptQuantity(content?.quantity);
+                      const receiptQuantityHelpId = `wms-receipt-quantity-${hu.id}`;
                       const canConfirm =
                         hu.state === "STAGING_UNCHECKED" &&
+                        validReceiptQuantity &&
                         (!needsLot || input.batch.trim().length > 0) &&
                         (!needsExpiry || input.expiry.trim().length > 0);
 
@@ -562,8 +566,11 @@ export default function WmsWorkspace({
                                   type="button"
                                   className={screenButton.primary}
                                   disabled={!data.canEdit || busy || !canConfirm}
+                                  aria-describedby={receiptQuantityHelpId}
                                   title={
-                                    !canConfirm
+                                    !validReceiptQuantity
+                                      ? WMS_RECEIPT_QUANTITY_RULE
+                                      : !canConfirm
                                       ? "Completa lote y caducidad exigidos por la política antes de confirmar recepción"
                                       : "Confirmar chequeo de entrada (RECEIVE_CHECK)"
                                   }
@@ -573,12 +580,12 @@ export default function WmsWorkspace({
                                       product_id: prod?.id,
                                       batch_number: input.batch.trim(),
                                       expiry_date: input.expiry.trim(),
-                                      quantity: Number(input.qty) || content?.quantity || 1,
                                     })
                                   }
                                 >
                                   Confirmar chequeo OK
                                 </button>
+                                <small id={receiptQuantityHelpId}>{WMS_RECEIPT_QUANTITY_RULE}</small>
                               </div>
                             ) : (
                               <span className={`${styles.badge} ${styles.badgeOk}`}>

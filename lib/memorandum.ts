@@ -23,6 +23,13 @@ export const memorandumCommitCoverage = 691;
 
 export const memorandumPending: MemorandumPending[] = [
   {
+    area: "Funcional",
+    title: "Almacenes — validación de cantidad en Recepción y Playa",
+    summary: "La candidatura muestra junto a la confirmación que la cantidad debe ser un número mayor de cero y rechaza con HTTP 422 los valores explícitos no válidos. La pantalla conserva la cantidad registrada. El ensayo aislado confirmó cinco rechazos sin alterar el stock y disponibilidad solo tras ubicar las 24 cajas. Pendiente de integración; sin cambios de esquema ni despliegue.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
     area: "Técnico",
     title: "ACE v8: revisión informativa en CI",
     summary: "GitHub Actions inventaría pantallas, rutas, métodos y relaciones de impacto en los PR de Fornexa. El diagnóstico no bloquea la publicación ni certifica que un método se use. En la auditoría inicial quedaron 14 vínculos sin uso verificado.",

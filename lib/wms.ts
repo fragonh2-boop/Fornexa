@@ -50,6 +50,12 @@ export const WMS_ACTIONS = [
 
 export type WmsAction = (typeof WMS_ACTIONS)[number];
 
+export const WMS_RECEIPT_QUANTITY_RULE = "La cantidad debe ser un número mayor de cero.";
+
+export function isPositiveWmsReceiptQuantity(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0;
+}
+
 /**
  * Closed catalogue of 30 canonical WMS_* error codes from §3.1 of docs/architecture/wms-fase2-20261017.md
  */
