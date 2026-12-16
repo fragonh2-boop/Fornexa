@@ -61,35 +61,35 @@ function createPostRequest(body: unknown, headers: Record<string, string> = {}) 
   });
 }
 
-test("Recepción WMS — rechaza cantidades inferiores a 0,001 sin invocar el RPC", async () => {
+test("Recepción WMS — rechaza cantidades fuera de rango o precisión sin invocar el RPC", async () => {
   let invoked = false;
   const rpcClient = { rpc: async () => { invoked = true; return { data: { ok: true }, error: null }; } };
   const hu_id = "70000000-0000-4000-8000-000000000001";
-  for (const quantity of [0.0001, 0.0009]) {
+  for (const quantity of [0.0001, 0.0009, 0.0015, 1.2345, 999_999_999.9999, 1_000_000_000]) {
     const req = createPostRequest({ action: "RECEIVE_CHECK", payload: { hu_id, quantity } });
     const res = await postAs(req, { auth: OPERATOR_AUTH, rpcClient });
     assert.equal(res.status, 422);
     assert.deepEqual(await res.json(), {
       code: "WMS_INVALID_RECEIPT_QUANTITY",
-      error: "La cantidad debe ser un número mayor de cero. El mínimo es 0,001.",
+      error: "La cantidad debe ser un número mayor de cero, entre 0,001 y 999.999.999,999, con hasta tres decimales.",
     });
   }
   assert.equal(invoked, false);
 });
 
-test("Recepción WMS — admite el mínimo representable y conserva la omisión de cantidad", async () => {
+test("Recepción WMS — admite los límites representables y conserva la omisión de cantidad", async () => {
   const hu_id = "70000000-0000-4000-8000-000000000001";
   const values: unknown[] = [];
   const rpcClient = { rpc: async (_name: string, args: Record<string, unknown>) => {
     values.push((args.p_payload as Record<string, unknown>).quantity);
     return { data: { ok: true }, error: null };
   } };
-  for (const payload of [{ hu_id, quantity: 0.001 }, { hu_id }]) {
+  for (const payload of [{ hu_id, quantity: 0.001 }, { hu_id, quantity: 1.234 }, { hu_id, quantity: 999_999_999.999 }, { hu_id }]) {
     const req = createPostRequest({ action: "RECEIVE_CHECK", payload });
     const res = await postAs(req, { auth: OPERATOR_AUTH, rpcClient });
     assert.equal(res.status, 200);
   }
-  assert.deepEqual(values, [0.001, undefined]);
+  assert.deepEqual(values, [0.001, 1.234, 999_999_999.999, undefined]);
 });
 
 test("M7 C-3 POST /api/wms — rechaza solicitudes no autenticadas con HTTP 401 WMS_FORBIDDEN", async () => {
