@@ -4538,9 +4538,9 @@ function compareRouteSpecificity(ranksA, ranksB) {
 }
 
 function matchHandlersByUrl(urlSegments, handlerEntries) {
-  let bestPattern = null;
   let bestRanks = null;
   let bestGroup = null;
+  let ambiguous = false;
   const groups = new Map();
   for (const h of handlerEntries) {
     if (!groups.has(h.pattern)) groups.set(h.pattern, []);
@@ -4550,13 +4550,15 @@ function matchHandlersByUrl(urlSegments, handlerEntries) {
     const ranks = matchRoutePatternMeta(urlSegments, pattern);
     if (!ranks) continue;
     const cmp = bestRanks ? compareRouteSpecificity(ranks, bestRanks) : 1;
-    if (cmp > 0 || (cmp === 0 && pattern.localeCompare(bestPattern) < 0)) {
-      bestPattern = pattern;
+    if (cmp > 0) {
       bestRanks = ranks;
       bestGroup = list;
+      ambiguous = false;
+    } else if (cmp === 0) {
+      ambiguous = true;
     }
   }
-  return bestGroup ? [...bestGroup].sort((a, b) => a.id.localeCompare(b.id)) : [];
+  return bestGroup && !ambiguous ? [...bestGroup].sort((a, b) => a.id.localeCompare(b.id)) : [];
 }
 
 function resolveBestRouteTarget(urlSegments, routeEntries) {
@@ -4569,17 +4571,21 @@ function resolveBestRouteTarget(urlSegments, routeEntries) {
   let bestPattern = null;
   let bestRanks = null;
   let bestGroup = null;
+  let ambiguous = false;
   for (const [pattern, list] of groups) {
     const ranks = matchRoutePatternMeta(urlSegments, pattern);
     if (!ranks) continue;
     const cmp = bestRanks ? compareRouteSpecificity(ranks, bestRanks) : 1;
-    if (cmp > 0 || (cmp === 0 && pattern.localeCompare(bestPattern) < 0)) {
+    if (cmp > 0) {
       bestPattern = pattern;
       bestRanks = ranks;
       bestGroup = list;
+      ambiguous = false;
+    } else if (cmp === 0) {
+      ambiguous = true;
     }
   }
-  if (!bestGroup) {
+  if (!bestGroup || ambiguous) {
     return { target: null, methodMismatch: false, winningPattern: null, exportedMethods: [] };
   }
   const nonHandlers = bestGroup
