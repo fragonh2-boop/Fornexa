@@ -25,7 +25,7 @@ export const memorandumPending: MemorandumPending[] = [
   {
     area: "Técnico",
     title: "ACE v8: revisión informativa en CI",
-    summary: "GitHub Actions inventaría pantallas, rutas, métodos y relaciones de impacto en los PR de Fornexa. El diagnóstico no bloquea la publicación ni certifica que un método se use. En la auditoría inicial quedaron 14 vínculos sin uso verificado.",
+    summary: "GitHub Actions inventaría pantallas, rutas, métodos y relaciones de impacto en los PR de Fornexa. El diagnóstico no bloquea la publicación ni certifica que un método se use. En la auditoría inicial quedaron 14 vínculos sin uso verificado. El PR borrador #172 valida una corrección para no atribuir llamadas cuando dos rutas empatan en especificidad; su rama está excluida de los despliegues automáticos de Vercel. No cambia el recuento de relaciones pendientes ni modifica producción.",
     priority: "Ahora",
     state: "En seguimiento",
   },

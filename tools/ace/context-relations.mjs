@@ -4538,9 +4538,9 @@ function compareRouteSpecificity(ranksA, ranksB) {
 }
 
 function matchHandlersByUrl(urlSegments, handlerEntries) {
-  let bestPattern = null;
   let bestRanks = null;
   let bestGroup = null;
+  let ambiguous = false;
   const groups = new Map();
   for (const h of handlerEntries) {
     if (!groups.has(h.pattern)) groups.set(h.pattern, []);
@@ -4550,13 +4550,15 @@ function matchHandlersByUrl(urlSegments, handlerEntries) {
     const ranks = matchRoutePatternMeta(urlSegments, pattern);
     if (!ranks) continue;
     const cmp = bestRanks ? compareRouteSpecificity(ranks, bestRanks) : 1;
-    if (cmp > 0 || (cmp === 0 && pattern.localeCompare(bestPattern) < 0)) {
-      bestPattern = pattern;
+    if (cmp > 0) {
       bestRanks = ranks;
       bestGroup = list;
+      ambiguous = false;
+    } else if (cmp === 0) {
+      ambiguous = true;
     }
   }
-  return bestGroup ? [...bestGroup].sort((a, b) => a.id.localeCompare(b.id)) : [];
+  return bestGroup && !ambiguous ? [...bestGroup].sort((a, b) => a.id.localeCompare(b.id)) : [];
 }
 
 function resolveBestRouteTarget(urlSegments, routeEntries) {
@@ -4569,17 +4571,21 @@ function resolveBestRouteTarget(urlSegments, routeEntries) {
   let bestPattern = null;
   let bestRanks = null;
   let bestGroup = null;
+  let ambiguous = false;
   for (const [pattern, list] of groups) {
     const ranks = matchRoutePatternMeta(urlSegments, pattern);
     if (!ranks) continue;
     const cmp = bestRanks ? compareRouteSpecificity(ranks, bestRanks) : 1;
-    if (cmp > 0 || (cmp === 0 && pattern.localeCompare(bestPattern) < 0)) {
+    if (cmp > 0) {
       bestPattern = pattern;
       bestRanks = ranks;
       bestGroup = list;
+      ambiguous = false;
+    } else if (cmp === 0) {
+      ambiguous = true;
     }
   }
-  if (!bestGroup) {
+  if (!bestGroup || ambiguous) {
     return { target: null, methodMismatch: false, winningPattern: null, exportedMethods: [] };
   }
   const nonHandlers = bestGroup
@@ -6879,6 +6885,35 @@ function runSelfTests() {
       0,
       `expected 0 R13 edges to ${negId}`,
     );
+  }
+
+  // A tie between distinct route patterns is not evidence of a caller.
+  {
+    const handler = (pattern, method) => ({ id: `api:${method} ${pattern}`, kind: 'handler', pattern, method });
+    const dynamic = handler('/api/sample/[first]', 'GET');
+    const rival = handler('/api/sample/[second]', 'POST');
+    const staticWinner = handler('/api/sample/fixed', 'GET');
+    const samePatternPost = handler(dynamic.pattern, 'POST');
+    const catchAll = handler('/api/sample/[...tail]', 'GET');
+    const optional = handler('/api/sample/[[...tail]]', 'GET');
+    const path = ['api', 'sample', 'fixed'];
+    for (const pair of [[dynamic, rival], [rival, dynamic]]) {
+      assert.deepEqual(matchHandlersByUrl(path, pair), [], 'tied patterns must not map an HTTP caller');
+      assert.deepEqual(resolveBestRouteTarget(path, pair), {
+        target: null, methodMismatch: false, winningPattern: null, exportedMethods: [],
+      }, 'tied patterns must not map a navigation target or report a method mismatch');
+    }
+    for (const rows of [[dynamic, rival, staticWinner], [staticWinner, dynamic, rival]]) {
+      assert.deepEqual(matchHandlersByUrl(path, rows), [staticWinner], 'literal route must win despite a lower-ranked tie');
+      assert.equal(resolveBestRouteTarget(path, rows).target, staticWinner);
+    }
+    assert.deepEqual(matchHandlersByUrl(path, [samePatternPost, dynamic]), [dynamic, samePatternPost]);
+    assert.deepEqual(resolveBestRouteTarget(path, [samePatternPost, dynamic]).exportedMethods, ['GET', 'POST']);
+    assert.equal(resolveBestRouteTarget(path, [rival]).methodMismatch, true);
+    assert.equal(resolveBestRouteTarget(path, [{ ...dynamic, kind: 'page' }, samePatternPost]).target.kind, 'page');
+    assert.equal(resolveBestRouteTarget(path, [catchAll, dynamic]).target, dynamic);
+    assert.equal(resolveBestRouteTarget(path, [optional, catchAll]).target, catchAll);
+    assert.deepEqual(matchHandlersByUrl(['missing'], [dynamic]), []);
   }
 
   console.log('context-relations self-test: PASS');
