@@ -1690,6 +1690,34 @@ function selfTest() {
     assert.equal(entry?.callerClassification, 'confirmed-external-contract', `expected external-contract for ${posId}`);
   }
 
+  const configFiles = {
+    'app/page.tsx': 'export default function Page() { return null; }',
+    'app/api/config-example/route.ts': 'export function GET() { return Response.json({}); }',
+    'mobile-driver/app.json': '{"expo":{"scheme":"sample-app"}}',
+    'mobile-driver/eas.json': '{"build":{"preview":{"env":{"EXPO_PUBLIC_FORNEXA_API_URL":"https://example.invalid"}},"bad":{"env":{"EXPO_PUBLIC_FORNEXA_API_URL":"https://example.invalid/path"}}}}',
+    'public/manifest.webmanifest': '{"start_url":"/"}',
+    'mobile-driver/other.json': '{"secret":"never read this fixture"}',
+  };
+  const makeConfigCatalog = (files) => {
+    const t = makeBlobTree(files);
+    return buildCatalogFromTree({ sha: shaA, treeSha, rawLsTree: t.rawLsTree, readBlob: t.readBlob, wmsMode: 'diagnostic' });
+  };
+  const configCatalog = makeConfigCatalog(configFiles);
+  assert.deepEqual(configCatalog.coverage.unconfirmedHttpConsumers,
+    { count: 1, ids: ['api:GET /api/config-example'] });
+  assert.deepEqual(configCatalog.coverage.entryConfiguration, { files: 3, references: 3, parseFailures: 0 });
+  assert.equal(configCatalog.entries.find(e => e.path === 'mobile-driver/other.json'), undefined);
+  const apiOrigin = configCatalog.entries.find(e => e.path === 'mobile-driver/eas.json');
+  assert.deepEqual(apiOrigin.configReferences, [{ kind: 'api-origin', line: 1, profile: 'preview' }]);
+  assert.equal(apiOrigin.reason, 'config-references-only');
+  assert.equal(configCatalog.relations.some(r => r.from.startsWith('config:')), false);
+  const brokenConfigCatalog = makeConfigCatalog({
+    ...configFiles, 'public/manifest.webmanifest': '{', 'mobile-driver/app.json': '{"expo":{"scheme":"https://foreign.invalid"}}',
+  });
+  assert.deepEqual(brokenConfigCatalog.coverage.entryConfiguration, { files: 3, references: 1, parseFailures: 1 });
+  assert.equal(brokenConfigCatalog.entries.find(e => e.path === 'public/manifest.webmanifest')?.reason, 'invalid-entry-config');
+  assert.deepEqual(brokenConfigCatalog.coverage.unconfirmedHttpConsumers, configCatalog.coverage.unconfirmedHttpConsumers);
+
   console.log('context-catalog self-test: PASS');
 }
 

@@ -341,11 +341,53 @@ export function normalizeTreeMap(treeInput) {
   throw new Error('Unsupported treeMap container');
 }
 
+const ENTRY_CONFIG = new Set(['mobile-driver/app.json', 'mobile-driver/eas.json', 'public/manifest.webmanifest']);
+
+function extractEntryConfigFacts(path, source) {
+  let parsed;
+  try { parsed = JSON.parse(source); } catch { return { kind: 'entry-config', configReferences: [], parseError: true }; }
+  const ast = ts.parseJsonText(path, source);
+  const root = ast.statements[0]?.expression;
+  const property = (n, key) => n && ts.isObjectLiteralExpression(n)
+    ? n.properties.findLast(p => ts.isPropertyAssignment(p) && ts.isStringLiteral(p.name) && p.name.text === key)
+    : undefined;
+  const configReferences = [];
+  function add(owner, key, kind, value, profile) {
+    const node = property(owner, key);
+    if (!node) return;
+    configReferences.push({ kind, line: lineAt(ast, node), ...(value === undefined ? {} : { value }), ...(profile ? { profile } : {}) });
+  }
+  if (path === 'mobile-driver/app.json') {
+    const candidate = parsed?.expo?.scheme;
+    if (typeof candidate === 'string' && /^[a-z][a-z0-9+.-]*$/i.test(candidate)) {
+      add(property(root, 'expo')?.initializer, 'scheme', 'mobile-scheme', candidate);
+    }
+  } else if (path === 'mobile-driver/eas.json') {
+    const builds = property(root, 'build')?.initializer;
+    for (const [profile, build] of Object.entries(parsed?.build || {})) {
+      const key = 'EXPO_PUBLIC_FORNEXA_API_URL';
+      const candidate = build?.env?.[key];
+      if (typeof candidate !== 'string') continue;
+      let url;
+      try { url = new URL(candidate); } catch { continue; }
+      if (url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash) continue;
+      add(property(property(builds, profile)?.initializer, 'env')?.initializer, key, 'api-origin', undefined, profile);
+    }
+  } else {
+    const candidate = parsed?.start_url;
+    if (typeof candidate === 'string' && /^\/(?![\/\\])[^\\?#]*$/.test(candidate)) {
+      add(root, 'start_url', 'pwa-start', candidate);
+    }
+  }
+  return { kind: 'entry-config', configReferences };
+}
+
 function isEligibleSourcePath(filePath) {
   if (CREDENTIAL_PATH_RE.test(filePath)) return false;
   if (/^\.github\/workflows\/[^/]+\.ya?ml$/.test(filePath)) return true;
   if (/^docs\/(?!ai\/).*\.md$/i.test(filePath)) return true;
   if (IGNORED_PATH_RE.test(filePath)) return false;
+  if (ENTRY_CONFIG.has(filePath)) return true;
   if (filePath === 'proxy.ts' || filePath === 'next.config.ts' || filePath === 'vercel.json') return true;
   if (/^(app|lib|mobile-driver)\/.*\.(ts|tsx|js|mjs)$/.test(filePath)) return true;
   if (/^tests\/[^/]+\.test\.ts$/.test(filePath) || /^tests\/(?:helpers|fixtures)\/.*\.(ts|tsx|mjs|js)$/.test(filePath)) return true;
@@ -4452,6 +4494,7 @@ function extractMarkdownDocMentions(filePath, source) {
 }
 
 export function analyzeFileFacts(filePath, blobSha, source, tsPathsSet) {
+  if (ENTRY_CONFIG.has(filePath)) return { path: filePath, blob: blobSha, ...extractEntryConfigFacts(filePath, source) };
   if (/\.ya?ml$/.test(filePath)) {
     return { path: filePath, blob: blobSha, ...extractCiWorkflowFacts(filePath, source) };
   }
@@ -4797,7 +4840,7 @@ function collectEntriesFromAnalyses(eligible, analyses) {
           manualLine: facts.manualLine,
         },
       }));
-    } else if (p === 'proxy.ts' || p === 'next.config.ts' || p === 'vercel.json') {
+    } else if (p === 'proxy.ts' || p === 'next.config.ts' || p === 'vercel.json' || facts.kind === 'entry-config') {
       entries.push(buildEntryRecord({
         id: `config:${p}`,
         kind: 'config',
@@ -4805,6 +4848,7 @@ function collectEntriesFromAnalyses(eligible, analyses) {
         line: 1,
         blob: fileBlob,
         pattern: p,
+        extra: facts.kind === 'entry-config' ? { configReferences: facts.configReferences, ...(facts.parseError ? { parseError: true } : {}) } : undefined,
       }));
     } else if (facts.kind === 'css') {
       entries.push(buildEntryRecord({
@@ -6013,7 +6057,9 @@ export function relate(entries, analysesInput) {
         reason = null;
       } else {
         status = 'unresolved';
-        reason = entry.path === 'vercel.json' ? 'deploy-branch-config-only' : 'no-config-targets';
+        reason = entry.parseError ? 'invalid-entry-config'
+          : entry.configReferences?.length ? 'config-references-only'
+          : entry.path === 'vercel.json' ? 'deploy-branch-config-only' : 'no-config-targets';
       }
     } else if (entry.kind === 'asset') {
       if (inc.length > 0) {
@@ -6337,7 +6383,11 @@ function buildUnverifiedWmsSummary(wmsMode, reason) {
   };
 }
 
-function buildCoverageSummary({ summary, unresolved, skipped, warnings, wms }) {
+function buildCoverageSummary({ entries, summary, unresolved, skipped, warnings, wms }) {
+  const unconfirmedHttpConsumers = entries.filter(e => e.kind === 'handler'
+    && HTTP_METHODS.has(e.method) && !['confirmed-internal', 'confirmed-external-contract'].includes(e.callerClassification));
+  const entryConfiguration = entries.filter(e => e.kind === 'config' && Array.isArray(e.configReferences));
+
   const totalPartialEntries = Object.values(summary).reduce((s, row) => s + (row?.partial || 0), 0);
   const totalUnresolvedEntries = Object.values(summary).reduce((s, row) => s + (row?.unresolved || 0), 0);
   const totalMappedEntries = Object.values(summary).reduce((s, row) => s + (row?.mapped || 0), 0);
@@ -6354,6 +6404,15 @@ function buildCoverageSummary({ summary, unresolved, skipped, warnings, wms }) {
     complete: false,
     status: wmsVerified && skipped.length === 0 ? 'diagnostic-static-only' : 'incomplete-diagnostic',
     mode: wms.wmsMode,
+    unconfirmedHttpConsumers: {
+      count: unconfirmedHttpConsumers.length,
+      ids: unconfirmedHttpConsumers.map(e => e.id),
+    },
+    entryConfiguration: {
+      files: entryConfiguration.length,
+      references: entryConfiguration.reduce((sum, e) => sum + e.configReferences.length, 0),
+      parseFailures: entryConfiguration.filter(e => e.parseError).length,
+    },
     notAnalyzed: {
       count: skipped.length,
       paths: skipped,
@@ -6501,7 +6560,7 @@ export function buildCatalogFromTree({ sha, treeSha = null, rawLsTree = null, tr
       },
     ].sort((a, b) => `${a.path}:${a.reason}`.localeCompare(`${b.path}:${b.reason}`))
     : warnings;
-  const coverage = buildCoverageSummary({ summary, unresolved, skipped, warnings: effectiveWarnings, wms });
+  const coverage = buildCoverageSummary({ entries, summary, unresolved, skipped, warnings: effectiveWarnings, wms });
 
   return {
     formatVersion: CATALOG_FORMAT_VERSION,
