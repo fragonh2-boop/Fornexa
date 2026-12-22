@@ -44,7 +44,7 @@ const PSQL_PRECOND_LINE_2 = 'sudo apt-get update && sudo apt-get install -y post
 const PSQL_PRECOND_LINE_3 = 'fi';
 
 export const RULES_CATALOG = Object.freeze({
-  positive: Object.freeze(['R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'R7', 'R8', 'R9', 'R10', 'R11', 'R12', 'R13', 'R14', 'R15', 'R16']),
+  positive: Object.freeze(['R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'R7', 'R8', 'R9', 'R10', 'R11', 'R12', 'R13', 'R14', 'R15', 'R16', 'R17', 'R18']),
   negative: Object.freeze(['N1', 'N2', 'N3', 'N4', 'N5', 'N6']),
 });
 
@@ -5549,7 +5549,7 @@ export function summarizeHttpObservations(rows) {
     invalidObservationCount:rows.length-valid.length,byStatus,byReason,byScope,byKind,observations:valid};
 }
 
-export function relate(entries, analysesInput, { nativeNavigation = null, pwa = null } = {}) {
+export function relate(entries, analysesInput, { nativeNavigation = null, pwa = null, sqlLineage = null } = {}) {
   const analysesObj = analysesInput instanceof Map ? Object.fromEntries(analysesInput) : (analysesInput || {});
   const tsPathsSet = new Set(Object.keys(analysesObj).filter(p => /\.(ts|tsx|js|mjs)$/.test(p)));
   const idx = buildEntryIndexes(entries, analysesObj);
@@ -5560,13 +5560,15 @@ export function relate(entries, analysesInput, { nativeNavigation = null, pwa = 
   const relSeen = new Set();
 
   const addRelation = rel => {
-    if (!rel.from || !rel.to || (rel.from === rel.to && rel.rule !== 'R10 nav')) return;
-    if (!idx.byId.has(rel.from) || !idx.byId.has(rel.to)) return;
+    if (!rel.from || !rel.to || (rel.from === rel.to && !['R10 nav','R18 sql-fk'].includes(rel.rule))) return false;
+    if (!idx.byId.has(rel.from) || !idx.byId.has(rel.to)) return false;
     const evKey = rel.evidence.map(e => `${e.path}:${e.line}`).join(',');
-    const key = `${rel.from}|${rel.to}|${rel.kind}|${rel.rule}|${evKey}`;
-    if (relSeen.has(key)) return;
+    const declarationKey=rel.rule==='R18 sql-fk'?JSON.stringify([rel.constraintName,rel.sourceColumns,rel.targetColumns,rel.clauseIndex]):'';
+    const key = `${rel.from}|${rel.to}|${rel.kind}|${rel.rule}|${evKey}|${declarationKey}`;
+    if (relSeen.has(key)) return false;
     relSeen.add(key);
     relations.push(rel);
+    return true;
   };
 
   const docMentions = [];
@@ -6486,6 +6488,69 @@ export function relate(entries, analysesInput, { nativeNavigation = null, pwa = 
     }
   }
 
+  // R17: qualified explicit SQL trigger declaration links. Never treat as an API/RPC caller
+  // or as actual enabled/applied database state. Bare catalogue IDs require unique schema/signature proof.
+  const triggerLineage=sqlLineage?.triggerLineage;
+  if(triggerLineage?.explicitOrderComparable&&triggerLineage.databaseState==='not-verified'&&
+      Array.isArray(triggerLineage.tableDeclarations)&&triggerLineage.tableIssues?.length===0){
+    for(const g of triggerLineage.triggers||[]){
+      const decl=g.latestExplicitDeclaration;
+      if(!decl||decl.kind!=='create'||decl.identity!==g.identity||decl.tableIdentity!==g.tableIdentity)continue;
+      const tableName=decl.tableIdentity.split('.')[1],routineName=decl.routineIdentity.split('.')[1]?.replace(/\(\)$/,'');
+      const table=idx.byId.get('table:'+tableName),routine=idx.byId.get('rpc:'+routineName);
+      if(!table||!routine)continue;
+      const defs=triggerLineage.tableDeclarations.filter(t=>t.name===tableName);
+      const tableRefs=idx.sqlDefsByDataKey.get(table.id)||[];
+      if(defs.length!==1||tableRefs.length!==1||defs[0].schema+'.'+defs[0].name!==decl.tableIdentity||
+        defs[0].path!==tableRefs[0].path||defs[0].blob!==tableRefs[0].blob||defs[0].line!==tableRefs[0].line)continue;
+      const routines=sqlLineage.routines.filter(r=>r.name===routineName);
+      const f=routines.length===1&&routines[0].identity===decl.routineIdentity?routines[0].latestExplicitDefinition:null;
+      const routineRefs=idx.sqlDefsByDataKey.get(routine.id)||[];
+      if(!f?.trigger||!routineRefs.some(r=>r.path===f.path&&r.blob===f.blob&&r.line===f.line))continue;
+      const valid=e=>analysesObj[e.path]?.blob===e.blob&&/^[a-f0-9]{40}$/.test(e.blob||'')&&Number.isSafeInteger(e.line)&&e.line>0;
+      if(![decl,defs[0],f].every(valid))continue;
+      addRelation({from:table.id,to:routine.id,kind:'sql-trigger',rule:'R17 sql-trigger',status:'mapped',
+        via:'explicit-top-level-trigger-ddl',triggerIdentity:decl.identity,tableIdentity:decl.tableIdentity,routineIdentity:decl.routineIdentity,
+        events:decl.events,timing:decl.timing,level:decl.level,conditionPresent:decl.conditionPresent,
+        evidence:[[decl,'trigger-declaration'],[defs[0],'table-definition'],[f,'routine-definition']].map(([e,role])=>({path:e.path,blob:e.blob,line:e.line,role}))});
+    }
+  }
+
+  // R18: explicit FK declaration evidence, including composite column order and self references.
+  // Anonymous/generated constraint names remain history-only, not active-state claims.
+  const fk=sqlLineage?.foreignKeyLineage;
+  const foreignKeyGraph={scope:'explicit-static-fk-declarations',databaseState:'not-verified',complete:false,
+    status:'unavailable',candidateCount:0,linkedCount:0,namedLinked:0,unnamedHistoryLinked:0,unlinked:[]};
+  if(fk?.explicitOrderComparable&&fk.databaseState==='not-verified'&&Array.isArray(fk.tableDeclarations)&&fk.tableIssues?.length===0){
+    foreignKeyGraph.status='declaration-evidence-only';
+    const candidates=[...fk.named.flatMap(g=>g.latestExplicitDeclaration?[g.latestExplicitDeclaration]:[]),
+      ...fk.declarations.filter(x=>!x.constraintName)];
+    foreignKeyGraph.candidateCount=candidates.length;
+    const defFor=identity=>{
+      const name=identity.split('.')[1],entry=idx.byId.get('table:'+name);
+      if(!entry)return {reason:'table-not-in-local-catalog'};
+      const defs=fk.tableDeclarations.filter(t=>t.name===name),refs=idx.sqlDefsByDataKey.get(entry.id)||[];
+      if(defs.length!==1||refs.length!==1||defs[0].schema+'.'+defs[0].name!==identity||
+        defs[0].path!==refs[0].path||defs[0].blob!==refs[0].blob||defs[0].line!==refs[0].line)return {reason:'nonunique-or-unproven-table-definition'};
+      return {entry,def:defs[0]};
+    };
+    for(const d of candidates){
+      const a=defFor(d.sourceIdentity),b=defFor(d.targetIdentity);
+      const unlinked=reason=>foreignKeyGraph.unlinked.push({sourceIdentity:d.sourceIdentity,targetIdentity:d.targetIdentity,constraintName:d.constraintName,
+        sourceColumns:d.sourceColumns,targetColumns:d.targetColumns,path:d.path,blob:d.blob,line:d.line,clauseIndex:d.clauseIndex,reason});
+      if(!a.entry||!b.entry){unlinked(a.reason?'source-'+a.reason:'target-'+b.reason);continue;}
+      const valid=e=>analysesObj[e.path]?.blob===e.blob&&/^[a-f0-9]{40}$/.test(e.blob||'')&&Number.isSafeInteger(e.line)&&e.line>0;
+      if(![d,a.def,b.def].every(valid)){unlinked('invalid-source-evidence');continue;}
+      const linked=addRelation({from:a.entry.id,to:b.entry.id,kind:'sql-foreign-key',rule:'R18 sql-fk',status:d.constraintName?'mapped':'partial',
+        via:'explicit-top-level-fk-ddl',declarationState:d.constraintName?'named-latest-explicit':'unnamed-history-only',
+        sourceIdentity:d.sourceIdentity,targetIdentity:d.targetIdentity,constraintName:d.constraintName,sourceColumns:d.sourceColumns,targetColumns:d.targetColumns,
+        actions:d.actions,clauseIndex:d.clauseIndex,
+        evidence:[[d,'fk-declaration'],[a.def,'source-table-definition'],[b.def,'target-table-definition']].map(([e,role])=>({path:e.path,blob:e.blob,line:e.line,role}))});
+      if(linked){foreignKeyGraph.linkedCount++;if(d.constraintName)foreignKeyGraph.namedLinked++;else foreignKeyGraph.unnamedHistoryLinked++;}
+      else unlinked('duplicate-or-invalid-relation');
+    }
+  }
+
   const incomingByTo = new Map();
   const outgoingByFrom = new Map();
   for (const e of entries) {
@@ -6584,6 +6649,12 @@ export function relate(entries, analysesInput, { nativeNavigation = null, pwa = 
       } else if (codeRefs.length > 0 && polDefs.length === 0) {
         status = 'partial';
         reason = 'missing-sql-definition';
+      } else if (inc.some(r=>r.rule==='R17 sql-trigger'&&r.status==='mapped')||out.some(r=>r.rule==='R17 sql-trigger'&&r.status==='mapped')) {
+        status='partial';
+        reason='sql-trigger-declaration-only-no-code-caller';
+      } else if ([...inc,...out].some(r=>r.rule==='R18 sql-fk')) {
+        status='partial';
+        reason='sql-foreign-key-declaration-only-no-code-caller';
       } else {
         status = 'unresolved';
         reason = 'no-code-caller';
@@ -6698,6 +6769,7 @@ export function relate(entries, analysesInput, { nativeNavigation = null, pwa = 
     negatives,
     warnings,
     httpCallsiteLedger:summarizeHttpObservations(httpObservations),
+    foreignKeyGraph,
   };
 }
 
@@ -7139,10 +7211,10 @@ export function buildCatalogFromTree({ sha, treeSha = null, rawLsTree = null, tr
     blobs[file] = {code: readBlob(obj.blobSha), blob: obj.blobSha};
   }
   const pwa = identifyPwa(blobs, paths);
-  const { entries, relations, unresolved, negatives, warnings, httpCallsiteLedger } = relate(rawEntries, effective, { nativeNavigation, pwa });
+  const sqlLineage = lineageFromTree(treeMap, readBlob);
+  const { entries, relations, unresolved, negatives, warnings, httpCallsiteLedger, foreignKeyGraph } = relate(rawEntries, effective, { nativeNavigation, pwa, sqlLineage });
   const summary = summarizeByKind(entries);
   const wms = extractWmsFactSummary({ sha, treeMap, lsTreeRaw: rawLsTree, eligible, analyses, readBlob, wmsPhase, wmsMode });
-  const sqlLineage = lineageFromTree(treeMap, readBlob);
   const effectiveWarnings = wms.verificationStatus === 'unverified'
     ? [
       ...warnings,
@@ -7175,6 +7247,7 @@ export function buildCatalogFromTree({ sha, treeSha = null, rawLsTree = null, tr
     wms,
     sqlLineage,
     httpCallsiteLedger,
+    foreignKeyGraph,
     coverage,
     warnings: effectiveWarnings,
     skipped,
@@ -7212,6 +7285,48 @@ function buildSyntheticCatalog(files) {
 
 function runSelfTests() {
   selfTestSqlLineage(assert);
+  {
+    const file='supabase/migrations/20260101000000_fk.sql',more='supabase/migrations/20260102000000_next.sql';
+    const tables='CREATE TABLE public.b (id uuid, tenant_id uuid);\nCREATE TABLE public.a (id uuid, tenant_id uuid, first uuid REFERENCES public.b(id), second uuid REFERENCES public.b(id), parent uuid REFERENCES public.a(id), CONSTRAINT tenant_fk FOREIGN KEY (tenant_id, id) REFERENCES public.b(tenant_id,id) ON DELETE SET NULL (id), by_user uuid REFERENCES auth.users(id));';
+    const catalog=files=>buildSyntheticCatalog(files);
+    const fk=c=>c.relations.filter(r=>r.rule==='R18 sql-fk');
+    const base=catalog({[file]:tables}),rows=fk(base);
+    assert.equal(rows.length,4);assert.equal(base.foreignKeyGraph.candidateCount,5);assert.equal(base.foreignKeyGraph.linkedCount,4);
+    assert.equal(base.foreignKeyGraph.namedLinked,1);assert.equal(base.foreignKeyGraph.unnamedHistoryLinked,3);
+    assert.equal(base.foreignKeyGraph.unlinked[0].reason,'target-table-not-in-local-catalog');
+    assert.equal(base.foreignKeyGraph.databaseState,'not-verified');
+    assert.ok(rows.some(r=>r.from==='table:a'&&r.to==='table:a'&&r.status==='partial'));
+    const named=rows.find(r=>r.constraintName==='tenant_fk');
+    assert.equal(named.declarationState,'named-latest-explicit');assert.deepEqual(named.sourceColumns,['tenant_id','id']);assert.deepEqual(named.actions.deleteColumns,['id']);
+    assert.ok(rows.filter(r=>r.to==='table:b'&&!r.constraintName).every(r=>r.declarationState==='unnamed-history-only'));
+    assert.equal(base.entries.find(e=>e.id==='table:b').reason,'sql-foreign-key-declaration-only-no-code-caller');
+    assert.equal(fk(catalog({[file]:tables,[more]:'ALTER TABLE public.a DROP CONSTRAINT tenant_fk;'})).length,3);
+    assert.equal(fk(catalog({[file]:tables,[more]:'DROP TABLE public.b; CREATE TABLE private.b (id uuid);'})).length,1);
+    assert.equal(fk(catalog({[file]:tables.replace('CREATE TABLE public.b','CREATE TABLE b')})).length,1);
+  }
+  {
+    const table='CREATE TABLE public.jobs (id uuid);',fn='CREATE FUNCTION private.guard() RETURNS trigger AS $$ BEGIN RETURN NEW; END $$ LANGUAGE plpgsql;';
+    const trg='CREATE TRIGGER job_guard BEFORE UPDATE ON public.jobs FOR EACH ROW EXECUTE FUNCTION private.guard();';
+    const file='supabase/migrations/20260101000000_trigger.sql',more='supabase/migrations/20260102000000_next.sql';
+    const c=files=>buildSyntheticCatalog(files);
+    const r17=cat=>cat.relations.filter(r=>r.rule==='R17 sql-trigger');
+    const base=c({[file]:table+'\n'+fn+'\n'+trg});
+    const rows=r17(base);
+    assert.equal(rows.length,1);assert.equal(rows[0].from,'table:jobs');assert.equal(rows[0].to,'rpc:guard');
+    assert.equal(rows[0].triggerIdentity,'public.jobs#job_guard');assert.equal(rows[0].routineIdentity,'private.guard()');
+    assert.deepEqual(rows[0].evidence.map(e=>[e.line,e.role]),[[3,'trigger-declaration'],[1,'table-definition'],[2,'routine-definition']]);
+    assert.equal(base.entries.find(e=>e.id==='rpc:guard').reason,'sql-trigger-declaration-only-no-code-caller');
+    assert.equal(base.sqlLineage.triggerLineage.databaseState,'not-verified');
+    assert.equal(r17(c({[file]:table+'\n'+fn+'\n'+trg,[more]:'DROP TRIGGER job_guard ON public.jobs;'})).length,0);
+    assert.equal(r17(c({[file]:table+'\n'+fn+'\n'+trg,[more]:'CREATE TABLE private.jobs (id uuid);'})).length,0);
+    assert.equal(r17(c({[file]:table.replace('public.jobs','jobs')+'\n'+fn+'\n'+trg})).length,0);
+    assert.equal(r17(c({[file]:table+'\n'+fn+'\n'+trg,[more]:'CREATE FUNCTION public.guard() RETURNS trigger AS $$ BEGIN RETURN NEW; END $$ LANGUAGE plpgsql;'})).length,0);
+    assert.equal(r17(c({[file]:table+'\n'+fn+'\n'+trg,[more]:'CREATE FUNCTION private.guard(p uuid) RETURNS trigger AS $$ BEGIN RETURN NEW; END $$ LANGUAGE plpgsql;'})).length,0);
+    assert.equal(r17(c({[file]:table+'\n'+fn.replace('RETURNS trigger','RETURNS text')+'\n'+trg})).length,0);
+    assert.equal(r17(c({[file]:table+'\n'+fn+"\nDO $$ BEGIN EXECUTE 'CREATE TRIGGER job_guard BEFORE UPDATE ON public.jobs FOR EACH ROW EXECUTE FUNCTION private.guard()'; END $$;"})).length,0);
+    assert.equal(r17(c({[file]:table+'\n'+fn+'\n'+trg,[more]:'CREATE TABLE "private"."jobs" (id uuid);'})).length,0);
+    assert.equal(r17(c({[file]:table+'\n'+fn+'\n'+trg,[more]:'ALTER TRIGGER job_guard ON public.jobs RENAME TO new_guard;'})).length,0);
+  }
   {
     const ci=['name: CI','on: [pull_request]','jobs:','  first:','    steps:',
       '      - name: First test','        run: node --experimental-strip-types --test tests/a.test.ts',
