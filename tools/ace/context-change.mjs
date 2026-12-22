@@ -242,6 +242,106 @@ function compareHttpLedger(base,head,diffEntries,targetModule=null) {
 
 // Rebuild both exact Git trees using this process's analyzer, no network fetch.
 // A caller-provided digest alone is not proof of comparable catalogs.
+// Count only explicit R16 declaration relations. A reduction means lost static evidence, not a failed test.
+function compareHarnessEvidence(base,head,diffEntries,targetModule=null) {
+  const fail=reason=>({status:'incomparable',reason,contracts:[]});
+  const validVia=new Set(['root-package-test-script','literal-node-register','declared-root-ci-preload','declared-root-ci-package-suite']);
+  const group=catalog=>{
+    const idx=new Map(catalog.entries.map(e=>[e.id,e])),groups=new Map();
+    for(const r of catalog.relations.filter(r=>r.rule==='R16 test-harness')){
+      const from=idx.get(r.from),to=idx.get(r.to);
+      if(!from||!to||r.kind!=='test-harness'||r.status!=='mapped'||!validVia.has(r.via)||
+          !Array.isArray(r.evidence)||!r.evidence.length||r.evidence.some(e=>e.path!==from.path||e.blob!==from.blob||
+            !SHA_RE.test(e.blob||'')||!Number.isSafeInteger(e.line)||e.line<1))return null;
+      const key=JSON.stringify([r.from,r.to,r.via]);
+      if(!groups.has(key))groups.set(key,{from,to,via:r.via,rows:[]});
+      groups.get(key).rows.push(r);
+    }
+    return groups;
+  };
+  const b=group(base),h=group(head);if(!b||!h)return fail('invalid-test-harness-evidence');
+  const diff=new Set(diffEntries.map(x=>x.path)),rows=[];
+  for(const [key,g] of b){
+    if(!isInModuleScope(g.from,targetModule)&&!isInModuleScope(g.to,targetModule))continue;
+    if(g.from.kind==='demo'||g.from.area==='demo'||g.to.kind==='demo'||g.to.area==='demo')continue;
+    const changedEvidence=[...new Set([g.from.path,g.to.path,...g.rows.flatMap(r=>r.evidence.map(e=>e.path))])].filter(p=>diff.has(p)).sort();
+    if(!changedEvidence.length)continue;
+    const next=h.get(key)?.rows||[];
+    if(next.length>=g.rows.length)continue;
+    const baseEvidence=[...new Map(g.rows.flatMap(r=>r.evidence).map(e=>[JSON.stringify([e.path,e.blob,e.line]),{path:e.path,blob:e.blob,line:e.line}])).values()]
+      .sort((a,b)=>a.path.localeCompare(b.path)||a.line-b.line||a.blob.localeCompare(b.blob));
+    rows.push({from:g.from.id,to:g.to.id,via:g.via,baseCount:g.rows.length,headCount:next.length,reduction:g.rows.length-next.length,changedEvidence,baseEvidence});
+  }
+  rows.sort((a,b)=>JSON.stringify([a.from,a.to,a.via]).localeCompare(JSON.stringify([b.from,b.to,b.via])));
+  return {status:'comparable',reason:null,contracts:rows};
+}
+
+// Compare explicit SQL declarations and linked graph evidence separately; never verify applied database state.
+function compareSqlDeclarationEvidence(base,head,diffEntries,targetModule=null) {
+  const fail=reason=>({status:'incomparable',reason,declarations:[],graphLinks:[]});
+  const validEv=e=>e&&typeof e.path==='string'&&SHA_RE.test(e.blob||'')&&Number.isSafeInteger(e.line)&&e.line>0;
+  const compact=e=>({path:e.path,blob:e.blob,line:e.line,...(typeof e.role==='string'?{role:e.role}:{})});
+  const qname=s=>typeof s==='string'&&/^[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*$/.test(s);
+  const cols=a=>Array.isArray(a)&&a.length>0&&a.every(x=>typeof x==='string'&&/^[a-z_][a-z0-9_]*$/.test(x))&&new Set(a).size===a.length;
+  const stable=o=>Object.fromEntries(Object.entries(o||{}).sort(([a],[b])=>a.localeCompare(b)));
+  const triggerKey=d=>{
+    if(!qname(d.tableIdentity)||typeof d.identity!=='string'||!d.identity.startsWith(d.tableIdentity+'#')||
+       typeof d.routineIdentity!=='string'||!qname(d.routineIdentity.replace(/\(\)$/,''))||!d.routineIdentity.endsWith('()')||
+       !['before','after','instead of'].includes(d.timing)||!['row','statement'].includes(d.level)||typeof d.conditionPresent!=='boolean'||
+       !Array.isArray(d.events)||!d.events.length||d.events.some(x=>!['insert','update','delete','truncate'].includes(x.event)||!Array.isArray(x.columns)||(x.columns.length&&!cols(x.columns))))return null;
+    return ['trigger',d.identity,d.tableIdentity,d.routineIdentity,d.timing,d.level,d.conditionPresent,
+      d.events.map(e=>({event:e.event,columns:[...e.columns].sort()})).sort((a,b)=>a.event.localeCompare(b.event))];
+  };
+  const fkKey=d=>{
+    if(!qname(d.sourceIdentity)||!qname(d.targetIdentity)||!cols(d.sourceColumns)||!cols(d.targetColumns)||d.sourceColumns.length!==d.targetColumns.length||
+      !(d.constraintName===null||typeof d.constraintName==='string'&&/^[a-z_][a-z0-9_]*$/.test(d.constraintName))||
+      !d.actions||typeof d.actions!=='object'||Array.isArray(d.actions))return null;
+    return ['fk',d.sourceIdentity,d.targetIdentity,d.constraintName,d.sourceColumns,d.targetColumns,stable(d.actions)];
+  };
+  const group=c=>{
+    const idx=new Map(c.entries.map(e=>[e.id,e])),tr=c.sqlLineage?.triggerLineage,fk=c.sqlLineage?.foreignKeyLineage;
+    if(!tr||!fk||tr.databaseState!=='not-verified'||fk.databaseState!=='not-verified'||!tr.explicitOrderComparable||!fk.explicitOrderComparable||
+      !Array.isArray(tr.triggers)||!Array.isArray(fk.named)||!Array.isArray(fk.declarations))return null;
+    const groups={declarations:new Map(),graphLinks:new Map()};
+    const add=(dest,key,row)=>{
+      if(!key||!row.evidence.length||row.evidence.some(e=>!validEv(e)))return false;
+      const k=JSON.stringify(key);if(!dest.has(k))dest.set(k,[]);dest.get(k).push(row);return true;
+    };
+    const scopeIds=(from,to)=>[idx.get(from),idx.get(to)].filter(Boolean);
+    for(const g of tr.triggers){
+      const d=g.latestExplicitDeclaration;if(!d)continue;
+      const ids=scopeIds('table:'+d.tableIdentity?.split('.')[1],'rpc:'+d.routineIdentity?.split('.')[1]?.replace(/\(\)$/,''));
+      if(!add(groups.declarations,triggerKey(d),{subject:d.identity,target:d.routineIdentity,kind:'trigger',ids,evidence:[compact(d)]}))return null;
+    }
+    const fkRows=[...fk.named.flatMap(x=>x.latestExplicitDeclaration?[x.latestExplicitDeclaration]:[]),...fk.declarations.filter(x=>x.constraintName===null)];
+    for(const d of fkRows){
+      const ids=scopeIds('table:'+d.sourceIdentity?.split('.')[1],'table:'+d.targetIdentity?.split('.')[1]);
+      if(!add(groups.declarations,fkKey(d),{subject:d.sourceIdentity+(d.constraintName?'#'+d.constraintName:''),target:d.targetIdentity,kind:'fk',ids,evidence:[compact(d)]}))return null;
+    }
+    for(const r of c.relations.filter(r=>['R17 sql-trigger','R18 sql-fk'].includes(r.rule))){
+      const ids=scopeIds(r.from,r.to);if(ids.length!==2||!Array.isArray(r.evidence))return null;
+      const key=r.rule==='R17 sql-trigger'?triggerKey({...r,identity:r.triggerIdentity}):fkKey(r);
+      if(!key||!['mapped','partial'].includes(r.status))return null;
+      if(!add(groups.graphLinks,[...key,r.status],{subject:r.from,target:r.to,kind:r.rule==='R17 sql-trigger'?'trigger':'fk',ids,evidence:r.evidence.map(compact)}))return null;
+    }
+    return groups;
+  };
+  const b=group(base),h=group(head);if(!b||!h)return fail('invalid-or-unavailable-sql-declaration-evidence');
+  const diff=new Set(diffEntries.map(x=>x.path)),result={status:'comparable',reason:null,declarations:[],graphLinks:[]};
+  for(const kind of ['declarations','graphLinks']){
+    for(const [key,rows] of b[kind]){
+      const row=rows[0];if(targetModule&&!row.ids.some(e=>isInModuleScope(e,targetModule)))continue;
+      const changes=[...new Set(rows.flatMap(r=>[...r.ids.map(e=>e.path),...r.evidence.map(e=>e.path)]))].filter(p=>diff.has(p)).sort();
+      if(!changes.length)continue;
+      const next=h[kind].get(key)||[];if(next.length>=rows.length)continue;
+      const baseEvidence=[...new Map(rows.flatMap(r=>r.evidence).map(e=>[JSON.stringify(e),e])).values()].sort((a,b)=>a.path.localeCompare(b.path)||a.line-b.line);
+      result[kind].push({kind:row.kind,subject:row.subject,target:row.target,baseCount:rows.length,headCount:next.length,reduction:rows.length-next.length,changedEvidence:changes,baseEvidence});
+    }
+    result[kind].sort((a,b)=>a.subject.localeCompare(b.subject)||a.target.localeCompare(b.target)||a.baseEvidence[0].line-b.baseEvidence[0].line);
+  }
+  return result;
+}
+
 export function compareNavigationAtRevisions({baseSha,headSha,catalog,diffEntries,targetModule=null,
   build=buildGitCatalog,digest=computeAnalyzerRulesDigest}) {
   try {
@@ -254,7 +354,7 @@ export function compareNavigationAtRevisions({baseSha,headSha,catalog,diffEntrie
     const stripCache = value => { const {cache, ...rest}=value; return rest; };
     if (!isDeepStrictEqual(stripCache(head),stripCache(catalog))) return navigationComparisonFailure('head-catalog-mismatch');
     const navigation=lostNavigationContracts({baseSha,headSha,base,head,diffEntries,targetModule,rulesDigest:before});
-    return {...navigation,dataComparison:compareDataEvidence(base,head,diffEntries,targetModule),httpComparison:compareHttpLedger(base,head,diffEntries,targetModule)};
+    return {...navigation,dataComparison:compareDataEvidence(base,head,diffEntries,targetModule),httpComparison:compareHttpLedger(base,head,diffEntries,targetModule),harnessComparison:compareHarnessEvidence(base,head,diffEntries,targetModule),sqlDeclarationComparison:compareSqlDeclarationEvidence(base,head,diffEntries,targetModule)};
   } catch {
     return navigationComparisonFailure('catalog-build-or-validation-failed');
   }
@@ -356,7 +456,8 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
     const allowed = r.status === 'mapped' && (
       (r.rule === 'R14 native-entry' && r.kind === 'native-navigation')
       || (r.rule === 'R15 pwa-entry' && ['manifest-reference','pwa-start-navigation'].includes(r.kind))
-    );
+      || (r.rule === 'R17 sql-trigger' && r.kind==='sql-trigger')
+    ) || ['mapped','partial'].includes(r.status)&&r.rule==='R18 sql-fk'&&r.kind==='sql-foreign-key';
     const ends = [byId.get(r.from),byId.get(r.to)];
     if (!allowed || ends.some(e => !e || e.area === 'demo' || e.kind === 'demo')
         || !ends.some(e=>normalScope.has(e.id))) return false;
@@ -449,14 +550,14 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
   for (const id of [...coverageAnchors].sort()) {
     const anchorLabel = byId.get(id)?.path || id;
     for (const r of inRels.get(id) || []) {
-      if (r.kind === 'test' || r.kind === 'ci' || r.kind === 'policy' || r.kind === 'data') {
+      if (r.kind === 'test' || r.kind === 'ci' || r.kind === 'policy' || r.kind === 'data' || r.kind === 'test-harness') {
         if (!selected.has(r.from) && addSelection(r.from, 'coverage', 3, `coverage (${r.rule}) for ${anchorLabel}`)) {
           tier3Ids.add(r.from);
         }
       }
     }
     for (const r of outRels.get(id) || []) {
-      if (r.kind === 'policy' || r.kind === 'data' || r.kind === 'ci') {
+      if (r.kind === 'policy' || r.kind === 'data' || r.kind === 'ci' || r.kind === 'test-harness') {
         if (!selected.has(r.to) && addSelection(r.to, 'coverage', 3, `policy/data (${r.rule}) from ${anchorLabel}`)) {
           tier3Ids.add(r.to);
         }
@@ -493,7 +594,7 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
   for (const id of [...tier4Ids].sort()) {
     const anchorLabel = byId.get(id)?.path || id;
     for (const r of inRels.get(id) || []) {
-      if (r.kind === 'test' || r.kind === 'ci' || r.kind === 'policy') {
+      if (r.kind === 'test' || r.kind === 'ci' || r.kind === 'policy' || r.kind === 'test-harness') {
         addSelection(r.from, 'hop2', 4, `hop2 coverage (${r.rule}) for ${anchorLabel}`);
       }
     }
@@ -552,9 +653,15 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
       ? {via:r.via,namedArguments:r.namedArguments} : {}),
     ...(r.rule==='R7 data'&&r.via==='supabase-rest-rpc-dispatch'&&typeof r.dispatchKey==='string'
       ? {via:r.via,dispatchKey:r.dispatchKey} : {}),
+    ...(r.rule==='R16 test-harness'&&r.kind==='test-harness'&&typeof r.via==='string'?{via:r.via}:{}),
+    ...(r.rule==='R17 sql-trigger'&&r.kind==='sql-trigger'?{via:r.via,triggerIdentity:r.triggerIdentity,tableIdentity:r.tableIdentity,
+      routineIdentity:r.routineIdentity,events:r.events,timing:r.timing,level:r.level,conditionPresent:r.conditionPresent}:{}),
+    ...(r.rule==='R18 sql-fk'&&r.kind==='sql-foreign-key'?{via:r.via,declarationState:r.declarationState,sourceIdentity:r.sourceIdentity,
+      targetIdentity:r.targetIdentity,constraintName:r.constraintName,sourceColumns:r.sourceColumns,targetColumns:r.targetColumns,
+      actions:r.actions,clauseIndex:r.clauseIndex}:{}),
     evidence: r.evidence.map(ev => ({ path: ev.path, line: ev.line,
       ...(r.rule === 'R14 native-entry' || r.rule === 'R15 pwa-entry' ? { blob: ev.blob, role: ev.role } :
-          r.rule === 'R7 data' && (r.from.startsWith('bucket:') || r.to.startsWith('bucket:') || ['supabase-rest-rpc','supabase-rest-rpc-dispatch'].includes(r.via)) && SHA_RE.test(ev.blob || '')
+          (r.rule === 'R16 test-harness' && r.kind === 'test-harness' || r.rule === 'R17 sql-trigger' && r.kind==='sql-trigger' || r.rule==='R18 sql-fk' && r.kind==='sql-foreign-key' || r.rule === 'R7 data' && (r.from.startsWith('bucket:') || r.to.startsWith('bucket:') || ['supabase-rest-rpc','supabase-rest-rpc-dispatch'].includes(r.via))) && SHA_RE.test(ev.blob || '')
             ? { blob: ev.blob, ...(typeof ev.role === 'string' ? {role:ev.role} : {}) } : {}),
     })),
   });
@@ -581,6 +688,14 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
   const httpNewRows=httpComparison?.status==='comparable'?httpComparison.newUnresolved:[];
   const httpRows=[...httpLossRows.map(row=>({kind:'http-reduced',row})),...httpNewRows.map(row=>({kind:'http-new-unresolved',row}))];
   const selectedHttpRows=[];
+  const harnessComparison=contractComparison?.harnessComparison??null;
+  const harnessRows=harnessComparison?.status==='comparable'?harnessComparison.contracts:[];
+  const selectedHarnessRows=[];
+  const sqlDeclarationComparison=contractComparison?.sqlDeclarationComparison??null;
+  const sqlDeclRows=sqlDeclarationComparison?.status==='comparable'?sqlDeclarationComparison.declarations:[];
+  const sqlLinkRows=sqlDeclarationComparison?.status==='comparable'?sqlDeclarationComparison.graphLinks:[];
+  const sqlDeclEvidenceRows=[...sqlDeclRows.map(row=>({kind:'declaration',row})),...sqlLinkRows.map(row=>({kind:'graph-link',row}))];
+  const selectedSqlDeclRows=[];
   const buildManifest = (items, rels, omittedList, status, extra = {}) => {
     const wmsUnverified = catalog.wms.verificationStatus === 'unverified';
     const unresolvedCount = catalog.coverage?.unresolved?.count ?? catalog.unresolved.length;
@@ -631,6 +746,17 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
         omittedEvidenceCount: lossRows.length - selectedLossRows.length,
         evidence: [...selectedLossRows],
       },
+      ...(sqlDeclarationComparison?{sqlDeclarationComparison:{
+        status:sqlDeclarationComparison.status,reason:sqlDeclarationComparison.reason,
+        reducedDeclarationGroups:sqlDeclRows.length,lostDeclarations:sqlDeclRows.reduce((n,r)=>n+r.reduction,0),
+        reducedGraphLinkGroups:sqlLinkRows.length,lostGraphLinks:sqlLinkRows.reduce((n,r)=>n+r.reduction,0),
+        omittedEvidenceCount:sqlDeclEvidenceRows.length-selectedSqlDeclRows.length,evidence:selectedSqlDeclRows,
+      }}:{}),
+      ...(harnessComparison ? {harnessComparison:{
+        status:harnessComparison.status,reason:harnessComparison.reason,reducedContractCount:harnessRows.length,
+        lostDeclarationCount:harnessRows.reduce((n,r)=>n+r.reduction,0),omittedEvidenceCount:harnessRows.length-selectedHarnessRows.length,
+        evidence:selectedHarnessRows,
+      }} : {}),
       ...(httpComparison ? {httpComparison:{
         status:httpComparison.status,reason:httpComparison.reason,reducedContractCount:httpLossRows.length,
         lostMappedCount:httpLossRows.reduce((n,r)=>n+r.lostMappedCount,0),lostCandidateCount:httpLossRows.reduce((n,r)=>n+r.lostCandidateCount,0),
@@ -655,7 +781,7 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
       items,
       relations: rels,
       omitted: omittedList,
-      degraded: Boolean(httpComparison&&(httpComparison.status==='incomparable'||httpRows.length>selectedHttpRows.length)) || Boolean(dataComparison&&(dataComparison.status!=='comparable'||dataComparison.sqlStatus==='incomparable'||dataRows.length>selectedDataRows.length)) || Boolean(lineage&&(lineage.status!=='explicit-order-only'||lineage.deletedMigrationCountRequiringBase>0||lineage.unmatchedRpcNameCount>0||lineage.rows.length>selectedLineageRows.length)) || contractComparison?.status === 'incomparable' || lossRows.length > selectedLossRows.length || omittedList.length > 0 || (status === 'candidate-only' && rels.length < allRelevantRels.filter(r => {
+      degraded: Boolean(sqlDeclarationComparison&&(sqlDeclarationComparison.status!=='comparable'||sqlDeclEvidenceRows.length>selectedSqlDeclRows.length)) || Boolean(harnessComparison&&(harnessComparison.status!=='comparable'||harnessRows.length>selectedHarnessRows.length)) || Boolean(httpComparison&&(httpComparison.status==='incomparable'||httpRows.length>selectedHttpRows.length)) || Boolean(dataComparison&&(dataComparison.status!=='comparable'||dataComparison.sqlStatus==='incomparable'||dataRows.length>selectedDataRows.length)) || Boolean(lineage&&(lineage.status!=='explicit-order-only'||lineage.deletedMigrationCountRequiringBase>0||lineage.unmatchedRpcNameCount>0||lineage.rows.length>selectedLineageRows.length)) || contractComparison?.status === 'incomparable' || lossRows.length > selectedLossRows.length || omittedList.length > 0 || (status === 'candidate-only' && rels.length < allRelevantRels.filter(r => {
         const ids = new Set(items.map(i => i.id));
         return ids.has(r.from) && ids.has(r.to);
       }).length),
@@ -684,7 +810,7 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
   const minWithRels = buildManifest(tier1Items, tier1InternalRels, optionalRecords.map(r => r.entry.id), 'candidate-only');
   const minNoRels = buildManifest(tier1Items, [], optionalRecords.map(r => r.entry.id), 'candidate-only');
 
-  const baseMandatory = !lossRows.length && minWithRels.bytes <= budget ? minWithRels : minNoRels;
+  const baseMandatory = !lossRows.length && !harnessRows.length && !httpRows.length && !dataRows.length && !sqlDeclEvidenceRows.length && minWithRels.bytes <= budget ? minWithRels : minNoRels;
   if (baseMandatory.bytes > budget) {
     const insuff = buildManifest([], [], [], 'budget-insufficient', {
       minimumBytes: minNoRels.bytes,
@@ -702,6 +828,17 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
     selectedLossRows.push(row);
     const probe = buildManifest(tier1Items, baseMandatory.relations, optionalRecords.map(r => r.entry.id), 'candidate-only');
     if (probe.bytes > budget) selectedLossRows.pop();
+  }
+  for(const row of sqlDeclEvidenceRows){
+    selectedSqlDeclRows.push(row);
+    const probe=buildManifest(tier1Items,baseMandatory.relations,optionalRecords.map(r=>r.entry.id),'candidate-only');
+    if(probe.bytes>budget)selectedSqlDeclRows.pop();
+  }
+  // Keep the count of lost harness declarations mandatory; pack evidence before optional graph context.
+  for(const row of harnessRows){
+    selectedHarnessRows.push(row);
+    const probe=buildManifest(tier1Items,baseMandatory.relations,optionalRecords.map(r=>r.entry.id),'candidate-only');
+    if(probe.bytes>budget)selectedHarnessRows.pop();
   }
   // Pack HTTP loss/new unresolved evidence before other optional context.
   for(const row of httpRows){
@@ -723,41 +860,57 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
   }
   const chosenItems = [...tier1Items];
   const chosenIds = new Set(tier1IdSet);
+  const chosenRels = [...baseMandatory.relations];
+  const chosenRelSet = new Set(chosenRels);
   const allOptionalIds = optionalRecords.map(r => r.entry.id);
+  const ordering = new Map(orderedRecords.map((rec,i)=>[rec.entry.id,i]));
+  const itemById = new Map(orderedRecords.map(rec=>[rec.entry.id,formatEntry(rec)]));
+  const omittedFor=ids=>allOptionalIds.filter(id=>!ids.has(id));
+  const sortItems=items=>items.sort((a,b)=>ordering.get(a.id)-ordering.get(b.id));
+  const candidateRels = [...allRelevantRels].sort((a,b)=>{
+    const lev=r=>Math.max(selected.get(r.from)?.priorityOrder??9,selected.get(r.to)?.priorityOrder??9);
+    const near=r=>Math.min(selected.get(r.from)?.priorityOrder??9,selected.get(r.to)?.priorityOrder??9);
+    return lev(a)-lev(b)||near(a)-near(b)||
+      `${a.from}|${a.to}|${a.rule}`.localeCompare(`${b.from}|${b.to}|${b.rule}`);
+  });
+  const tryRelation=(rel,onlyConnected=true)=>{
+    if(chosenRelSet.has(rel))return false;
+    if(onlyConnected&&!chosenIds.has(rel.from)&&!chosenIds.has(rel.to))return false;
+    const addIds=[...new Set([rel.from,rel.to])].filter(id=>!chosenIds.has(id));
+    if(addIds.some(id=>!itemById.has(id)))return false;
+    const nextIds=new Set([...chosenIds,...addIds]);
+    const nextItems=sortItems([...chosenItems,...addIds.map(id=>itemById.get(id))]);
+    const nextRels=[...chosenRels,rel];
+    if(buildManifest(nextItems,nextRels,omittedFor(nextIds),'candidate-only').bytes>budget)return false;
+    chosenItems.push(...addIds.map(id=>itemById.get(id)));
+    for(const id of addIds)chosenIds.add(id);
+    chosenRels.push(rel);chosenRelSet.add(rel);
+    return true;
+  };
 
-  // When probing adding candidateItem, include all remaining unchosen optional IDs inside omitted[]
-  // so final manifest.bytes never creeps above budget after omittedIds finishes assembling.
-  for (const rec of optionalRecords) {
-    const candidateItem = formatEntry(rec);
-    const nextItems = [...chosenItems, candidateItem];
-    const nextChosenSet = new Set([...chosenIds, candidateItem.id]);
-    const remainingOmitted = allOptionalIds.filter(id => !nextChosenSet.has(id));
-    const probe = buildManifest(nextItems, baseMandatory.relations, remainingOmitted, 'candidate-only');
-    if (probe.bytes <= budget) {
-      chosenItems.push(candidateItem);
-      chosenIds.add(candidateItem.id);
+  // Spend bytes on connected evidence and endpoints together, not a long list of isolated entries.
+  // Two passes cover newly connected second-hop nodes without unbounded graph expansion.
+  for(let pass=0;pass<2;pass++){
+    let added=false;
+    for(const rel of candidateRels)if(tryRelation(rel))added=true;
+    if(!added)break;
+  }
+  // Fill remaining budget with selected entries that cannot be paired (e.g. diagnostic-only nodes).
+  for(const rec of optionalRecords){
+    if(chosenIds.has(rec.entry.id))continue;
+    const candidateItem=itemById.get(rec.entry.id);
+    const nextIds=new Set([...chosenIds,candidateItem.id]);
+    const nextItems=sortItems([...chosenItems,candidateItem]);
+    if(buildManifest(nextItems,chosenRels,omittedFor(nextIds),'candidate-only').bytes<=budget){
+      chosenItems.push(candidateItem);chosenIds.add(candidateItem.id);
     }
   }
-  const omittedIds = allOptionalIds.filter(id => !chosenIds.has(id));
-
-  // Now pack relations joining chosenIds in priority order.
-  const chosenRels = [];
-  const candidateRels = allRelevantRels
-    .filter(r => chosenIds.has(r.from) && chosenIds.has(r.to))
-    .sort((a, b) => {
-      const aP = Math.min(selected.get(a.from)?.priorityOrder ?? 9, selected.get(a.to)?.priorityOrder ?? 9);
-      const bP = Math.min(selected.get(b.from)?.priorityOrder ?? 9, selected.get(b.to)?.priorityOrder ?? 9);
-      if (aP !== bP) return aP - bP;
-      return `${a.from}|${a.to}|${a.rule}`.localeCompare(`${b.from}|${b.to}|${b.rule}`);
-    });
-
-  for (const rel of candidateRels) {
-    const nextRels = [...chosenRels, rel];
-    const probe = buildManifest(chosenItems, nextRels, omittedIds, 'candidate-only');
-    if (probe.bytes <= budget) {
-      chosenRels.push(rel);
-    }
+  // Previously disconnected relations may now have both endpoints already selected.
+  for(const rel of candidateRels){
+    if(chosenIds.has(rel.from)&&chosenIds.has(rel.to))tryRelation(rel);
   }
+  sortItems(chosenItems);
+  const omittedIds=omittedFor(chosenIds);
 
   const manifest = buildManifest(chosenItems, chosenRels, omittedIds, 'candidate-only');
   const serialized = serializeManifest(manifest);
@@ -1152,6 +1305,27 @@ function selfTest() {
     assert.equal(Buffer.byteLength(tight.serialized,'utf8'),tight.manifest.bytes);
   }
 
+  // Test-harness evidence is configuration coverage, distinct from executed tests or HTTP.
+  {
+    const ids=['config:package.json','script:scripts/test-register.mjs','script:scripts/test-resolver.mjs','ci:.github/workflows/ci.yml'];
+    const entries=ids.map(id=>({id,kind:id.slice(0,id.indexOf(':')),path:id.slice(id.indexOf(':')+1),module:'shared',status:'mapped',operationId:'op.v1:'+id}));
+    const via=['root-package-test-script','literal-node-register','declared-root-ci-preload'];
+    const edge=(from,to,n)=>({from,to,kind:'test-harness',rule:'R16 test-harness',status:'mapped',via:via[n],evidence:[{path:entries.find(e=>e.id===from).path,line:n+1,blob:String(n+1).repeat(40)}]});
+    const catalog={...validShell,entries,relations:[edge(ids[0],ids[1],0),edge(ids[1],ids[2],1),edge(ids[3],ids[1],2)]};
+    const run=budget=>planChange({baseSha,headSha,catalog,diffEntries:[{path:entries[2].path,status:'M'}],budget,module:'wms'});
+    const full=run(65536);
+    assert.equal(full.exitCode,0);
+    assert.equal(full.manifest.relations.filter(r=>r.rule==='R16 test-harness').length,3);
+    assert.ok(full.manifest.relations.every(r=>via.includes(r.via)&&r.evidence.every(e=>SHA_RE.test(e.blob))));
+    assert.ok(full.manifest.items.find(e=>e.id===ids[0])?.reasons.some(r=>r.includes('coverage (R16 test-harness)')));
+    const floor=run(1024);
+    assert.equal(floor.exitCode,2);
+    const tight=run(floor.manifest.minimumBytes);
+    assert.equal(tight.exitCode,0);
+    assert.ok(tight.manifest.degraded);
+    assert.ok(tight.manifest.bytes<=tight.manifest.budget);
+  }
+
   // A deleted or modified navigation proof must not silently disappear from the plan.
   {
     const web = {id:'code:app/dashboard/viajes/[id]/MobileAccessPanel.tsx',path:'app/dashboard/viajes/[id]/MobileAccessPanel.tsx',module:'tms',kind:'code',status:'mapped'};
@@ -1318,6 +1492,105 @@ function selfTest() {
     assert.ok(tight.manifest.httpComparison.omittedEvidenceCount>0);
     assert.ok(tight.manifest.degraded);
     assert.equal(Buffer.byteLength(tight.serialized,'utf8'),tight.manifest.bytes);
+  }
+
+  {
+    const src='ci:.github/workflows/ci.yml',dst='script:scripts/test-register.mjs';
+    const entries=[{id:src,kind:'ci',path:'.github/workflows/ci.yml',module:'shared',blob:'1'.repeat(40)},
+      {id:dst,kind:'script',path:'scripts/test-register.mjs',module:'shared',blob:'2'.repeat(40)}].map(e=>({...e,status:'mapped',operationId:'op.v1:'+e.id}));
+    const row={from:src,to:dst,kind:'test-harness',rule:'R16 test-harness',status:'mapped',via:'declared-root-ci-preload',evidence:[{path:entries[0].path,blob:entries[0].blob,line:10}]};
+    const base={...validShell,sha:baseSha,entries,relations:[row,{...row,evidence:[{...row.evidence[0],line:20}]}]};
+    const head={...validShell,sha:headSha,entries,relations:[{...row,evidence:[{...row.evidence[0],line:12}]}]};
+    const diff=[{path:entries[0].path,status:'M'}],compare=compareHarnessEvidence(base,head,diff);
+    assert.equal(compare.status,'comparable');assert.equal(compare.contracts.length,1);
+    assert.equal(compare.contracts[0].baseCount,2);assert.equal(compare.contracts[0].headCount,1);
+    assert.equal(compare.contracts[0].reduction,1);assert.equal(compare.contracts[0].baseEvidence.length,2);
+    assert.equal(compareHarnessEvidence({...base,relations:[row]},head,diff).contracts.length,0);
+    assert.equal(compareHarnessEvidence(base,{...head,relations:[]},[{path:entries[1].path,status:'D'}]).contracts[0].reduction,2);
+    assert.equal(compareHarnessEvidence(base,head,[{path:'other.mjs',status:'M'}]).contracts.length,0);
+    assert.equal(compareHarnessEvidence(base,{...head,relations:[{...row,via:'unexpected'}]},diff).status,'incomparable');
+    assert.equal(compareHarnessEvidence(base,{...head,relations:[{...row,evidence:[{...row.evidence[0],blob:'3'.repeat(40)}]}]},diff).status,'incomparable');
+    const cc=compareNavigationAtRevisions({baseSha,headSha,catalog:head,diffEntries:diff,build:({sha})=>sha===baseSha?base:head,digest:()=> '3'.repeat(16)});
+    assert.deepEqual(cc.harnessComparison,compare);
+    const run=budget=>planChange({baseSha,headSha,diffEntries:diff,catalog:head,budget,contractComparison:cc});
+    const full=run(65536);assert.equal(full.manifest.harnessComparison.lostDeclarationCount,1);
+    assert.equal(full.manifest.harnessComparison.evidence.length,1);
+    const floor=run(1024);assert.equal(floor.exitCode,2);
+    const tight=run(floor.manifest.minimumBytes);assert.equal(tight.exitCode,0);
+    assert.equal(tight.manifest.harnessComparison.lostDeclarationCount,1);
+    assert.equal(tight.manifest.harnessComparison.omittedEvidenceCount,1);assert.equal(tight.manifest.degraded,true);
+    assert.equal(Buffer.byteLength(tight.serialized,'utf8'),tight.manifest.bytes);
+  }
+
+  // Pair endpoints and graph evidence while honoring the same strict byte floor.
+  {
+    const changed={id:'table:a',kind:'data',path:'supabase/migrations/a.sql',module:'wms',area:'data',status:'mapped',operationId:'op.v1:table:a'};
+    const other={id:'table:b',kind:'data',path:'supabase/migrations/b.sql',module:'tms',area:'data',status:'mapped',operationId:'op.v1:table:b'};
+    const extras=Array.from({length:35},(_,i)=>({id:'code:lib/x'+i+'.ts',kind:'code',path:'lib/x'+i+'.ts',module:'wms',status:'mapped',operationId:'op.v1:code:lib/x'+i+'.ts'}));
+    const fk={from:changed.id,to:other.id,kind:'sql-foreign-key',rule:'R18 sql-fk',status:'partial',via:'explicit-top-level-fk-ddl',
+      declarationState:'unnamed-history-only',sourceIdentity:'public.a',targetIdentity:'public.b',constraintName:null,sourceColumns:['tenant_id','id'],targetColumns:['tenant_id','id'],
+      actions:{delete:'set null',deleteColumns:['id']},clauseIndex:1,evidence:[{path:changed.path,blob:'1'.repeat(40),line:10,role:'fk-declaration'}]};
+    const catalog={...validShell,entries:[changed,other,...extras],relations:[fk,...extras.map(e=>({from:changed.id,to:e.id,kind:'import',rule:'R1 import',status:'mapped',evidence:[{path:changed.path,line:1}]}))]};
+    const run=budget=>planChange({baseSha,headSha,catalog,diffEntries:[{path:changed.path,status:'M'}],budget,module:'wms'});
+    const full=run(65536),floor=run(1024);
+    assert.ok(full.manifest.items.some(i=>i.id===other.id));assert.equal(full.manifest.relations.find(r=>r.rule==='R18 sql-fk')?.actions.deleteColumns[0],'id');
+    assert.equal(full.manifest.relations.find(r=>r.rule==='R18 sql-fk').evidence[0].blob,'1'.repeat(40));
+    assert.equal(floor.exitCode,2);
+    const tight=run(floor.manifest.minimumBytes+3500);
+    assert.equal(tight.exitCode,0);assert.ok(tight.manifest.relations.length>0);
+    assert.ok(tight.manifest.relations.every(r=>tight.manifest.items.some(i=>i.id===r.from)&&tight.manifest.items.some(i=>i.id===r.to)));
+    assert.ok(tight.manifest.bytes<=tight.manifest.budget);assert.ok(tight.manifest.degraded);
+    assert.equal(tight.serialized,run(floor.manifest.minimumBytes+3500).serialized);
+  }
+
+  {
+    const source='supabase/migrations/fk.sql',target='supabase/migrations/table.sql',e={path:source,line:10,blob:'1'.repeat(40)};
+    const tableA={id:'table:a',kind:'data',path:source,module:'wms',status:'mapped',operationId:'op.v1:table:a'};
+    const tableB={id:'table:b',kind:'data',path:target,module:'wms',status:'mapped',operationId:'op.v1:table:b'};
+    const fk={sourceIdentity:'public.a',targetIdentity:'public.b',sourceColumns:['tenant_id','id'],targetColumns:['tenant_id','id'],constraintName:'fk',actions:{delete:'set null',deleteColumns:['id']},...e};
+    const link={...fk,from:tableA.id,to:tableB.id,rule:'R18 sql-fk',kind:'sql-foreign-key',status:'mapped',evidence:[e,{path:target,line:1,blob:'2'.repeat(40)}]};
+    const make=(sha,d,rels)=>({...validShell,sha,entries:[tableA,tableB],relations:rels,sqlLineage:{triggerLineage:{databaseState:'not-verified',explicitOrderComparable:true,triggers:[]},foreignKeyLineage:{databaseState:'not-verified',explicitOrderComparable:true,named:d?[{latestExplicitDeclaration:d}]:[],declarations:d?[d]:[]}}});
+    const base=make(baseSha,fk,[link]),head=make(headSha,{...fk,actions:{delete:'cascade'}},[]);
+    const diff=[{path:source,status:'M'}],result=compareSqlDeclarationEvidence(base,head,diff);
+    assert.equal(result.status,'comparable');assert.equal(result.declarations.length,1);assert.equal(result.graphLinks.length,1);
+    assert.equal(result.declarations[0].reduction,1);
+    assert.equal(compareSqlDeclarationEvidence(base,make(headSha,{...fk,line:22},[link]),diff).declarations.length,0);
+    assert.equal(compareSqlDeclarationEvidence(base,make(headSha,fk,[]),[{path:target,status:'D'}]).graphLinks.length,1);
+    assert.equal(compareSqlDeclarationEvidence(base,head,[{path:'other.sql',status:'M'}]).declarations.length,0);
+    assert.equal(compareSqlDeclarationEvidence(base,head,diff,'mobile').declarations.length,0);
+    assert.equal(compareSqlDeclarationEvidence(base,make(headSha,{...fk,blob:'bad'},[]),diff).status,'incomparable');
+    assert.equal(compareSqlDeclarationEvidence(base,{...head,sqlLineage:null},diff).status,'incomparable');
+    const cc={status:'comparable',contracts:[],sqlDeclarationComparison:result};
+    const run=budget=>planChange({baseSha,headSha,catalog:head,diffEntries:diff,budget,contractComparison:cc});
+    const full=run(65536);assert.equal(full.manifest.sqlDeclarationComparison.lostDeclarations,1);
+    assert.equal(full.manifest.sqlDeclarationComparison.lostGraphLinks,1);assert.equal(full.manifest.sqlDeclarationComparison.evidence.length,2);
+    const floor=run(1024);assert.equal(floor.exitCode,2);const tight=run(floor.manifest.minimumBytes);
+    assert.equal(tight.exitCode,0);assert.equal(tight.manifest.sqlDeclarationComparison.lostDeclarations,1);
+    assert.ok(tight.manifest.sqlDeclarationComparison.omittedEvidenceCount>0);assert.ok(tight.manifest.degraded);
+    assert.equal(Buffer.byteLength(tight.serialized,'utf8'),tight.manifest.bytes);
+  }
+
+  // Real Git snapshots: a changed FK action and removed trigger lose declaration and graph evidence.
+  {
+    const dir=mkdtempSync(join(tmpdir(),'ace-sql-declaration-compare-'));
+    const git=(...args)=>execFileSync('git',['-c','user.name=ACE Test','-c','user.email=ace@example.invalid','-c','commit.gpgsign=false',...args],{cwd:dir,encoding:'utf8'}).trim();
+    try{
+      git('init','-q');mkdirSync(join(dir,'supabase/migrations'),{recursive:true});
+      const path='supabase/migrations/20260101000000_fk_trigger.sql';
+      const source='CREATE TABLE public.b (tenant_id uuid,id uuid);\nCREATE TABLE public.a (tenant_id uuid,id uuid,CONSTRAINT fk FOREIGN KEY (tenant_id,id) REFERENCES public.b(tenant_id,id) ON DELETE SET NULL (id));\nCREATE FUNCTION private.guard() RETURNS trigger AS $$ BEGIN RETURN NEW; END $$ LANGUAGE plpgsql;\nCREATE TRIGGER trg BEFORE UPDATE ON public.a FOR EACH ROW EXECUTE FUNCTION private.guard();';
+      writeFileSync(join(dir,path),source);git('add','.');git('commit','-qm','base');const from=git('rev-parse','HEAD');
+      writeFileSync(join(dir,path),source.replace('ON DELETE SET NULL (id)','ON DELETE CASCADE').replace('CREATE TRIGGER trg BEFORE UPDATE ON public.a FOR EACH ROW EXECUTE FUNCTION private.guard();',''));
+      git('add','.');git('commit','-qm','head');const to=git('rev-parse','HEAD');
+      const build=({sha})=>buildGitCatalog({sha,repoDir:dir,wmsMode:'diagnostic'}),catalog=build({sha:to}),diff=gitDiffNameStatus(from,to,dir);
+      const result=compareNavigationAtRevisions({baseSha:from,headSha:to,catalog,diffEntries:diff,build});
+      assert.equal(result.sqlDeclarationComparison.status,'comparable');
+      assert.equal(result.sqlDeclarationComparison.declarations.length,2);
+      assert.equal(result.sqlDeclarationComparison.graphLinks.length,2);
+      const plan=planChange({catalog,baseSha:from,headSha:to,diffEntries:diff,budget:65536,contractComparison:result});
+      assert.equal(plan.manifest.sqlDeclarationComparison.lostDeclarations,2);
+      assert.equal(plan.manifest.sqlDeclarationComparison.lostGraphLinks,2);
+      assert.equal(plan.manifest.sqlDeclarationComparison.omittedEvidenceCount,0);
+    }finally{rmSync(dir,{recursive:true,force:true});}
   }
 
   // Real Git snapshots and the real analyzer: validate the comparison boundary.
