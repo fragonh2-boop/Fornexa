@@ -5385,13 +5385,15 @@ function resolveWrapperChain(analysesObj, tsPathsSet, startPath, startFnName, de
 
 // These are variant observations, not the count of distinct runtime requests.
 export function summarizeHttpObservations(rows) {
-  const valid=rows.filter(r=>typeof r.path==='string'&&/^[a-f0-9]{40}$/.test(r.blob||'')&&Number.isSafeInteger(r.line)&&r.line>0);
+  const validEvidence=r=>r&&typeof r.path==='string'&&/^[a-f0-9]{40}$/.test(r.blob||'')&&Number.isSafeInteger(r.line)&&r.line>0;
+  const valid=rows.filter(r=>validEvidence(r)&&(!r.wrapperEvidence||validEvidence(r.wrapperEvidence))&&
+    (!r.evidenceLines||(Array.isArray(r.evidenceLines)&&r.evidenceLines.every(line=>Number.isSafeInteger(line)&&line>0))));
   valid.sort((a,b)=>a.path.localeCompare(b.path)||a.line-b.line||JSON.stringify(a).localeCompare(JSON.stringify(b)));
-  const byStatus={}, byReason={},byScope={};
-  for(const r of valid){byStatus[r.status]=(byStatus[r.status]||0)+1;byReason[r.reason]=(byReason[r.reason]||0)+1;const scope=r.sourceScope||'unclassified';byScope[scope]=(byScope[scope]||0)+1;}
-  return {scope:'direct-fetch-variants-and-url-observations-only',coverageComplete:false,
+  const byStatus={},byReason={},byScope={},byKind={};
+  for(const r of valid){byStatus[r.status]=(byStatus[r.status]||0)+1;byReason[r.reason]=(byReason[r.reason]||0)+1;const scope=r.sourceScope||'unclassified';byScope[scope]=(byScope[scope]||0)+1;const kind=r.kind||'unclassified';byKind[kind]=(byKind[kind]||0)+1;}
+  return {scope:'direct-wrapper-browser-and-form-static-observations',coverageComplete:false,
     observationCount:valid.length,distinctSourceLocations:new Set(valid.map(r=>JSON.stringify([r.path,r.blob,r.line]))).size,
-    invalidObservationCount:rows.length-valid.length,byStatus,byReason,byScope,observations:valid};
+    invalidObservationCount:rows.length-valid.length,byStatus,byReason,byScope,byKind,observations:valid};
 }
 
 export function relate(entries, analysesInput, { nativeNavigation = null, pwa = null } = {}) {
@@ -5637,6 +5639,10 @@ export function relate(entries, analysesInput, { nativeNavigation = null, pwa = 
       for (const fm of facts.formMethodChecks || []) {
         const matches = matchHandlersByUrl(fm.segments, idx.handlerEntries);
         for (const mName of fm.methods) {
+          const methodCheck=resolveHandlerTargets(fm.segments,mName,true);
+          httpObservations.push({sourceScope:observationScope,path:p,blob:facts.blob,line:fm.line,kind:'form-method-diagnostic',
+            method:mName,targetPath:fm.route,status:'diagnostic-only',reason:methodCheck.reason,sourceIds:[],targetIds:[],
+            candidatePatterns:methodCheck.patterns,exportedMethods:[...new Set(methodCheck.exportedMethods)].sort()});
           if (mName === 'POST') {
             const resolved = resolveHandlerTargets(fm.segments, 'POST', true);
             if (resolved.methodMismatch) {
@@ -5811,16 +5817,24 @@ export function relate(entries, analysesInput, { nativeNavigation = null, pwa = 
       // R3 wrapper calls
       for (const wc of facts.wrapperCalls || []) {
         const fromIds = getSourceIdsForOwner(wc.owner);
-        if (!fromIds.length) continue;
+        const row={sourceScope:observationScope,path:p,blob:facts.blob,line:wc.line,kind:'wrapper-candidate',targetPath:wc.route,
+          sourceIds:[...fromIds].sort(),targetIds:[]};
+        if (!fromIds.length) {httpObservations.push({...row,status:'unproven-wrapper',reason:'missing-source-entry'});continue;}
         const imp = wc.calleeSpec
           ? resolveImportBySpecAndName(analysesObj, tsPathsSet, p, wc.calleeSpec, wc.calleeImportedName)
           : resolveImportedSymbolInfo(analysesObj, tsPathsSet, p, wc.callee);
-        if (!imp) continue;
+        if (!imp) {httpObservations.push({...row,status:'unproven-wrapper',reason:'wrapper-import-unresolved'});continue;}
         const chain = resolveWrapperChain(analysesObj, tsPathsSet, imp.targetPath, imp.importedName);
-        if (!chain) continue;
+        if (!chain) {httpObservations.push({...row,status:'unproven-wrapper',reason:'wrapper-chain-unproven'});continue;}
         const dfMethods = chain.directFetch.methods || (chain.directFetch.method ? [chain.directFetch.method] : ['DYNAMIC']);
         for (const mName of dfMethods) {
           const resolved = resolveHandlerTargets(wc.segments, mName, chain.directFetch.methodLiteral);
+          const observedStatus=resolved.handlers.length?(chain.depth===1&&resolved.status==='mapped'?'mapped':'partial'):'unresolved';
+          httpObservations.push({...row,kind:'wrapper-fetch-variant',method:mName,methodLiteral:chain.directFetch.methodLiteral,
+            conditionalMethod:Boolean(chain.directFetch.conditionalMethod),status:observedStatus,
+            reason:observedStatus==='partial'&&resolved.status==='mapped'?'multi-hop-wrapper-partial':resolved.reason,
+            targetIds:resolved.handlers.map(h=>h.id).sort(),candidatePatterns:resolved.patterns,exportedMethods:[...new Set(resolved.exportedMethods)].sort(),
+            wrapperEvidence:{path:chain.wrapperPath,line:chain.directFetch.line,blob:chain.wrapperBlob},hops:chain.depth});
           if (resolved.methodMismatch) {
             negatives.push({
               rule: 'N6',
@@ -5987,16 +6001,23 @@ export function relate(entries, analysesInput, { nativeNavigation = null, pwa = 
       // Only resolves to mapped (confirmed-internal) when the lexical chain proves all non-empty branches reach a single GET handler.
       for (const bg of facts.browserGets || []) {
         const fromIds = getSourceIdsForOwner(bg.owner);
-        if (!fromIds.length) continue;
+        const row={sourceScope:observationScope,path:p,blob:facts.blob,line:bg.attrLine||bg.defLine,kind:'browser-get-variant',method:'GET',sourceIds:[...fromIds].sort(),
+          targetIds:[],targetPath:bg.staticPath||null};
+        if (!fromIds.length) {httpObservations.push({...row,status:'unresolved',reason:'missing-source-entry'});continue;}
         let bgSegs = bg.segments;
         if (bg.symPrefix) {
           const imp = resolveImportedSymbolInfo(analysesObj, tsPathsSet, p, bg.symPrefix);
           const resolvedStr = imp?.targetFacts?.exportedConstStrings?.[imp.importedName];
-          if (!resolvedStr) continue;
+          if (!resolvedStr) {httpObservations.push({...row,status:'unresolved',reason:'browser-url-import-unresolved'});continue;}
           bgSegs = [...parseStaticPathParts(resolvedStr).segments, ...bg.tailSegments];
         }
-        if (!bgSegs.length) continue;
+        if (!bgSegs.length) {httpObservations.push({...row,status:'unresolved',reason:'browser-url-unresolved'});continue;}
         const resolved = resolveHandlerTargets(bgSegs, 'GET', true);
+        const observedStatus=resolved.handlers.length?(bg.unambiguous&&!bg.symPrefix&&resolved.handlers.length===1?'mapped':'partial'):'unresolved';
+        const evLines=bg.evidenceLines?.length?bg.evidenceLines:[bg.defLine||bg.attrLine].filter(Boolean);
+        httpObservations.push({...row,targetPath:bg.staticPath||'/'+bgSegs.join('/'),status:observedStatus,
+          reason:observedStatus==='partial'?'browser-url-partial':resolved.reason,targetIds:resolved.handlers.map(h=>h.id).sort(),
+          candidatePatterns:resolved.patterns,exportedMethods:[...new Set(resolved.exportedMethods)].sort(),evidenceLines:evLines});
         if (resolved.methodMismatch) {
           negatives.push({
             rule: 'N6',
@@ -6012,9 +6033,6 @@ export function relate(entries, analysesInput, { nativeNavigation = null, pwa = 
           continue;
         }
         if (!resolved.handlers.length) continue;
-        const evLines = bg.evidenceLines?.length
-          ? bg.evidenceLines
-          : [bg.defLine || bg.attrLine].filter(Boolean);
         const ev = evLines.map(ln => ({ path: p, line: ln, blob: facts.blob }));
         const relStatus = bg.unambiguous && !bg.symPrefix && resolved.handlers.length === 1 ? 'mapped' : 'partial';
         for (const fromId of fromIds) {
