@@ -419,9 +419,11 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
     status: r.status,
     ...(r.rule==='R7 data'&&r.via==='supabase-rest-rpc'&&Array.isArray(r.namedArguments)
       ? {via:r.via,namedArguments:r.namedArguments} : {}),
+    ...(r.rule==='R7 data'&&r.via==='supabase-rest-rpc-dispatch'&&typeof r.dispatchKey==='string'
+      ? {via:r.via,dispatchKey:r.dispatchKey} : {}),
     evidence: r.evidence.map(ev => ({ path: ev.path, line: ev.line,
       ...(r.rule === 'R14 native-entry' || r.rule === 'R15 pwa-entry' ? { blob: ev.blob, role: ev.role } :
-          r.rule === 'R7 data' && (r.from.startsWith('bucket:') || r.to.startsWith('bucket:') || r.via==='supabase-rest-rpc') && SHA_RE.test(ev.blob || '')
+          r.rule === 'R7 data' && (r.from.startsWith('bucket:') || r.to.startsWith('bucket:') || ['supabase-rest-rpc','supabase-rest-rpc-dispatch'].includes(r.via)) && SHA_RE.test(ev.blob || '')
             ? { blob: ev.blob, ...(typeof ev.role === 'string' ? {role:ev.role} : {}) } : {}),
     })),
   });
@@ -939,6 +941,15 @@ function selfTest() {
     assert.equal(restEdge.status,'partial');
     assert.deepEqual(restEdge.namedArguments,['p_token']);
     assert.deepEqual(restEdge.evidence,rpcProof);
+    const dispatchProof=[...rpcProof,{path:helper,line:7,blob:'5'.repeat(40),role:'rpc-dispatch-map'}];
+    const dispatchEdge={...rpcRelation,via:'supabase-rest-rpc-dispatch',dispatchKey:'auth',evidence:dispatchProof};
+    const dispatchPlan=run([{path:route,status:'M'}],65536,{...catalog,relations:[dispatchEdge,bucketRelation]});
+    const dispatchResult=dispatchPlan.manifest.relations.find(x=>x.to===rpc);
+    assert.equal(dispatchResult.dispatchKey,'auth');
+    assert.equal(dispatchResult.via,'supabase-rest-rpc-dispatch');
+    assert.equal(dispatchResult.status,'partial');
+    assert.deepEqual(dispatchResult.evidence,dispatchProof);
+    assert.equal(dispatchResult.namedArguments,undefined);
     assert.ok(!l.evidence.some(x=>x.identity==='public.other(text)'));
     assert.equal(run([{path:other,status:'M'}]).manifest.sqlLineage,undefined);
     const sql=run([{path:m2,status:'M'}]).manifest.sqlLineage;
