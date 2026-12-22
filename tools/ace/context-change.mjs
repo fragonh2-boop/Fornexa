@@ -110,6 +110,77 @@ function lostNavigationContracts({baseSha,headSha,base,head,diffEntries,targetMo
   return {status:'comparable',rulesDigest,contracts:[...groups.values()].sort((a,b)=>navigationKey(a).localeCompare(navigationKey(b)))};
 }
 
+// Compare only the static contracts that carry explicit Storage/REST/dispatch proof.
+// A lost relation or changed SQL definition is review evidence, not a runtime failure.
+function compareDataEvidence(base,head,diffEntries,targetModule=null) {
+  const relevant = new Set(diffEntries.map(x=>x.path));
+  const bidx=new Map(base.entries.map(e=>[e.id,e])),hidx=new Map(head.entries.map(e=>[e.id,e]));
+  const selected=r=>{
+    return r.rule==='R7 data'&&r.kind==='data'&&(
+      (r.status==='mapped'&&(r.from.startsWith('bucket:')||r.to.startsWith('bucket:')))
+      ||(['mapped','partial'].includes(r.status)&&['supabase-rest-rpc','supabase-rest-rpc-dispatch'].includes(r.via))
+    );
+  };
+  const key=r=>JSON.stringify([r.from,r.to,r.rule,r.via??null,r.dispatchKey??null,
+    Array.isArray(r.namedArguments)?[...r.namedArguments].sort():null]);
+  const validEv=e=>e&&typeof e.path==='string'&&SHA_RE.test(e.blob||'')&&Number.isSafeInteger(e.line)&&e.line>0;
+  const compact=e=>({path:e.path,blob:e.blob,line:e.line,...(typeof e.role==='string'?{role:e.role}:{})});
+  const result={status:'comparable',reason:null,contracts:[],sqlStatus:'not-available',sqlChanges:[]};
+  const group=relations=>{
+    const groups=new Map();
+    for(const r of relations.filter(selected)){
+      if(!groups.has(key(r)))groups.set(key(r),[]);
+      groups.get(key(r)).push(r);
+    }
+    return groups;
+  };
+  const bGroups=group(base.relations),hGroups=group(head.relations);
+  for(const [id,rows] of bGroups){
+    const r=rows[0],ends=[bidx.get(r.from),bidx.get(r.to)];
+    if(ends.some(e=>!e)){result.status='incomparable';result.reason='missing-base-data-endpoint';result.contracts=[];break;}
+    if(ends.some(e=>e.kind==='demo'||e.area==='demo')||!ends.some(e=>isInModuleScope(e,targetModule)))continue;
+    const changed=[...new Set([...ends.map(e=>e.path),...rows.flatMap(x=>(x.evidence||[]).map(e=>e.path))])].filter(p=>relevant.has(p)).sort();
+    if(!changed.length)continue;
+    if(rows.some(x=>!Array.isArray(x.evidence)||!x.evidence.length||x.evidence.some(e=>!validEv(e)))){
+      result.status='incomparable';result.reason='invalid-base-data-evidence';result.contracts=[];break;
+    }
+    const matches=hGroups.get(id)||[];
+    if(matches.some(x=>!hidx.has(x.from)||!hidx.has(x.to)||!Array.isArray(x.evidence)||!x.evidence.length||x.evidence.some(e=>!validEv(e)))){
+      result.status='incomparable';result.reason='invalid-head-data-evidence';result.contracts=[];break;
+    }
+    const baseMapped=rows.filter(x=>x.status==='mapped').length,headMapped=matches.filter(x=>x.status==='mapped').length;
+    const lostMappedCount=Math.max(0,baseMapped-headMapped),lostCandidateCount=Math.max(0,rows.length-matches.length);
+    // Compare cardinality rather than guessing which changed callsite disappeared.
+    // A surviving call may have moved lines; count alone does not assert identical callsite coverage.
+    if(!lostMappedCount&&!lostCandidateCount)continue;
+    const ev=[];
+    for(const x of rows)for(const e of x.evidence.map(compact))if(!ev.some(v=>isDeepStrictEqual(v,e)))ev.push(e);
+    result.contracts.push({from:r.from,to:r.to,rule:r.rule,via:r.via??null,dispatchKey:r.dispatchKey??null,
+      namedArguments:r.namedArguments??null,status:'reduced-static-evidence-at-head',baseCount:rows.length,headCount:matches.length,
+      lostMappedCount,lostCandidateCount,changedEvidence:changed,baseEvidence:ev});
+  }
+  result.contracts.sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
+  // Routine version comparisons are head/base static declaration evidence only.
+  const sides=[base.sqlLineage,head.sqlLineage];
+  if(sides.some(x=>!x))return result;
+  const good=obj=>obj.scope==='explicit-top-level-only'&&obj.databaseState==='not-verified'&&obj.explicitOrderComparable===true&&Array.isArray(obj.routines)&&
+    obj.routines.every(g=>typeof g.identity==='string'&&Array.isArray(g.history)&&g.history.every(validEv)&&
+      (g.latestExplicitDefinition===null||(validEv(g.latestExplicitDefinition)&&g.latestExplicitDefinition.kind==='definition'&&
+        g.history.some(e=>isDeepStrictEqual(e,g.latestExplicitDefinition)))));
+  if(sides.some(x=>!good(x))){result.sqlStatus='incomparable';return result;}
+  const [before,after]=sides.map(x=>new Map(x.routines.map(g=>[g.identity,g])));
+  if(before.size!==sides[0].routines.length||after.size!==sides[1].routines.length){result.sqlStatus='incomparable';return result;}
+  result.sqlStatus='explicit-order-only';
+  for(const identity of [...new Set([...before.keys(),...after.keys()])].sort()){
+    const b=before.get(identity),h=after.get(identity),old=b?.latestExplicitDefinition??null,now=h?.latestExplicitDefinition??null;
+    const changed=[...new Set([...(b?.history||[]),...(h?.history||[])].map(e=>e.path))].filter(p=>relevant.has(p)).sort();
+    if(!changed.length||isDeepStrictEqual(old,now))continue;
+    result.sqlChanges.push({identity,status:!old?'explicit-definition-added':!now?'explicit-definition-not-present-at-head':'latest-explicit-evidence-changed',
+      changedEvidence:changed,baseDefinition:old?compact(old):null,headDefinition:now?compact(now):null,databaseState:'not-verified'});
+  }
+  return result;
+}
+
 // Rebuild both exact Git trees using this process's analyzer, no network fetch.
 // A caller-provided digest alone is not proof of comparable catalogs.
 export function compareNavigationAtRevisions({baseSha,headSha,catalog,diffEntries,targetModule=null,
@@ -123,7 +194,8 @@ export function compareNavigationAtRevisions({baseSha,headSha,catalog,diffEntrie
     if (before!==digest()) return navigationComparisonFailure('analyzer-changed');
     const stripCache = value => { const {cache, ...rest}=value; return rest; };
     if (!isDeepStrictEqual(stripCache(head),stripCache(catalog))) return navigationComparisonFailure('head-catalog-mismatch');
-    return lostNavigationContracts({baseSha,headSha,base,head,diffEntries,targetModule,rulesDigest:before});
+    const navigation=lostNavigationContracts({baseSha,headSha,base,head,diffEntries,targetModule,rulesDigest:before});
+    return {...navigation,dataComparison:compareDataEvidence(base,head,diffEntries,targetModule)};
   } catch {
     return navigationComparisonFailure('catalog-build-or-validation-failed');
   }
@@ -440,6 +512,11 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
   const selectedLossRows = [];
   const lineage = relevantSqlLineage(catalog,diffByPath,selected);
   const selectedLineageRows = [];
+  const dataComparison=contractComparison?.dataComparison??null;
+  const dataLossRows=dataComparison?.status==='comparable'?dataComparison.contracts:[];
+  const sqlChangeRows=dataComparison?.sqlStatus==='explicit-order-only'?dataComparison.sqlChanges:[];
+  const dataRows=[...dataLossRows.map(row=>({kind:'data-contract',row})),...sqlChangeRows.map(row=>({kind:'sql-declaration',row}))];
+  const selectedDataRows=[];
   const buildManifest = (items, rels, omittedList, status, extra = {}) => {
     const wmsUnverified = catalog.wms.verificationStatus === 'unverified';
     const unresolvedCount = catalog.coverage?.unresolved?.count ?? catalog.unresolved.length;
@@ -490,6 +567,13 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
         omittedEvidenceCount: lossRows.length - selectedLossRows.length,
         evidence: [...selectedLossRows],
       },
+      ...(dataComparison ? {dataComparison:{
+        status:dataComparison.status,reason:dataComparison.reason,sqlStatus:dataComparison.sqlStatus,
+        reducedContractCount:dataLossRows.length,lostMappedCount:dataLossRows.reduce((n,r)=>n+r.lostMappedCount,0),
+        lostCandidateCount:dataLossRows.reduce((n,r)=>n+r.lostCandidateCount,0),
+        changedSqlDefinitionCount:sqlChangeRows.length,omittedEvidenceCount:dataRows.length-selectedDataRows.length,
+        evidence:selectedDataRows,
+      }} : {}),
       ...(lineage ? {sqlLineage:{
         status:lineage.status,scope:lineage.scope,databaseState:lineage.databaseState,
         changedMigrationCount:lineage.changedMigrationCount,deletedMigrationCountRequiringBase:lineage.deletedMigrationCountRequiringBase,
@@ -501,7 +585,7 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
       items,
       relations: rels,
       omitted: omittedList,
-      degraded: Boolean(lineage&&(lineage.status!=='explicit-order-only'||lineage.deletedMigrationCountRequiringBase>0||lineage.unmatchedRpcNameCount>0||lineage.rows.length>selectedLineageRows.length)) || contractComparison?.status === 'incomparable' || lossRows.length > selectedLossRows.length || omittedList.length > 0 || (status === 'candidate-only' && rels.length < allRelevantRels.filter(r => {
+      degraded: Boolean(dataComparison&&(dataComparison.status!=='comparable'||dataComparison.sqlStatus==='incomparable'||dataRows.length>selectedDataRows.length)) || Boolean(lineage&&(lineage.status!=='explicit-order-only'||lineage.deletedMigrationCountRequiringBase>0||lineage.unmatchedRpcNameCount>0||lineage.rows.length>selectedLineageRows.length)) || contractComparison?.status === 'incomparable' || lossRows.length > selectedLossRows.length || omittedList.length > 0 || (status === 'candidate-only' && rels.length < allRelevantRels.filter(r => {
         const ids = new Set(items.map(i => i.id));
         return ids.has(r.from) && ids.has(r.to);
       }).length),
@@ -548,6 +632,12 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
     selectedLossRows.push(row);
     const probe = buildManifest(tier1Items, baseMandatory.relations, optionalRecords.map(r => r.entry.id), 'candidate-only');
     if (probe.bytes > budget) selectedLossRows.pop();
+  }
+  // Pack change evidence before static lineage and other optional context.
+  for(const row of dataRows){
+    selectedDataRows.push(row);
+    const probe=buildManifest(tier1Items,baseMandatory.relations,optionalRecords.map(r=>r.entry.id),'candidate-only');
+    if(probe.bytes>budget) selectedDataRows.pop();
   }
   // Pack relevant lineage before other optional graph context; counts survive tight budgets.
   for (const row of lineage?.rows || []) {
@@ -1039,6 +1129,72 @@ function selfTest() {
     assert.equal(pass(65536,null).manifest.contractComparison.status,'not-compared');
     assert.equal(pass(65536,compare({build:()=>{throw new Error('missing base');}})).manifest.degraded,true);
     assert.equal(Buffer.byteLength(full.serialized,'utf8'),full.manifest.bytes);
+  }
+
+  // Static data and SQL evidence comparisons: cardinality loss and explicit-revision drift.
+  {
+    const route='app/api/example/route.ts',lib='lib/deca.ts',m1='supabase/migrations/20260101000000_a.sql',m2='supabase/migrations/20260102000000_b.sql';
+    const bkt='bucket:regulatory-documents',rpc='rpc:validate',api='api:GET /api/example';
+    const entry=(id,path,kind,module='shared')=>({id,path,kind,module,status:'mapped',operationId:id});
+    const entries=[entry(api,route,'handler','regulatory'),entry(bkt,m1,'data'),entry(rpc,m1,'data')];
+    const ev=(path,line,blob='1'.repeat(40),role)=>({path,line,blob,...(role?{role}:{})});
+    const bucket=(line,status='mapped')=>({from:api,to:bkt,kind:'data',rule:'R7 data',status,evidence:[ev(route,line),ev(lib,5,'2'.repeat(40),'bucket-constant'),ev(m1,1)]});
+    const rest={from:api,to:rpc,kind:'data',rule:'R7 data',status:'partial',via:'supabase-rest-rpc',namedArguments:['p_token'],evidence:[ev(route,20),ev(route,15,'3'.repeat(40),'supabase-origin')]};
+    const old={...ev(m1,10),kind:'definition'},now={...ev(m2,17,'4'.repeat(40)),kind:'definition'};
+    const routine=(identity,history,latest)=>({identity,history,latestExplicitDefinition:latest});
+    const side=routines=>({scope:'explicit-top-level-only',databaseState:'not-verified',explicitOrderComparable:true,routines});
+    const base={...validShell,sha:baseSha,entries,relations:[bucket(4),bucket(8),rest],sqlLineage:side([routine('public.validate(text)',[old],old)])};
+    const head={...validShell,sha:headSha,entries,relations:[bucket(14)],sqlLineage:side([routine('public.validate(text)',[old,now],now)])};
+    const diff=[{path:route,status:'M'},{path:m2,status:'A'}];
+    const run=(b=base,h=head,d=diff,m=null)=>compareDataEvidence(b,h,d,m);
+    const result=run();
+    assert.equal(result.status,'comparable');
+    assert.equal(result.contracts.length,2);
+    const loss=result.contracts.find(r=>r.to===bkt);
+    assert.equal(loss.baseCount,2);assert.equal(loss.headCount,1);assert.equal(loss.lostMappedCount,1);
+    assert.equal(loss.lostCandidateCount,1);
+    assert.ok(loss.baseEvidence.some(x=>x.path===lib&&x.role==='bucket-constant'));
+    assert.equal(result.contracts.find(r=>r.to===rpc).lostMappedCount,0);
+    assert.equal(result.contracts.find(r=>r.to===rpc).lostCandidateCount,1);
+    assert.equal(result.sqlStatus,'explicit-order-only');
+    assert.equal(result.sqlChanges.length,1);
+    assert.equal(result.sqlChanges[0].status,'latest-explicit-evidence-changed');
+    assert.equal(result.sqlChanges[0].headDefinition.path,m2);
+    assert.equal(result.sqlChanges[0].databaseState,'not-verified');
+    const moved={...head,relations:[bucket(12),bucket(15),rest]};
+    assert.equal(run(base,moved).contracts.length,0);
+    assert.equal(run(base,{...head,relations:[bucket(12,'partial'),bucket(15),rest]}).contracts[0].lostMappedCount,1);
+    assert.equal(run(base,head,[{path:'lib/unrelated.ts',status:'M'}]).contracts.length,0);
+    assert.equal(run(base,head,[{path:'lib/unrelated.ts',status:'M'}]).sqlChanges.length,0);
+    const deleted=run(base,{...head,sqlLineage:side([])},[{path:m1,status:'D'}]);
+    assert.equal(deleted.sqlChanges[0].status,'explicit-definition-not-present-at-head');
+    assert.equal(deleted.sqlChanges[0].baseDefinition.blob,old.blob);
+    const added=run({...base,sqlLineage:side([])},head,[{path:m2,status:'A'}]);
+    assert.equal(added.sqlChanges[0].status,'explicit-definition-added');
+    const same=run(base,{...head,sqlLineage:base.sqlLineage},[{path:m1,status:'M'}]);
+    assert.equal(same.sqlChanges.length,0);
+    assert.equal(run(base,{...head,sqlLineage:{...head.sqlLineage,explicitOrderComparable:false}}).sqlStatus,'incomparable');
+    assert.equal(run(base,{...head,sqlLineage:undefined}).sqlStatus,'not-available');
+    const invalid={...base,relations:[{...bucket(4),evidence:[ev(route,1,'bad')]}]};
+    assert.equal(run(invalid,head).status,'incomparable');
+    assert.equal(run(base,{...head,relations:[{...bucket(4),evidence:[ev(route,1,'bad')]}]}).reason,'invalid-head-data-evidence');
+    // Same exact rebuild; both navigation and data evidence share the comparison identity.
+    const compare=compareNavigationAtRevisions({baseSha,headSha,catalog:head,diffEntries:diff,build:({sha})=>sha===baseSha?base:head,digest:()=> '3'.repeat(16)});
+    assert.equal(compare.status,'comparable');
+    assert.deepEqual(compare.dataComparison,result);
+    const runPlan=budget=>planChange({baseSha,headSha,diffEntries:diff,catalog:head,budget,contractComparison:compare});
+    const plan=runPlan(65536);
+    assert.equal(plan.manifest.dataComparison.reducedContractCount,2);
+    assert.equal(plan.manifest.dataComparison.changedSqlDefinitionCount,1);
+    assert.equal(plan.manifest.dataComparison.evidence.length,3);
+    const floor=runPlan(1024);
+    assert.equal(floor.exitCode,2);
+    const tight=runPlan(floor.manifest.minimumBytes);
+    assert.equal(tight.exitCode,0);
+    assert.equal(tight.manifest.dataComparison.reducedContractCount,2);
+    assert.ok(tight.manifest.dataComparison.omittedEvidenceCount>0);
+    assert.ok(tight.manifest.degraded);
+    assert.equal(Buffer.byteLength(tight.serialized,'utf8'),tight.manifest.bytes);
   }
 
   // Real Git snapshots and the real analyzer: validate the comparison boundary.
