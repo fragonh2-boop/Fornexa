@@ -4504,6 +4504,68 @@ function stripYamlComment(line) {
   return line;
 }
 
+// Conservative structural check for literal root test declarations; not a YAML interpreter or runtime proof.
+function rootCiTestDeclarations(source, invocations) {
+  const lines=source.split(/\r?\n/).map((text,i)=>({text:stripYamlComment(text).trimEnd(),line:i+1}));
+  const active=lines.filter(x=>x.text.trim());
+  // Reject ambiguous root/job layout, anchors, aliases, duplicate defaults/jobs; never guess cwd.
+  if(active.some(x=>/^\t|^ +\t|^(?: {0}| {4})defaults\s*:/.test(x.text)||
+    (/^(?: {0}| {4})\S/.test(x.text)&&! /^(?: {0}| {4})[a-zA-Z0-9_-]+\s*:/.test(x.text))||
+    /^(?: {0}| {2}| {4}| {6}| {8})(?:[^:]*:\s*)?(?:[&*][A-Za-z0-9_-]+|<<\s*:)/.test(x.text)))return [];
+  const jobs=active.filter(x=>/^jobs\s*:/.test(x.text));
+  if(jobs.length!==1||jobs[0].text!=='jobs:')return [];
+  const blocks=[];let current=null;
+  for(const x of active.filter(x=>x.line>jobs[0].line)){
+    if(/^\S/.test(x.text))break;
+    const match=/^  ([a-zA-Z0-9_-]+):$/.exec(x.text);
+    if(match){current={name:match[1],lines:[]};blocks.push(current);}
+    else if(/^ {1,2}\S/.test(x.text))return [];
+    else if(current)current.lines.push(x);
+  }
+  if(new Set(blocks.map(b=>b.name)).size!==blocks.length)return [];
+  const out=[];
+  for(const block of blocks){
+    const steps=block.lines.filter(x=>/^    steps\s*:/.test(x.text));
+    if(steps.length!==1||steps[0].text!=='    steps:')continue;
+    const parts=[];let part=null;
+    for(const x of block.lines.filter(x=>x.line>steps[0].line)){
+      if(/^    \S/.test(x.text))break;
+      if(/^      -(?:\s|$)/.test(x.text)){part=[];parts.push(part);}
+      if(part)part.push(x);
+    }
+    const keys=part=>part.map((x,i)=>({text:i===0?x.text.replace(/^      -\s*/,''):x.text.startsWith('        ')&&!x.text.startsWith('         ')?x.text.slice(8):null,line:x.line})).filter(x=>x.text!==null);
+    const checkout=parts[0];
+    if(!checkout)continue;
+    const firstKeys=keys(checkout);
+    const uses=firstKeys.filter(x=>/^uses\s*:/.test(x.text));
+    // Require first step standard checkout, no path, condition, ref, or repository override.
+    if(uses.length!==1||!/^uses:\s+actions\/checkout@v4$/.test(uses[0].text)||
+      new Set(firstKeys.map(x=>x.text.split(':')[0].trim())).size!==firstKeys.length||
+      firstKeys.some(x=>!/^(?:name:\s+.+|uses:\s+actions\/checkout@v4|with:)$/.test(x.text))||
+      checkout.some((x,i)=>i>0&&/^ {9,}\S/.test(x.text)&&!/^ {10}(?:fetch-depth:\s+\d+|persist-credentials:\s+(?:true|false))$/.test(x.text)))continue;
+    // A second checkout can change workspace identity; do not credit either test declaration.
+    if(parts.slice(1).some(p=>keys(p).some(x=>/^uses:\s+actions\/checkout@/.test(x.text))))continue;
+    for(const p of parts.slice(1)){
+      const sk=keys(p);
+      const run=sk.filter(x=>/^run\s*:/.test(x.text));
+      if(run.length!==1||sk.some(x=>!/^(?:name|env|run|if|timeout-minutes|continue-on-error)\s*:/.test(x.text))||
+        new Set(sk.map(x=>x.text.split(':')[0].trim())).size!==sk.length||
+        p.some(x=>x.line>run[0].line&&/^ {9,}\S/.test(x.text)))continue;
+      const match=/^run:\s+(.+)$/.exec(run[0].text);
+      if(!match)continue;
+      const inv=invocations.find(v=>v.line===run[0].line);
+      if(!inv)continue;
+      const evidence=[uses[0].line,run[0].line];
+      if(inv.kind==='test'){
+        for(const target of literalTestPreloads(match[1]))out.push({kind:'preload',target,evidence});
+      }else if(inv.kind==='suite'&&/^pnpm[ \t]+test$/.test(match[1])){
+        out.push({kind:'suite',target:'package.json',evidence});
+      }
+    }
+  }
+  return out;
+}
+
 function matchV8CiLine(trimmed) {
   const pyVer = PYTHON_VERIFIER_POSTGRES_RE.exec(trimmed);
   if (pyVer) {
@@ -4763,6 +4825,7 @@ function extractCiWorkflowFacts(filePath, source) {
     migrationFileEnv,
     nodeVerifiers: [...combinedNode.values()].sort((a, b) => a.line - b.line),
     v8Invocations: invocations,
+    rootTestDeclarations: rootCiTestDeclarations(source,invocations),
     unaccreditedWmsRefs,
   };
 }
@@ -6370,6 +6433,21 @@ export function relate(entries, analysesInput, { nativeNavigation = null, pwa = 
     }
   }
 
+  for(const [path,facts] of Object.entries(analysesObj)){
+    if(facts.kind!=='ci')continue;
+    const ci=idx.byId.get('ci:'+path);
+    if(!ci||facts.blob!==ci.blob)continue;
+    for(const declaration of facts.rootTestDeclarations||[]){
+      const target=declaration.kind==='preload'?idx.byId.get('script:'+declaration.target):
+        declaration.kind==='suite'&&pkg&&relations.some(r=>r.rule==='R16 test-harness'&&r.from===pkg.id)?pkg:null;
+      if(!target||!Array.isArray(declaration.evidence)||declaration.evidence.length!==2||
+        declaration.evidence.some(line=>!Number.isSafeInteger(line)||line<1))continue;
+      addRelation({from:ci.id,to:target.id,kind:'test-harness',rule:'R16 test-harness',status:'mapped',
+        via:declaration.kind==='preload'?'declared-root-ci-preload':'declared-root-ci-package-suite',
+        evidence:declaration.evidence.map(line=>({path:ci.path,blob:ci.blob,line}))});
+    }
+  }
+
   if (nativeNavigation?.kind === 'native-navigation' && nativeNavigation.httpConsumer === false) {
     const from = idx.byPathFirst.get(nativeNavigation.from);
     const to = idx.byPathFirst.get(nativeNavigation.to);
@@ -6533,7 +6611,7 @@ export function relate(entries, analysesInput, { nativeNavigation = null, pwa = 
         reason = 'no-catalog-targets';
       }
     } else if (entry.kind === 'ci') {
-      const realOut = out.filter(r => r.rule === 'R9 ci');
+      const realOut = out.filter(r => r.rule === 'R9 ci' || r.rule === 'R16 test-harness');
       if (realOut.length > 0) {
         status = 'mapped';
         reason = null;
@@ -7155,6 +7233,29 @@ function runSelfTests() {
     assert.deepEqual(literalTestPreloads(command.replace('./scripts/test-register.mjs','./scripts/../test-register.mjs'),true),[]);
     assert.deepEqual(literalTestPreloads(command.replace('--test','--test --test'),true),[]);
     assert.deepEqual(literalTestPreloads(command.replace('--test','--import ./scripts/test-register.mjs --test'),true),[]);
+    const workflow='.github/workflows/ci.yml', test='tests/a.test.ts';
+    const direct=command.replace('tests/*.test.ts',test);
+    const yaml=['name: CI','on: [pull_request]','jobs:','  validate:','    runs-on: ubuntu-latest','    steps:',
+      '      - name: Checkout','        uses: actions/checkout@v4','        with:','          fetch-depth: 0','          persist-credentials: false',
+      '      - name: Direct test','        run: '+direct,'      - name: Suite','        run: pnpm test',
+      '      - name: Mobile','        working-directory: mobile-driver','        run: pnpm test'].join('\n');
+    const config=(y,overrides={})=>buildSyntheticCatalog({...files,[test]:'export {}',[workflow]:y,...overrides});
+    const ciLinks=(y,overrides={})=>config(y,overrides).relations.filter(r=>r.rule==='R16 test-harness'&&r.from==='ci:'+workflow);
+    const cl=ciLinks(yaml);
+    assert.equal(cl.length,2);
+    assert.ok(cl.some(r=>r.to==='script:'+loader&&r.evidence[0].line===8&&r.evidence[1].line===13));
+    assert.ok(cl.some(r=>r.to==='config:package.json'&&r.evidence[1].line===15));
+    assert.ok(config(yaml).relations.some(r=>r.rule==='R9 ci'&&r.to==='test:'+test));
+    assert.equal(ciLinks(yaml.replace('        run: pnpm test','        working-directory: mobile-driver\n        run: pnpm test')).length,1);
+    assert.equal(ciLinks(yaml.replace('        run: pnpm test','        run: pnpm test\n        working-directory: mobile-driver')).length,1);
+    assert.equal(ciLinks(yaml.replace('        run: pnpm test','        run: pnpm test\n        "working-directory": wrong')).length,1);
+    assert.equal(ciLinks(yaml.replace('          fetch-depth: 0','          path: other\n          fetch-depth: 0')).length,0);
+    assert.equal(ciLinks(yaml.replace('jobs:','defaults:\n  run:\n    working-directory: other\njobs:')).length,0);
+    assert.equal(ciLinks(yaml.replace('    runs-on: ubuntu-latest','    defaults:\n      run:\n        working-directory: other\n    runs-on: ubuntu-latest')).length,0);
+    assert.equal(ciLinks(yaml.replace('actions/checkout@v4','another/checkout@v4')).length,0);
+    assert.equal(ciLinks(yaml.replace('        run: pnpm test','        run: pnpm test\n          extra command')).length,1);
+    assert.equal(ciLinks(yaml.replace('        run: pnpm test','        run: |\n          pnpm test')).length,1);
+    assert.equal(ciLinks(yaml,{'package.json':'{"scripts":{"test":"echo no"}}'}).length,1);
   }
   {
     const migration = 'supabase/migrations/20260101000000_routine.sql';
