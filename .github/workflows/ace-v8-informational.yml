@@ -69,6 +69,46 @@ jobs:
           const pending = methods.filter(e => e.status === 'unresolved' || e.status === 'partial');
           console.log('- Métodos HTTP: ' + methods.length + '; vínculos pendientes: ' + pending.length);
           process.stderr.write('ACE HTTP counts: ' + JSON.stringify({methods:methods.length,pending:pending.length}) + '\n');
+          const classifications = Object.create(null);
+          for (const e of methods) {
+            const key = /^[a-z-]+$/.test(e.callerClassification ?? '') ? e.callerClassification : 'no-verificado';
+            classifications[key] = (classifications[key] ?? 0) + 1;
+          }
+          const pendingMethods = pending.map(e => ({
+            id:/^[A-Za-z0-9 ._:/\[\]()-]+$/.test(e.id) ? e.id : '[identificador omitido]',
+            reason:/^[a-z-]+$/.test(e.callerClassification ?? '') ? e.callerClassification : 'no-verificado',
+          }));
+          process.stderr.write('ACE HTTP classification counts: ' + JSON.stringify({classifications,pendingMethods}) + '\n');
+          const ledger = c.httpCallsiteLedger;
+          const validCounts = obj => obj && typeof obj === 'object' && !Array.isArray(obj) &&
+            Object.entries(obj).every(([k,v])=>/^[a-z-]+$/.test(k)&&Number.isSafeInteger(v)&&v>=0);
+          const safeCount = n => Number.isSafeInteger(n)&&n>=0;
+          if (!ledger || ledger.coverageComplete !== false || !safeCount(ledger.observationCount) ||
+              !safeCount(ledger.distinctSourceLocations) || ledger.distinctSourceLocations>ledger.observationCount ||
+              !safeCount(ledger.invalidObservationCount) || !Array.isArray(ledger.observations) ||
+              ledger.observations.length !== ledger.observationCount ||
+              ![ledger.byStatus,ledger.byReason,ledger.byScope,ledger.byKind].every(x=>validCounts(x)&&Object.values(x).reduce((a,b)=>a+b,0)===ledger.observationCount)) {
+            console.log('- Ledger de llamadas no disponible o incompleto; no se puede certificar cobertura.');
+            process.stderr.write('::warning::ACE HTTP callsite ledger unavailable or invalid.\n');
+          } else {
+            const ledgerCounts={scope:ledger.scope,coverageComplete:false,observations:ledger.observationCount,
+              locations:ledger.distinctSourceLocations,invalid:ledger.invalidObservationCount,byStatus:ledger.byStatus,
+              byReason:ledger.byReason,byScope:ledger.byScope,byKind:ledger.byKind};
+            console.log('- Observaciones HTTP estáticas: ' + ledger.observationCount + '; ubicaciones: ' + ledger.distinctSourceLocations + '; inválidas: ' + ledger.invalidObservationCount + '. No equivale a peticiones reales.');
+            process.stderr.write('ACE callsite ledger counts: ' + JSON.stringify(ledgerCounts) + '\n');
+            const diagnosticRows = ledger.observations.filter(r=>['unresolved','partial','unproven-wrapper','diagnostic-only'].includes(r.status));
+            const candidateRows=[],reasonCounts=Object.create(null);
+            for(const r of diagnosticRows){
+              if(!/^[A-Za-z0-9._/\[\]()-]+$/.test(r.path??'')||!Number.isSafeInteger(r.line)||r.line<1||
+                  !/^[a-f0-9]{40}$/.test(r.blob??'')||!(/^[a-z-]+$/.test(r.kind??'')&&/^[a-z-]+$/.test(r.reason??'')))continue;
+              const count=reasonCounts[r.reason]??0;
+              if(count>=5||candidateRows.length>=60)continue;
+              reasonCounts[r.reason]=count+1;
+              candidateRows.push({path:r.path,line:r.line,blob:r.blob,kind:r.kind,reason:r.reason,status:r.status});
+            }
+            process.stderr.write('ACE callsite diagnostic sample: ' + JSON.stringify({total:diagnosticRows.length,included:candidateRows.length,omitted:diagnosticRows.length-candidateRows.length,locations:candidateRows}) + '\n');
+            if(ledger.invalidObservationCount>0)process.stderr.write('::warning::ACE HTTP callsite ledger omitted invalid observations.\n');
+          }
           for (const e of pending) {
             const id = /^[A-Za-z0-9 ._:/\[\]()-]+$/.test(e.id) ? e.id : '[identificador omitido]';
             const reason = /^[a-z-]+$/.test(e.callerClassification ?? '') ? e.callerClassification : 'no verificado';
