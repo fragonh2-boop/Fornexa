@@ -417,9 +417,11 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
     kind: r.kind,
     rule: r.rule,
     status: r.status,
+    ...(r.rule==='R7 data'&&r.via==='supabase-rest-rpc'&&Array.isArray(r.namedArguments)
+      ? {via:r.via,namedArguments:r.namedArguments} : {}),
     evidence: r.evidence.map(ev => ({ path: ev.path, line: ev.line,
       ...(r.rule === 'R14 native-entry' || r.rule === 'R15 pwa-entry' ? { blob: ev.blob, role: ev.role } :
-          r.rule === 'R7 data' && (r.from.startsWith('bucket:') || r.to.startsWith('bucket:')) && SHA_RE.test(ev.blob || '')
+          r.rule === 'R7 data' && (r.from.startsWith('bucket:') || r.to.startsWith('bucket:') || r.via==='supabase-rest-rpc') && SHA_RE.test(ev.blob || '')
             ? { blob: ev.blob, ...(typeof ev.role === 'string' ? {role:ev.role} : {}) } : {}),
     })),
   });
@@ -929,6 +931,14 @@ function selfTest() {
     assert.deepEqual(l.evidence.find(x=>x.identity==='public.f(uuid)').rollback,[rollback]);
     assert.deepEqual(full.manifest.relations.find(x=>x.to===bucket).evidence,proof);
     assert.equal(full.manifest.relations.find(x=>x.to===rpc).status,'partial');
+    const rpcProof=[{path:route,line:4,blob:'4'.repeat(40)},{path:route,line:2,blob:'4'.repeat(40),role:'supabase-origin'}];
+    const restRpc={...rpcRelation,via:'supabase-rest-rpc',namedArguments:['p_token'],evidence:rpcProof};
+    const restPlan=run([{path:route,status:'M'}],65536,{...catalog,relations:[restRpc,bucketRelation]});
+    const restEdge=restPlan.manifest.relations.find(x=>x.to===rpc);
+    assert.equal(restEdge.via,'supabase-rest-rpc');
+    assert.equal(restEdge.status,'partial');
+    assert.deepEqual(restEdge.namedArguments,['p_token']);
+    assert.deepEqual(restEdge.evidence,rpcProof);
     assert.ok(!l.evidence.some(x=>x.identity==='public.other(text)'));
     assert.equal(run([{path:other,status:'M'}]).manifest.sqlLineage,undefined);
     const sql=run([{path:m2,status:'M'}]).manifest.sqlLineage;
