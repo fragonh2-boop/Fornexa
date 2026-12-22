@@ -44,7 +44,7 @@ const PSQL_PRECOND_LINE_2 = 'sudo apt-get update && sudo apt-get install -y post
 const PSQL_PRECOND_LINE_3 = 'fi';
 
 export const RULES_CATALOG = Object.freeze({
-  positive: Object.freeze(['R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'R7', 'R8', 'R9', 'R10', 'R11', 'R12', 'R13', 'R14', 'R15']),
+  positive: Object.freeze(['R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'R7', 'R8', 'R9', 'R10', 'R11', 'R12', 'R13', 'R14', 'R15', 'R16']),
   negative: Object.freeze(['N1', 'N2', 'N3', 'N4', 'N5', 'N6']),
 });
 
@@ -345,7 +345,56 @@ export function normalizeTreeMap(treeInput) {
   throw new Error('Unsupported treeMap container');
 }
 
-const ENTRY_CONFIG = new Set(['mobile-driver/app.json', 'mobile-driver/eas.json', 'public/manifest.webmanifest']);
+// Conservative declaration-only test preload parser. No shell expansion or execution.
+export function literalTestPreloads(command, suite=false) {
+  if(typeof command!=='string'||/[\r\n]/.test(command))return [];
+  const tokens=command.trim().split(/[ \t]+/);
+  if(tokens.shift()!=='node'||tokens.length<2)return [];
+  const target=tokens.pop();
+  if(suite?target!=='tests/*.test.ts':!/^tests\/[a-zA-Z0-9._-]+\.test\.ts$/.test(target))return [];
+  let test=false;const paths=[],seen=new Set();
+  for(let i=0;i<tokens.length;i++){
+    const tok=tokens[i];
+    if(tok==='--test'){if(test)return [];test=true;continue;}
+    if(tok==='--experimental-test-module-mocks'||tok==='--experimental-strip-types')continue;
+    if(tok==='--import'){
+      const value=tokens[++i];
+      if(!value||!/^(?:\.\/)?scripts\/[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*\.mjs$/.test(value))return [];
+      const path=value.replace(/^\.\//,'');
+      if(seen.has(path))return [];
+      seen.add(path);paths.push(path);
+      continue;
+    }
+    return [];
+  }
+  return test?paths:[];
+}
+
+
+// Only the audited, literal registration shape is credited; no execution is inferred.
+function extractLiteralTestRegistration(filePath, source) {
+  if(filePath!=='scripts/test-register.mjs')return null;
+  const ast=ts.createSourceFile(filePath,source,ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);
+  if(ast.parseDiagnostics.length || ast.statements.length!==3)return null;
+  const [a,b,c]=ast.statements;
+  const named=(node,mod,name)=>{
+    if(!ts.isImportDeclaration(node)||!ts.isStringLiteral(node.moduleSpecifier)||node.moduleSpecifier.text!==mod||
+      node.attributes||node.assertClause||!node.importClause||node.importClause.isTypeOnly||node.importClause.name)return false;
+    const binds=node.importClause.namedBindings;
+    if(!binds||!ts.isNamedImports(binds)||binds.elements.length!==1)return false;
+    const e=binds.elements[0];return !e.isTypeOnly&&!e.propertyName&&e.name.text===name;
+  };
+  if(!named(a,'node:module','register')||!named(b,'node:url','pathToFileURL')||!ts.isExpressionStatement(c))return null;
+  const call=c.expression;
+  if(!ts.isCallExpression(call)||call.questionDotToken||!ts.isIdentifier(call.expression)||call.expression.text!=='register'||call.arguments.length!==2)return null;
+  const [spec,base]=call.arguments;
+  if(!ts.isStringLiteral(spec)||!/^\.\/[a-zA-Z0-9_-]+\.mjs$/.test(spec.text)||!ts.isCallExpression(base)||base.questionDotToken||
+    !ts.isIdentifier(base.expression)||base.expression.text!=='pathToFileURL'||base.arguments.length!==1||
+    !ts.isStringLiteral(base.arguments[0])||base.arguments[0].text!=='./scripts/')return null;
+  return {path:'scripts/'+spec.text.slice(2),line:lineAt(ast,call),importLines:[lineAt(ast,a),lineAt(ast,b)]};
+}
+
+const ENTRY_CONFIG = new Set(['package.json', 'mobile-driver/app.json', 'mobile-driver/eas.json', 'public/manifest.webmanifest']);
 
 function extractEntryConfigFacts(path, source) {
   let parsed;
@@ -361,7 +410,20 @@ function extractEntryConfigFacts(path, source) {
     if (!node) return;
     configReferences.push({ kind, line: lineAt(ast, node), ...(value === undefined ? {} : { value }), ...(profile ? { profile } : {}) });
   }
-  if (path === 'mobile-driver/app.json') {
+  if (path === 'package.json') {
+    // Duplicate JSON keys cannot supply unambiguous declaration evidence.
+    const uniqueProperty=(obj,key)=>{
+      if(!obj||!ts.isObjectLiteralExpression(obj))return null;
+      const matches=obj.properties.filter(p=>ts.isPropertyAssignment(p)&&ts.isStringLiteral(p.name)&&p.name.text===key);
+      return matches.length===1?matches[0]:null;
+    };
+    const scripts=uniqueProperty(root,'scripts')?.initializer;
+    const test=uniqueProperty(scripts,'test');
+    if(test&&ts.isStringLiteral(test.initializer)&&test.initializer.text===parsed?.scripts?.test){
+      for(const path of literalTestPreloads(test.initializer.text,true))
+        configReferences.push({kind:'test-preload',line:lineAt(ast,test),value:path});
+    }
+  } else if (path === 'mobile-driver/app.json') {
     const candidate = parsed?.expo?.scheme;
     if (typeof candidate === 'string' && /^[a-z][a-z0-9+.-]*$/i.test(candidate)) {
       add(property(root, 'expo')?.initializer, 'scheme', 'mobile-scheme', candidate);
@@ -4763,7 +4825,9 @@ export function analyzeFileFacts(filePath, blobSha, source, tsPathsSet) {
   if (filePath.endsWith('.py')) {
     return { path: filePath, blob: blobSha, kind: 'py' };
   }
-  return { path: filePath, blob: blobSha, ...extractTsFileFacts(filePath, source, tsPathsSet) };
+  const registration=extractLiteralTestRegistration(filePath,source);
+  return { path: filePath, blob: blobSha, ...extractTsFileFacts(filePath, source, tsPathsSet),
+    ...(registration?{testRegistration:registration}:{}) };
 }
 
 function buildEntryRecord(fields) {
@@ -6286,6 +6350,26 @@ export function relate(entries, analysesInput, { nativeNavigation = null, pwa = 
     }
   }
 
+  // R16: root package declaration -> indexed preload -> literal registered resolver.
+  // These are static harness dependencies, not HTTP consumers or test executions.
+  const pkg=idx.byId.get('config:package.json');
+  if(pkg&&!pkg.parseError){
+    for(const ref of pkg.configReferences||[]){
+      if(ref.kind!=='test-preload')continue;
+      const loader=idx.byId.get('script:'+ref.value);
+      if(!loader||!analysesObj[loader.path]||analysesObj[loader.path].blob!==loader.blob)continue;
+      addRelation({from:pkg.id,to:loader.id,kind:'test-harness',rule:'R16 test-harness',status:'mapped',
+        via:'root-package-test-script',evidence:[{path:pkg.path,blob:pkg.blob,line:ref.line}]});
+      const registration=analysesObj[loader.path].testRegistration;
+      const resolver=registration&&idx.byId.get('script:'+registration.path);
+      if(resolver&&analysesObj[resolver.path]?.blob===resolver.blob){
+        addRelation({from:loader.id,to:resolver.id,kind:'test-harness',rule:'R16 test-harness',status:'mapped',
+          via:'literal-node-register',evidence:[...registration.importLines,registration.line]
+            .map(line=>({path:loader.path,blob:loader.blob,line}))});
+      }
+    }
+  }
+
   if (nativeNavigation?.kind === 'native-navigation' && nativeNavigation.httpConsumer === false) {
     const from = idx.byPathFirst.get(nativeNavigation.from);
     const to = idx.byPathFirst.get(nativeNavigation.to);
@@ -7047,6 +7131,31 @@ function buildSyntheticCatalog(files) {
 
 function runSelfTests() {
   selfTestSqlLineage(assert);
+  {
+    const loader='scripts/test-register.mjs', resolver='scripts/test-resolver.mjs';
+    const command='node --experimental-test-module-mocks --import ./scripts/test-register.mjs --experimental-strip-types --test tests/*.test.ts';
+    const pkg=JSON.stringify({scripts:{test:command}});
+    const register='import { register } from "node:module";\nimport { pathToFileURL } from "node:url";\nregister("./test-resolver.mjs", pathToFileURL("./scripts/"));';
+    const files={'package.json':pkg,[loader]:register,[resolver]:'export function resolve() {}'};
+    const links=(overrides={})=>buildSyntheticCatalog({...files,...overrides}).relations.filter(r=>r.rule==='R16 test-harness');
+    const actual=links();
+    assert.equal(actual.length,2);
+    assert.ok(actual.some(r=>r.from==='config:package.json'&&r.to==='script:'+loader&&r.kind==='test-harness'&&r.evidence[0].line===1));
+    assert.ok(actual.some(r=>r.from==='script:'+loader&&r.to==='script:'+resolver&&r.evidence.length===3&&r.evidence[2].line===3));
+    assert.equal(links({'package.json':'{"scripts":{"test":"bad","test":'+JSON.stringify(command)+'}}'}).length,0);
+    assert.equal(links({'package.json':JSON.stringify({scripts:{test:command.replace('--import','&& --import')}})}).length,0);
+    assert.equal(links({'package.json':JSON.stringify({scripts:{test:command.replace(' --import','\n--import')}})}).length,0);
+    assert.equal(links({[loader]:register.replace('node:module','./fake.mjs')}).length,1);
+    assert.equal(links({[loader]:register+'\nregister = other;'}).length,1);
+    assert.equal(links({[loader]:register.replace('./scripts/','../scripts/')}).length,1);
+    assert.equal(links({[loader]:register.replace('./test-resolver.mjs','./missing.mjs')}).length,1);
+    assert.equal(links({[loader]:register.replace('register(','register?.(')}).length,1);
+    assert.deepEqual(literalTestPreloads(command,true),[loader]);
+    assert.deepEqual(literalTestPreloads(command.replace('tests/*.test.ts','tests/a.test.ts')), [loader]);
+    assert.deepEqual(literalTestPreloads(command.replace('./scripts/test-register.mjs','./scripts/../test-register.mjs'),true),[]);
+    assert.deepEqual(literalTestPreloads(command.replace('--test','--test --test'),true),[]);
+    assert.deepEqual(literalTestPreloads(command.replace('--test','--import ./scripts/test-register.mjs --test'),true),[]);
+  }
   {
     const migration = 'supabase/migrations/20260101000000_routine.sql';
     const code = "CREATE FUNCTION public.example_routine(p uuid) RETURNS text AS $$ SELECT 'x'; $$ LANGUAGE sql;";
