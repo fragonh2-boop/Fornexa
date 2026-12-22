@@ -125,6 +125,7 @@ jobs:
           unavailable() {
             echo "::warning::ACE navigation comparison unavailable ($1)."
             echo "::warning::ACE data comparison unavailable ($1)."
+            echo "::warning::ACE HTTP comparison unavailable ($1)."
             printf '\n### ACE v8: comparación de navegación y evidencia de datos/SQL\n- No comparable (%s). No se puede concluir que no haya pérdidas.\n' "$1" >> "$GITHUB_STEP_SUMMARY"
           }
           if [[ ! "$BASE" =~ ^[0-9a-f]{40}$ || ! "$MERGE" =~ ^[0-9a-f]{40}$ ]] ||
@@ -214,11 +215,35 @@ jobs:
               reduced:d.reducedContractCount,lostMapped:d.lostMappedCount,lostCandidates:d.lostCandidateCount,
               sqlChanged:d.changedSqlDefinitionCount,omitted:d.omittedEvidenceCount}) + '\n');
           }
+          const hc=m.httpComparison;
+          lines.push('', '### ACE v8: comparación de observaciones HTTP');
+          if(!hc||hc.status!=='comparable'){
+            lines.push('- Comparación HTTP no disponible o no comparable; no se puede concluir que no haya pérdidas.');
+            process.stderr.write('::warning::ACE HTTP comparison unavailable or incomparable.\n');
+          } else {
+            for(const k of ['reducedContractCount','lostMappedCount','lostCandidateCount','newUnresolvedGroupCount','newUnresolvedObservationCount','omittedEvidenceCount']) assert.ok(Number.isSafeInteger(hc[k])&&hc[k]>=0);
+            assert.ok(Array.isArray(hc.evidence)&&hc.evidence.length+hc.omittedEvidenceCount===hc.reducedContractCount+hc.newUnresolvedGroupCount);
+            lines.push('- Contratos con evidencia reducida: '+hc.reducedContractCount,
+              '- Reducción mapeada: '+hc.lostMappedCount+'; candidatos: '+hc.lostCandidateCount+' (no acumulables).',
+              '- Nuevos grupos no resueltos: '+hc.newUnresolvedGroupCount+'; observaciones adicionales: '+hc.newUnresolvedObservationCount,
+              '- Evidencias omitidas por presupuesto: '+hc.omittedEvidenceCount);
+            if(hc.reducedContractCount>0)process.stderr.write('::warning::ACE HTTP contracts have reduced static evidence.\n');
+            if(hc.newUnresolvedGroupCount>0)process.stderr.write('::warning::ACE HTTP has new unresolved static observations.\n');
+            if(hc.omittedEvidenceCount>0)process.stderr.write('::warning::ACE HTTP comparison evidence omitted by budget.\n');
+            const safe = v => typeof v === 'string' && /^[A-Za-z0-9 ._:/,\[\]()-]+$/.test(v) ? v : '[identificador omitido]';
+            for(const e of hc.evidence){
+              assert.ok(e&&e.row&&['http-reduced','http-new-unresolved'].includes(e.kind));
+              lines.push('  - `'+safe(e.row.kind)+'` '+safe(e.row.sourceScope)+' '+safe(e.row.method??'no especificado')+': '+safe(e.row.reason??e.kind));
+            }
+            process.stderr.write('ACE HTTP comparison counts: '+JSON.stringify({status:hc.status,reduced:hc.reducedContractCount,
+              lostMapped:hc.lostMappedCount,lostCandidates:hc.lostCandidateCount,newUnresolvedGroups:hc.newUnresolvedGroupCount,
+              newUnresolvedObservations:hc.newUnresolvedObservationCount,omitted:hc.omittedEvidenceCount})+'\n');
+          }
           if (rc === '2') {
             lines.push('- Presupuesto insuficiente para el manifiesto completo.');
             process.stderr.write('::warning::ACE navigation manifest budget insufficient.\n');
           }
-          lines.push('- Informativo: navegación QR/PWA y evidencia de datos/SQL; no certifica cobertura total ni fallos en ejecución.');
+          lines.push('- Informativo: navegación QR/PWA y evidencia de datos/SQL/HTTP; no certifica cobertura total ni fallos en ejecución.');
           console.log(lines.join('\n'));
           JS
           then
