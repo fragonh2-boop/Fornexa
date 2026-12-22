@@ -2553,6 +2553,7 @@ function extractTsFileFacts(filePath, source, tsPathsSet) {
   const wrapperCalls = [];
   const externalContracts = [];
   const dataOps = [];
+  const bucketImports = [];
   const actionUses = [];
   const navEvents = [];
   const browserGets = [];
@@ -3213,7 +3214,7 @@ function extractTsFileFacts(filePath, source, tsPathsSet) {
         );
         if (!isBufferFrom && (prop === 'from' || prop === 'rpc') && node.arguments.length >= 1) {
           const arg0 = node.arguments[0];
-          if (ts.isStringLiteral(arg0) || ts.isNoSubstitutionTemplateLiteral(arg0)) {
+          if (ts.isStringLiteral(arg0) || ts.isNoSubstitutionTemplateLiteral(arg0) || ts.isIdentifier(arg0)) {
             const sourceClient = prop === 'from' && ts.isPropertyAccessExpression(receiver)
               && receiver.name.text === 'storage' && ts.isIdentifier(receiver.expression)
               ? binder.resolveRef(receiver.expression) : null;
@@ -3222,7 +3223,18 @@ function extractTsFileFacts(filePath, source, tsPathsSet) {
               ? binder.resolveRef(factoryCall.expression) : null;
             const isBucket = factory?.kind === 'import' && !factory.reassigned && factory.spec === '@/lib/supabase-admin'
               && factory.importedName === 'createSupabaseAdmin';
-            const rawName = isBucket ? arg0.text : arg0.text.replace(/^[a-z0-9_]+\./, '');
+            const isLiteral = ts.isStringLiteral(arg0) || ts.isNoSubstitutionTemplateLiteral(arg0);
+            const binding = isBucket && ts.isIdentifier(arg0) ? binder.resolveRef(arg0) : null;
+            // Only value imports of a directly bound client and a named local constant.
+            const valueImport = rec => rec?.kind === 'import' && !rec.reassigned
+              && ts.isImportSpecifier(rec.declNode) && !rec.declNode.isTypeOnly
+              && !rec.declNode.parent.parent.isTypeOnly;
+            if (graphInfo.parseDiagnostics === 0 && valueImport(factory) && valueImport(binding)
+                && /^@\/lib\/[A-Za-z0-9_/-]+$/.test(binding.spec)) {
+              bucketImports.push({ spec: binding.spec, importedName: binding.importedName, line: lineAt(ast, arg0),
+                owner: scopeName || '__module__' });
+            }
+            const rawName = isLiteral ? (isBucket ? arg0.text : arg0.text.replace(/^[a-z0-9_]+\./, '')) : null;
             if (rawName) {
               dataOps.push({
                 kind: isBucket ? 'bucket' : prop === 'from' ? 'table' : 'rpc',
@@ -3431,6 +3443,16 @@ function extractTsFileFacts(filePath, source, tsPathsSet) {
     emailEmitterExports,
     qrEmitterExports,
     dataOps,
+    bucketImports,
+    exportedBucketLiterals: graphInfo.parseDiagnostics === 0 ? ast.statements.flatMap(stmt =>
+      ts.isVariableStatement(stmt) && (stmt.declarationList.flags & ts.NodeFlags.Const) && hasExportModifier(stmt)
+        ? stmt.declarationList.declarations.flatMap(decl => {
+          const rec = binder.getDecl(decl);
+          return ts.isIdentifier(decl.name) && rec?.kind === 'const' && !rec.reassigned && decl.initializer
+            && (ts.isStringLiteral(decl.initializer) || ts.isNoSubstitutionTemplateLiteral(decl.initializer))
+            && /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(decl.initializer.text)
+            ? [{ key: decl.name.text, value: decl.initializer.text, line: lineAt(ast, decl.name) }] : [];
+        }) : []) : [],
     actionUses,
     navEvents,
     browserGets,
@@ -4744,6 +4766,39 @@ function computeFileAnalyses(treeMap, readBlob, options = {}) {
   return { eligible, tsPathsSet, analyses, skipped };
 }
 
+// Enrich fresh or cached per-file facts only after both source blobs have been analyzed.
+export function resolveBucketImports(analyses, sourcePaths) {
+  const resolved = new Map(analyses);
+  const extensions = ['.ts','.tsx','.js','.jsx','.mjs','.mts','.cts','.cjs','.d.ts'];
+  const candidatesFor = base => [base, ...extensions.map(e => base+e),
+    ...extensions.map(e => base+'/index'+e)].filter(p => sourcePaths.has(p));
+  const factories = candidatesFor('lib/supabase-admin');
+  if (factories.length !== 1 || !analyses.has(factories[0])) return resolved;
+  for (const [path, from] of analyses) {
+    for (const use of from.bucketImports || []) {
+      if (!/^@\/lib\/[A-Za-z0-9_/-]+$/.test(use.spec) || path.startsWith('mobile-driver/')) continue;
+      const base = posix.normalize(use.spec.slice(2));
+      if (!base.startsWith('lib/')) continue;
+      // Do not guess if multiple files can resolve the same extensionless import,
+      // including a file omitted from analysis due to its size.
+      const candidates = candidatesFor(base);
+      if (candidates.length !== 1) continue;
+      const target = candidates[0];
+      const facts = analyses.get(target);
+      const hits = facts?.exportedBucketLiterals?.filter(x => x.key === use.importedName) || [];
+      if (hits.length !== 1 || !/^[a-f0-9]{40}$/.test(facts?.blob || '')) continue;
+      const [hit] = hits;
+      if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(hit.value) || !Number.isSafeInteger(hit.line) || hit.line < 1) continue;
+      const current = resolved.get(path);
+      resolved.set(path, { ...current, dataOps: [...current.dataOps, {
+        kind: 'bucket', name: hit.value, line: use.line, owner: use.owner,
+        constantEvidence: { path: target, blob: facts.blob, line: hit.line, role: 'bucket-constant' },
+      }] });
+    }
+  }
+  return resolved;
+}
+
 function collectEntriesFromAnalyses(eligible, analyses) {
   const entries = [];
   const dataItems = new Map();
@@ -4975,7 +5030,7 @@ function collectEntriesFromAnalyses(eligible, analyses) {
 export function catalogEntries(treeInput, readBlob, options = {}) {
   const treeMap = normalizeTreeMap(treeInput);
   const { eligible, analyses } = computeFileAnalyses(treeMap, readBlob, options);
-  return collectEntriesFromAnalyses(eligible, analyses);
+  return collectEntriesFromAnalyses(eligible, resolveBucketImports(analyses, new Set(treeMap.keys())));
 }
 
 function buildEntryIndexes(entries, analyses) {
@@ -5649,6 +5704,7 @@ export function relate(entries, analysesInput, { nativeNavigation = null, pwa = 
             status,
             evidence: [
               { path: p, line: op.line, blob: facts.blob },
+              ...(op.constantEvidence ? [op.constantEvidence] : []),
               ...(defs[0] ? [{ path: defs[0].path, line: defs[0].line, blob: defs[0].blob }] : []),
             ],
           });
@@ -6647,7 +6703,8 @@ function pickNegativeSample(negatives, limit = 20) {
 export function buildCatalogFromTree({ sha, treeSha = null, rawLsTree = null, treeMap: suppliedTreeMap = null, readBlob, analyzeBlob = null, wmsPhase = null, wmsMode = 'strict' }) {
   const treeMap = suppliedTreeMap ? normalizeTreeMap(suppliedTreeMap) : parseGitTree(rawLsTree);
   const { eligible, analyses, skipped } = computeFileAnalyses(treeMap, readBlob, { analyzeBlob });
-  const rawEntries = collectEntriesFromAnalyses(eligible, analyses);
+  const effective = resolveBucketImports(analyses, new Set(treeMap.keys()));
+  const rawEntries = collectEntriesFromAnalyses(eligible, effective);
   const qrInputs = qrSourcePaths.map(path => [path, treeMap.get(path)]);
   const nativeNavigation = qrInputs.every(([, obj]) => obj?.type === 'blob'
     && ['100644', '100755'].includes(obj.mode) && Number.isSafeInteger(obj.bytes) && obj.bytes <= 262144)
@@ -6663,7 +6720,7 @@ export function buildCatalogFromTree({ sha, treeSha = null, rawLsTree = null, tr
     blobs[file] = {code: readBlob(obj.blobSha), blob: obj.blobSha};
   }
   const pwa = identifyPwa(blobs, paths);
-  const { entries, relations, unresolved, negatives, warnings } = relate(rawEntries, analyses, { nativeNavigation, pwa });
+  const { entries, relations, unresolved, negatives, warnings } = relate(rawEntries, effective, { nativeNavigation, pwa });
   const summary = summarizeByKind(entries);
   const wms = extractWmsFactSummary({ sha, treeMap, lsTreeRaw: rawLsTree, eligible, analyses, readBlob, wmsPhase, wmsMode });
   const effectiveWarnings = wms.verificationStatus === 'unverified'
@@ -7152,6 +7209,67 @@ function runSelfTests() {
     assert.ok(!catalog.entries.some(e=>e.id==='table:transport-evidence'));
     assert.equal(catalog.summary.data.tables, 1);
     assert.equal(catalog.summary.data.buckets, 1);
+  }
+
+  // Imported bucket names: resolve source and definition independently of cached caller facts.
+  {
+    const route = 'app/api/example/route.ts', lib = 'lib/preset.ts';
+    const migration = 'supabase/migrations/20260101000000_bucket.sql';
+    const factory = 'import {createSupabaseAdmin as make} from "@/lib/supabase-admin";';
+    const imported = 'import {STORE as S} from "@/lib/preset";';
+    const source = (body, imports = factory + imported) => imports + '\nexport async function GET(){const admin=make(); '+body+'}';
+    const call = 'admin.storage.from(S).download("object");';
+    const declaration = 'export const STORE="first";';
+    const baseFiles = {
+      'lib/supabase-admin.ts': 'export function createSupabaseAdmin(){return {} as any;}',
+      [route]: source(call), [lib]: declaration,
+      [migration]: "INSERT INTO storage.buckets (id, name) VALUES ('first','first');",
+    };
+    const edges = c => c.relations.filter(r=>r.from==='api:GET /api/example' && r.to.startsWith('bucket:') && r.rule==='R7 data');
+    const before = buildSyntheticCatalog(baseFiles), confirmed = edges(before);
+    assert.equal(confirmed.length,1);
+    assert.equal(confirmed[0].to,'bucket:first');
+    assert.equal(confirmed[0].status,'mapped');
+    assert.equal(confirmed[0].evidence[0].line,2);
+    assert.deepEqual(confirmed[0].evidence[1], {path:lib,blob:before.entries.find(e=>e.path===lib).blob,line:1,role:'bucket-constant'});
+    assert.equal(confirmed[0].evidence.at(-1).path,migration);
+    assert.ok(!before.entries.some(e=>e.id==='table:first'));
+    // Changed definition must invalidate the cross-file result, even if caller stays identical.
+    const changed = buildSyntheticCatalog({...baseFiles,[lib]:'export const STORE="second";'});
+    assert.deepEqual(edges(changed).map(e=>[e.to,e.status]),[['bucket:second','partial']]);
+    assert.deepEqual(before.entries.filter(e=>e.kind==='handler'),changed.entries.filter(e=>e.kind==='handler'));
+    for (const [label,overrides] of [
+      ['not exported',{[lib]:'const STORE="first";'}],
+      ['mutable',{[lib]:'export let STORE="first";'}],
+      ['computed',{[lib]:'export const STORE=choose();'}],
+      ['reassigned',{[lib]:'export const STORE="first"; STORE="second";'}],
+      ['ambiguous import',{'lib/preset.tsx':declaration}],
+      ['unindexed competing JSX',{'lib/preset.jsx':declaration}],
+      ['ambiguous factory',{'lib/supabase-admin.tsx':baseFiles['lib/supabase-admin.ts']}],
+      ['shadowed constant',{[route]:source('function f(S){'+call+'}') }],
+      ['shadowed client',{[route]:source('function f(admin){'+call+'}') }],
+      ['mutated client',{[route]:source('admin.storage.from=other;'+call)}],
+      ['type-only constant',{[route]:source(call,factory+'import type {STORE as S} from "@/lib/preset";')}],
+      ['type-only factory',{[route]:source(call,'import type {createSupabaseAdmin as make} from "@/lib/supabase-admin";'+imported)}],
+      ['table receiver',{[route]:source('admin.from(S);')}],
+      ['helper receiver',{[route]:source('other.storage.from(S);')}],
+    ]) assert.deepEqual(edges(buildSyntheticCatalog({...baseFiles,...overrides})),[],label);
+    const multi = buildSyntheticCatalog({...baseFiles,[route]:source(call+'\nadmin.storage.from(S).remove(["object"]);')});
+    assert.equal(edges(multi).length,2);
+    assert.ok(edges(multi).every(r=>r.evidence[1].role==='bucket-constant'));
+    // Same per-file caller facts can be reused with a new definition; no cached mutation.
+    const factoryPath = 'lib/supabase-admin.ts';
+    const paths = new Set([route,lib,factoryPath]);
+    const factoryFacts = analyzeFileFacts(factoryPath,'4'.repeat(40),baseFiles[factoryPath],paths);
+    const caller = analyzeFileFacts(route,'1'.repeat(40),baseFiles[route],paths);
+    const a=analyzeFileFacts(lib,'2'.repeat(40),declaration,paths);
+    const b=analyzeFileFacts(lib,'3'.repeat(40),'export const STORE="second";',paths);
+    const resolve = facts => resolveBucketImports(new Map([[route,caller],[lib,facts],[factoryPath,factoryFacts]]),paths).get(route).dataOps;
+    assert.deepEqual(caller.dataOps,[]);
+    assert.deepEqual(resolve(a).map(x=>[x.name,x.constantEvidence.blob]),[['first','2'.repeat(40)]]);
+    assert.deepEqual(resolve(b).map(x=>[x.name,x.constantEvidence.blob]),[['second','3'.repeat(40)]]);
+    assert.deepEqual(caller.dataOps,[]);
+    assert.deepEqual(resolveBucketImports(new Map([[route,caller],[lib,a],[factoryPath,factoryFacts]]),new Set([...paths,'lib/preset/index.ts'])).get(route).dataOps,[]);
   }
 
   // Native/PWA entry contracts are not HTTP consumers.
