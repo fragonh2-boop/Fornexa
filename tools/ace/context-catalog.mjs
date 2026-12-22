@@ -21,6 +21,8 @@ import {
 const SHA_RE = /^[a-f0-9]{40}$/;
 const ANALYZER_RULE_FILES = [
   './context-relations.mjs',
+  './context-qr-probe.mjs',
+  './context-pwa-probe.mjs',
   './context-profiles.mjs',
   './context-graph.mjs',
   './context-inventory.mjs',

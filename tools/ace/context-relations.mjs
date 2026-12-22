@@ -1,3 +1,5 @@
+import { identifyPwa } from './context-pwa-probe.mjs';
+import { identify, qrSourcePaths } from './context-qr-probe.mjs';
 // ACE v8: deterministic per-SHA architecture catalog and relation engine (pure, git-free).
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -40,7 +42,7 @@ const PSQL_PRECOND_LINE_2 = 'sudo apt-get update && sudo apt-get install -y post
 const PSQL_PRECOND_LINE_3 = 'fi';
 
 export const RULES_CATALOG = Object.freeze({
-  positive: Object.freeze(['R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'R7', 'R8', 'R9', 'R10', 'R11', 'R12', 'R13']),
+  positive: Object.freeze(['R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'R7', 'R8', 'R9', 'R10', 'R11', 'R12', 'R13', 'R14', 'R15']),
   negative: Object.freeze(['N1', 'N2', 'N3', 'N4', 'N5', 'N6']),
 });
 
@@ -5143,7 +5145,7 @@ function resolveWrapperChain(analysesObj, tsPathsSet, startPath, startFnName, de
   return null;
 }
 
-export function relate(entries, analysesInput) {
+export function relate(entries, analysesInput, { nativeNavigation = null, pwa = null } = {}) {
   const analysesObj = analysesInput instanceof Map ? Object.fromEntries(analysesInput) : (analysesInput || {});
   const tsPathsSet = new Set(Object.keys(analysesObj).filter(p => /\.(ts|tsx|js|mjs)$/.test(p)));
   const idx = buildEntryIndexes(entries, analysesObj);
@@ -5975,6 +5977,41 @@ export function relate(entries, analysesInput) {
     }
   }
 
+  if (nativeNavigation?.kind === 'native-navigation' && nativeNavigation.httpConsumer === false) {
+    const from = idx.byPathFirst.get(nativeNavigation.from);
+    const to = idx.byPathFirst.get(nativeNavigation.to);
+    const config = idx.byId.get('config:mobile-driver/app.json');
+    if (from?.kind === 'code' && to?.kind === 'mobile' && config && !config.parseError && Array.isArray(nativeNavigation.evidence)
+      && nativeNavigation.evidence.some(e => e.role === 'scheme' && e.path === config.path && e.blob === config.blob)
+      && nativeNavigation.evidence.some(e => e.role === 'qr' && e.path === from.path && e.blob === from.blob)
+      && nativeNavigation.evidence.some(e => e.role === 'listen' && e.path === to.path && e.blob === to.blob)) {
+      addRelation({from: from.id, to: to.id, kind: 'native-navigation', rule: 'R14 native-entry',
+        status: 'mapped', evidence: nativeNavigation.evidence});
+    }
+  }
+
+  if (pwa?.kind === 'pwa-entry-navigation' && pwa.launchPath === '/' && pwa.httpConsumer === false
+      && pwa.links?.length === 2) {
+    const [a, b] = pwa.links;
+    const layout = idx.byId.get('code:app/layout.tsx');
+    const config = idx.byId.get('config:public/manifest.webmanifest');
+    const root = idx.byId.get('page:/');
+    const ev = (list, expected) => list?.length === expected.length && expected.every(([node, role], i) => {
+      const e = list[i];
+      return node && e.role === role && e.path === node.path && e.blob === node.blob
+        && Number.isSafeInteger(e.line) && e.line > 0;
+    });
+    if (layout && config && !config.parseError && root && a.from === layout.path && a.to === config.path
+        && b.from === config.path && b.to === root.path
+        && a.kind === 'manifest-reference' && b.kind === 'pwa-start-navigation'
+        && ev(a.evidence, [[layout, 'metadata']]) && ev(b.evidence, [[config, 'start-url'], [root, 'declared-page']])) {
+      for (const [link, from, to] of [[a, layout, config], [b, config, root]]) {
+        addRelation({from: from.id, to: to.id, kind: link.kind, rule: 'R15 pwa-entry',
+          status: 'mapped', evidence: link.evidence});
+      }
+    }
+  }
+
   const incomingByTo = new Map();
   const outgoingByFrom = new Map();
   for (const e of entries) {
@@ -6611,7 +6648,22 @@ export function buildCatalogFromTree({ sha, treeSha = null, rawLsTree = null, tr
   const treeMap = suppliedTreeMap ? normalizeTreeMap(suppliedTreeMap) : parseGitTree(rawLsTree);
   const { eligible, analyses, skipped } = computeFileAnalyses(treeMap, readBlob, { analyzeBlob });
   const rawEntries = collectEntriesFromAnalyses(eligible, analyses);
-  const { entries, relations, unresolved, negatives, warnings } = relate(rawEntries, analyses);
+  const qrInputs = qrSourcePaths.map(path => [path, treeMap.get(path)]);
+  const nativeNavigation = qrInputs.every(([, obj]) => obj?.type === 'blob'
+    && ['100644', '100755'].includes(obj.mode) && Number.isSafeInteger(obj.bytes) && obj.bytes <= 262144)
+    ? identify(Object.fromEntries(qrInputs.map(([path, obj]) => [
+      path, { code: readBlob(obj.blobSha), blob: obj.blobSha }
+    ]))) : null;
+  const path = 'public/manifest.webmanifest';
+  const paths = [...treeMap.keys()];
+  const blobs = {};
+  for (const [file, obj] of treeMap) {
+    if (file !== path && file !== 'app/layout.tsx' && !/^app\/(?:\([^/]+\)\/)*page\.(?:tsx?|jsx?)$/.test(file)) continue;
+    if (obj.type !== 'blob' || !['100644','100755'].includes(obj.mode) || obj.bytes > 262144) continue;
+    blobs[file] = {code: readBlob(obj.blobSha), blob: obj.blobSha};
+  }
+  const pwa = identifyPwa(blobs, paths);
+  const { entries, relations, unresolved, negatives, warnings } = relate(rawEntries, analyses, { nativeNavigation, pwa });
   const summary = summarizeByKind(entries);
   const wms = extractWmsFactSummary({ sha, treeMap, lsTreeRaw: rawLsTree, eligible, analyses, readBlob, wmsPhase, wmsMode });
   const effectiveWarnings = wms.verificationStatus === 'unverified'
@@ -7100,6 +7152,36 @@ function runSelfTests() {
     assert.ok(!catalog.entries.some(e=>e.id==='table:transport-evidence'));
     assert.equal(catalog.summary.data.tables, 1);
     assert.equal(catalog.summary.data.buckets, 1);
+  }
+
+  // Native/PWA entry contracts are not HTTP consumers.
+  {
+    const files = {
+      "app/dashboard/viajes/[id]/MobileAccessPanel.tsx": "import {useEffect} from \"react\";\nimport QRCode from \"qrcode\";\nfunction mobileAccessLink(token:string){return `fornexa-mobile://trip/${token}`;}\nexport default function MobileAccessPanel(){useEffect(()=>{QRCode.toDataURL(mobileAccessLink(\"synthetic\"));},[]); return null;}\n",
+      "mobile-driver/RootApp.tsx": "import {useEffect} from \"react\";\nimport {Linking} from \"react-native\";\nfunction tripTokenFromUrl(value:string){const url=new URL(value); if(url.protocol!==\"fornexa-mobile:\") return \"\"; return url.pathname;}\nexport default function RootApp(){useEffect(()=>{function openUrl(url:string){const token=tripTokenFromUrl(url);} Linking.getInitialURL().then(openUrl); Linking.addEventListener(\"url\",({url})=>openUrl(url));},[]); return null;}\n",
+      "mobile-driver/app.json": "{\"expo\":{\"scheme\":\"fornexa-mobile\"}}",
+      "app/layout.tsx": "export const metadata={manifest:\"/manifest.webmanifest\"};\nexport default function RootLayout(){return null;}\n",
+      "app/page.tsx": "export default function Home(){return null;}\n",
+      "public/manifest.webmanifest": "{\"start_url\":\"/\"}",
+      "app/api/trips/route.ts": "export async function GET(){return Response.json({});}\n"
+    };
+    const nav = c => c.relations.filter(r => r.rule === 'R14 native-entry' || r.rule === 'R15 pwa-entry');
+    const original = buildSyntheticCatalog(files);
+    assert.deepEqual(nav(original).map(r=>r.rule).sort(), ['R14 native-entry','R15 pwa-entry','R15 pwa-entry']);
+    assert.equal(original.entries.filter(e=>e.id==='config:public/manifest.webmanifest').length,1);
+    assert.equal(original.entries.filter(e=>e.id==='config:mobile-driver/app.json').length,1);
+    const handler = c => c.entries.find(e=>e.id==='api:GET /api/trips');
+    assert.equal(handler(original)?.callerClassification,'unknown');
+    const newScheme = buildSyntheticCatalog({...files,'mobile-driver/app.json':'{"expo":{"scheme":"different"}}'});
+    assert.deepEqual(nav(newScheme).map(r=>r.rule).sort(),['R15 pwa-entry','R15 pwa-entry']);
+    const newStart = buildSyntheticCatalog({...files,'public/manifest.webmanifest':'{"start_url":"/dashboard"}'});
+    assert.deepEqual(nav(newStart).map(r=>r.rule),['R14 native-entry']);
+    const duplicate = buildSyntheticCatalog({...files,'pages/index.tsx':'export default function Alt(){return null;}'});
+    assert.deepEqual(nav(duplicate).map(r=>r.rule),['R14 native-entry']);
+    for (const c of [newScheme,newStart,duplicate]) {
+      assert.equal(handler(c)?.callerClassification,'unknown');
+      assert.equal(c.entries.filter(e=>e.id==='config:public/manifest.webmanifest').length,1);
+    }
   }
 
   console.log('context-relations self-test: PASS');
