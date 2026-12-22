@@ -51,9 +51,24 @@ jobs:
             console.log('- ' + k + ': ' + s.total + ' inventariados, ' + s.unresolved + ' sin resolver, ' + s.partial + ' parciales');
           }
           console.log('- Almacenes: ' + c.wms.verificationStatus);
+          const r7 = c.relations.filter(r => r.rule === 'R7 data');
+          const sql = c.sqlLineage;
+          const sqlCount = sql?.routines?.length ?? null;
+          const versioned = Array.isArray(sql?.routines) ? sql.routines.filter(g => g.history.filter(e => e.kind === 'definition').length > 1).length : null;
+          const inventory = {relations:c.relations.length,r7:r7.length,
+            storage:r7.filter(r => r.from.startsWith('bucket:') || r.to.startsWith('bucket:')).length,
+            restRpc:r7.filter(r => r.via === 'supabase-rest-rpc').length,
+            telemetryRpc:r7.filter(r => r.via === 'supabase-rest-rpc-dispatch').length,
+            sqlDeclarations:sql?.declarationCount ?? null,sqlIdentities:sqlCount,
+            sqlVersioned:versioned,sqlOpaque:sql?.opaqueStatements?.length ?? null,
+            sqlExplicitOrderComparable:sql?.explicitOrderComparable ?? null};
+          console.log('- Datos R7: ' + r7.length + ' relaciones candidatas (no implica estado real).');
+          console.log('- SQL explícito: ' + (sqlCount ?? 'no disponible') + ' identidades; ' + (versioned ?? 'no disponible') + ' versionadas.');
+          process.stderr.write('ACE inventory counts: ' + JSON.stringify(inventory) + '\n');
           const methods = c.entries.filter(e => e.id.startsWith('api:'));
           const pending = methods.filter(e => e.status === 'unresolved' || e.status === 'partial');
           console.log('- Métodos HTTP: ' + methods.length + '; vínculos pendientes: ' + pending.length);
+          process.stderr.write('ACE HTTP counts: ' + JSON.stringify({methods:methods.length,pending:pending.length}) + '\n');
           for (const e of pending) {
             const id = /^[A-Za-z0-9 ._:/\[\]()-]+$/.test(e.id) ? e.id : '[identificador omitido]';
             const reason = /^[a-z-]+$/.test(e.callerClassification ?? '') ? e.callerClassification : 'no verificado';
@@ -69,7 +84,8 @@ jobs:
           set -euo pipefail
           unavailable() {
             echo "::warning::ACE navigation comparison unavailable ($1)."
-            printf '\n### ACE v8: comparación de navegación\n- No comparable (%s). No se puede concluir que no haya pérdidas.\n' "$1" >> "$GITHUB_STEP_SUMMARY"
+            echo "::warning::ACE data comparison unavailable ($1)."
+            printf '\n### ACE v8: comparación de navegación y evidencia de datos/SQL\n- No comparable (%s). No se puede concluir que no haya pérdidas.\n' "$1" >> "$GITHUB_STEP_SUMMARY"
           }
           if [[ ! "$BASE" =~ ^[0-9a-f]{40}$ || ! "$MERGE" =~ ^[0-9a-f]{40}$ ]] ||
              [[ "$(git rev-parse HEAD)" != "$MERGE" ]] ||
@@ -117,11 +133,52 @@ jobs:
               lines.push('  - `' + safe(e.rule) + '`: `' + safe(e.from) + '` → `' + safe(e.to) + '`');
             }
           }
+          const d = m.dataComparison;
+          lines.push('', '### ACE v8: comparación de evidencia de datos y declaraciones SQL');
+          if (!d) {
+            lines.push('- Comparación de datos no disponible; no se puede concluir que no haya pérdidas.');
+            process.stderr.write('::warning::ACE data comparison unavailable.\n');
+          } else {
+            assert.ok(['comparable', 'incomparable'].includes(d.status));
+            assert.ok(['explicit-order-only', 'incomparable', 'not-available'].includes(d.sqlStatus));
+            for (const k of ['reducedContractCount','lostMappedCount','lostCandidateCount','changedSqlDefinitionCount','omittedEvidenceCount']) assert.ok(Number.isSafeInteger(d[k]) && d[k] >= 0);
+            assert.ok(Array.isArray(d.evidence) && d.evidence.length + d.omittedEvidenceCount === d.reducedContractCount + d.changedSqlDefinitionCount);
+            if (d.status === 'incomparable') {
+              assert.equal(d.reducedContractCount, 0);
+              lines.push('- Evidencia R7 no comparable; no se puede concluir que no haya pérdidas.');
+              process.stderr.write('::warning::ACE data snapshots are incomparable.\n');
+            } else {
+              lines.push('- Contratos con evidencia estática reducida: ' + d.reducedContractCount,
+                '- Reducción de relaciones mapeadas: ' + d.lostMappedCount,
+                '- Reducción de candidatos de relación: ' + d.lostCandidateCount + ' (cifra no acumulable con la anterior).');
+              if (d.reducedContractCount > 0) process.stderr.write('::warning::ACE data contracts have reduced static evidence; review the summary.\n');
+            }
+            if (d.sqlStatus !== 'explicit-order-only') {
+              assert.equal(d.changedSqlDefinitionCount, 0);
+              lines.push('- Comparación de declaraciones SQL no disponible o no comparable.');
+              process.stderr.write('::warning::ACE SQL explicit lineage comparison unavailable.\n');
+            } else {
+              lines.push('- Cambios en evidencia de definiciones SQL explícitas: ' + d.changedSqlDefinitionCount);
+              if (d.changedSqlDefinitionCount > 0) process.stderr.write('ACE SQL explicit definition evidence changed; review the summary.\n');
+            }
+            lines.push('- Evidencias omitidas por presupuesto: ' + d.omittedEvidenceCount);
+            if (d.omittedEvidenceCount > 0) process.stderr.write('::warning::ACE data/SQL comparison evidence omitted by budget.\n');
+            const safe = v => typeof v === 'string' && /^[A-Za-z0-9 ._:/,\[\]()-]+$/.test(v) ? v : '[identificador omitido]';
+            for (const e of d.evidence) {
+              assert.ok(e && e.row);
+              if (e.kind === 'data-contract') lines.push('  - `' + safe(e.row.from) + '` → `' + safe(e.row.to) + '`: evidencia reducida.');
+              else if (e.kind === 'sql-declaration') lines.push('  - `' + safe(e.row.identity) + '`: ' + safe(e.row.status));
+              else throw new Error('Unsupported evidence kind');
+            }
+            process.stderr.write('ACE data comparison counts: ' + JSON.stringify({status:d.status,sqlStatus:d.sqlStatus,
+              reduced:d.reducedContractCount,lostMapped:d.lostMappedCount,lostCandidates:d.lostCandidateCount,
+              sqlChanged:d.changedSqlDefinitionCount,omitted:d.omittedEvidenceCount}) + '\n');
+          }
           if (rc === '2') {
             lines.push('- Presupuesto insuficiente para el manifiesto completo.');
             process.stderr.write('::warning::ACE navigation manifest budget insufficient.\n');
           }
-          lines.push('- Informativo: solo navegación QR/PWA; no certifica cobertura total ni fallos en ejecución.');
+          lines.push('- Informativo: navegación QR/PWA y evidencia de datos/SQL; no certifica cobertura total ni fallos en ejecución.');
           console.log(lines.join('\n'));
           JS
           then
