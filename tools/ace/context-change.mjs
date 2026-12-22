@@ -1,8 +1,12 @@
 // ACE v8: diff-bounded change manifest planner within strict UTF-8 byte budget.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
+import { buildGitCatalog, computeAnalyzerRulesDigest } from './context-catalog.mjs';
 import { plan as v7BudgetPlan } from './context-budget.mjs';
 import { CATALOG_FORMAT_VERSION, TOOL_VERSION } from './context-relations.mjs';
 
@@ -66,7 +70,66 @@ function bytesOf(value) {
   return Buffer.byteLength(serializeManifest(value), 'utf8');
 }
 
-export function planChange({ baseSha, headSha, diffEntries, catalog, budget, module: targetModule = null }) {
+const navigationComparisonFailure = reason => ({status:'incomparable',reason,contracts:[]});
+const navigationRule = r => (r.rule === 'R14 native-entry' && r.kind === 'native-navigation')
+  || (r.rule === 'R15 pwa-entry' && ['manifest-reference','pwa-start-navigation'].includes(r.kind));
+const navigationKey = r => JSON.stringify([r.rule,r.kind,r.from,r.to]);
+
+// A loss is loss of static confirmation, not evidence of a runtime outage.
+function lostNavigationContracts({baseSha,headSha,base,head,diffEntries,targetModule=null,rulesDigest}) {
+  if (base?.sha!==baseSha || head?.sha!==headSha || baseSha===headSha
+      || base.formatVersion!==head.formatVersion || !/^[a-f0-9]{16}$/.test(rulesDigest || '')) {
+    return navigationComparisonFailure('snapshot-identity-mismatch');
+  }
+  validateV8Catalog(base);
+  validateV8Catalog(head);
+  const idx = new Map(base.entries.map(e=>[e.id,e]));
+  const affected = new Set(diffEntries.map(x=>x.path));
+  const mapped = new Set(head.relations.filter(r=>navigationRule(r)&&r.status==='mapped').map(navigationKey));
+  const groups = new Map();
+  for (const r of base.relations) {
+    if (!navigationRule(r) || r.status!=='mapped' || mapped.has(navigationKey(r))) continue;
+    const ends = [idx.get(r.from),idx.get(r.to)];
+    if (ends.some(e=>!e)) return navigationComparisonFailure('missing-base-endpoint');
+    if (ends.some(e=>e.kind==='demo'||e.area==='demo') || !ends.some(e=>isInModuleScope(e,targetModule))) continue;
+    if (!Array.isArray(r.evidence) || !r.evidence.length || r.evidence.some(e=>!e.path || !SHA_RE.test(e.blob || '') || !Number.isSafeInteger(e.line) || e.line<1)) {
+      return navigationComparisonFailure('invalid-base-evidence');
+    }
+    const cited = [...new Set([...ends.map(e=>e.path),...r.evidence.map(e=>e.path)])].filter(p=>affected.has(p)).sort();
+    if (!cited.length) continue;
+    const key = navigationKey(r);
+    const rec = groups.get(key) || {rule:r.rule,kind:r.kind,from:r.from,to:r.to,changedEvidence:[],status:'not-confirmed-at-head',baseEvidence:[]};
+    rec.changedEvidence = [...new Set([...rec.changedEvidence,...cited])].sort();
+    for (const ev of r.evidence) {
+      const row = {path:ev.path,blob:ev.blob,line:ev.line,role:ev.role};
+      if (!rec.baseEvidence.some(x=>isDeepStrictEqual(x,row))) rec.baseEvidence.push(row);
+    }
+    groups.set(key,rec);
+  }
+  for (const row of groups.values()) row.baseEvidence.sort((a,b)=>a.path.localeCompare(b.path)||a.line-b.line||a.blob.localeCompare(b.blob)||String(a.role).localeCompare(String(b.role)));
+  return {status:'comparable',rulesDigest,contracts:[...groups.values()].sort((a,b)=>navigationKey(a).localeCompare(navigationKey(b)))};
+}
+
+// Rebuild both exact Git trees using this process's analyzer, no network fetch.
+// A caller-provided digest alone is not proof of comparable catalogs.
+export function compareNavigationAtRevisions({baseSha,headSha,catalog,diffEntries,targetModule=null,
+  build=buildGitCatalog,digest=computeAnalyzerRulesDigest}) {
+  try {
+    if (!SHA_RE.test(baseSha)||!SHA_RE.test(headSha)||baseSha===headSha||catalog?.sha!==headSha) return navigationComparisonFailure('snapshot-identity-mismatch');
+    const before = digest();
+    if (!/^[a-f0-9]{16}$/.test(before || '')) return navigationComparisonFailure('invalid-analyzer-digest');
+    const base=build({sha:baseSha,wmsMode:'diagnostic'});
+    const head=build({sha:headSha,wmsMode:'diagnostic'});
+    if (before!==digest()) return navigationComparisonFailure('analyzer-changed');
+    const stripCache = value => { const {cache, ...rest}=value; return rest; };
+    if (!isDeepStrictEqual(stripCache(head),stripCache(catalog))) return navigationComparisonFailure('head-catalog-mismatch');
+    return lostNavigationContracts({baseSha,headSha,base,head,diffEntries,targetModule,rulesDigest:before});
+  } catch {
+    return navigationComparisonFailure('catalog-build-or-validation-failed');
+  }
+}
+
+export function planChange({ baseSha, headSha, diffEntries, catalog, budget, module: targetModule = null, contractComparison = null }) {
   validateV8Catalog(catalog);
   if (!Number.isSafeInteger(budget) || budget < 1024 || budget > 1048576) {
     throw new Error(`Invalid byte budget: ${String(budget)}`);
@@ -311,6 +374,8 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
     .filter(r => selected.has(r.from) && selected.has(r.to) && eligibleEdge(r))
     .map(formatRelation);
 
+  const lossRows = contractComparison?.status === 'comparable' ? contractComparison.contracts : [];
+  const selectedLossRows = [];
   const buildManifest = (items, rels, omittedList, status, extra = {}) => {
     const wmsUnverified = catalog.wms.verificationStatus === 'unverified';
     const unresolvedCount = catalog.coverage?.unresolved?.count ?? catalog.unresolved.length;
@@ -353,10 +418,18 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
           ? 'WMS release phase & runtime flags verification (UNVERIFIED in diagnostic catalog)'
           : 'Runtime flags default OFF verification',
       ],
+      contractComparison: {
+        status: contractComparison?.status || 'not-compared',
+        reason: contractComparison?.reason || null,
+        rulesDigest: contractComparison?.rulesDigest || null,
+        lostConfirmationCount: lossRows.length,
+        omittedEvidenceCount: lossRows.length - selectedLossRows.length,
+        evidence: [...selectedLossRows],
+      },
       items,
       relations: rels,
       omitted: omittedList,
-      degraded: omittedList.length > 0 || (status === 'candidate-only' && rels.length < allRelevantRels.filter(r => {
+      degraded: contractComparison?.status === 'incomparable' || lossRows.length > selectedLossRows.length || omittedList.length > 0 || (status === 'candidate-only' && rels.length < allRelevantRels.filter(r => {
         const ids = new Set(items.map(i => i.id));
         return ids.has(r.from) && ids.has(r.to);
       }).length),
@@ -385,7 +458,7 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
   const minWithRels = buildManifest(tier1Items, tier1InternalRels, optionalRecords.map(r => r.entry.id), 'candidate-only');
   const minNoRels = buildManifest(tier1Items, [], optionalRecords.map(r => r.entry.id), 'candidate-only');
 
-  const baseMandatory = minWithRels.bytes <= budget ? minWithRels : minNoRels;
+  const baseMandatory = !lossRows.length && minWithRels.bytes <= budget ? minWithRels : minNoRels;
   if (baseMandatory.bytes > budget) {
     const insuff = buildManifest([], [], [], 'budget-insufficient', {
       minimumBytes: minNoRels.bytes,
@@ -397,6 +470,13 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
     return { manifest: insuff, serialized: insuffSerialized, exitCode: 2 };
   }
 
+  // Mandatory count stays visible even when individual evidence cannot fit.
+  // Prioritize loss evidence over optional items and current relations.
+  for (const row of lossRows) {
+    selectedLossRows.push(row);
+    const probe = buildManifest(tier1Items, baseMandatory.relations, optionalRecords.map(r => r.entry.id), 'candidate-only');
+    if (probe.bytes > budget) selectedLossRows.pop();
+  }
   const chosenItems = [...tier1Items];
   const chosenIds = new Set(tier1IdSet);
   const allOptionalIds = optionalRecords.map(r => r.entry.id);
@@ -740,6 +820,90 @@ function selfTest() {
     assert.equal(webChanged.manifest.coverage.complete,false);
   }
 
+  // A deleted or modified navigation proof must not silently disappear from the plan.
+  {
+    const web = {id:'code:app/dashboard/viajes/[id]/MobileAccessPanel.tsx',path:'app/dashboard/viajes/[id]/MobileAccessPanel.tsx',module:'tms',kind:'code',status:'mapped'};
+    const mobile = {id:'mobile:mobile-driver/RootApp.tsx',path:'mobile-driver/RootApp.tsx',module:'mobile',kind:'mobile',status:'mapped'};
+    const cfg = {id:'config:mobile-driver/app.json',path:'mobile-driver/app.json',module:'mobile',kind:'config',status:'mapped'};
+    const root = {id:'page:/',path:'app/page.tsx',module:'shared',kind:'page',status:'mapped'};
+    const manifest = {id:'config:public/manifest.webmanifest',path:'public/manifest.webmanifest',module:'shared',kind:'config',status:'mapped'};
+    const proof = [{path:cfg.path,blob:'1'.repeat(40),line:9,role:'scheme'}];
+    const qr = {from:web.id,to:mobile.id,kind:'native-navigation',rule:'R14 native-entry',status:'mapped',evidence:proof};
+    const pwa = {from:manifest.id,to:root.id,kind:'pwa-start-navigation',rule:'R15 pwa-entry',status:'mapped',evidence:[{path:manifest.path,blob:'2'.repeat(40),line:5,role:'start-url'}]};
+    const entries=[web,mobile,cfg,root,manifest];
+    const base={...validShell,sha:baseSha,entries,relations:[qr,pwa]};
+    const head={...validShell,sha:headSha,entries,relations:[]};
+    const lossDiff=[{path:cfg.path,status:'D'},{path:manifest.path,status:'M'}];
+    const digest=()=> '3'.repeat(16);
+    const build=({sha,wmsMode})=>{assert.equal(wmsMode,'diagnostic'); return sha===baseSha?base:head;};
+    const compare=(overrides={})=>compareNavigationAtRevisions({baseSha,headSha,catalog:head,diffEntries:lossDiff,build,digest,...overrides});
+    const result=compare();
+    assert.equal(result.status,'comparable');
+    assert.equal(result.contracts.length,2);
+    assert.deepEqual(result.contracts.find(r=>r.rule==='R14 native-entry').baseEvidence,proof);
+    assert.deepEqual(result.contracts.find(r=>r.rule==='R14 native-entry').changedEvidence,[cfg.path]);
+    assert.equal(result.contracts.find(r=>r.rule==='R14 native-entry').status,'not-confirmed-at-head');
+    assert.equal(compare({targetModule:'wms',diffEntries:[lossDiff[0]]}).contracts.length,0);
+    assert.equal(compare({diffEntries:[{path:'lib/unrelated.ts',status:'M'}]}).contracts.length,0);
+    const kept={...head,relations:[{...qr,evidence:[{...proof[0],line:10,blob:'4'.repeat(40)}]}]};
+    assert.equal(compare({catalog:kept,build:({sha})=>sha===baseSha?base:kept}).contracts.length,1);
+    const partial={...head,relations:[{...qr,status:'partial'}]};
+    assert.equal(compare({catalog:partial,build:({sha})=>sha===baseSha?base:partial}).contracts.length,2);
+    assert.equal(compare({catalog:{...head,cache:{rulesDigest:'other'}}}).status,'comparable');
+    assert.equal(compare({catalog:{...head,entries:[]}}).reason,'head-catalog-mismatch');
+    let reads=0;
+    assert.equal(compare({digest:()=>String(++reads).repeat(16)}).reason,'analyzer-changed');
+    assert.equal(compare({build:()=>{throw new Error('missing base');}}).reason,'catalog-build-or-validation-failed');
+    assert.equal(compare({baseSha:headSha}).reason,'snapshot-identity-mismatch');
+    const invalid={...base,relations:[{...qr,evidence:[{...proof[0],blob:'bad'}]}]};
+    assert.equal(compare({build:({sha})=>sha===baseSha?invalid:head}).reason,'invalid-base-evidence');
+    const pass=(budget,cc=result)=>planChange({baseSha,headSha,diffEntries:lossDiff,catalog:head,budget,contractComparison:cc});
+    const full=pass(65536);
+    assert.ok(full.manifest.contractComparison.evidence.length===2);
+    assert.equal(full.manifest.contractComparison.lostConfirmationCount,2);
+    assert.equal(full.manifest.contractComparison.omittedEvidenceCount,0);
+    const floor=pass(1024);
+    assert.equal(floor.exitCode,2);
+    assert.equal(floor.manifest.contractComparison.lostConfirmationCount,2);
+    const tight=pass(floor.manifest.minimumBytes);
+    assert.equal(tight.exitCode,0);
+    assert.ok(tight.manifest.bytes<=tight.manifest.budget);
+    assert.ok(tight.manifest.contractComparison.omittedEvidenceCount>0);
+    assert.equal(tight.manifest.degraded,true);
+    assert.equal(pass(65536,null).manifest.contractComparison.status,'not-compared');
+    assert.equal(pass(65536,compare({build:()=>{throw new Error('missing base');}})).manifest.degraded,true);
+    assert.equal(Buffer.byteLength(full.serialized,'utf8'),full.manifest.bytes);
+  }
+
+  // Real Git snapshots and the real analyzer: validate the comparison boundary.
+  {
+    const dir=mkdtempSync(join(tmpdir(),'ace-navigation-compare-'));
+    const git=(...args)=>execFileSync('git',['-c','user.name=ACE Test','-c','user.email=ace@example.invalid','-c','commit.gpgsign=false',...args],{cwd:dir,encoding:'utf8'}).trim();
+    try {
+      git('init','-q');
+      mkdirSync(join(dir,'app'),{recursive:true});
+      mkdirSync(join(dir,'public'),{recursive:true});
+      writeFileSync(join(dir,'app/layout.tsx'),'export const metadata={manifest:"/manifest.webmanifest"};\nexport default function Layout(){return null;}\n');
+      writeFileSync(join(dir,'app/page.tsx'),'export default function Page(){return null;}\n');
+      const manifest='public/manifest.webmanifest';
+      writeFileSync(join(dir,manifest),JSON.stringify({start_url:'/',scope:'/'}));
+      git('add','.'); git('commit','-qm','base');
+      const from=git('rev-parse','HEAD');
+      const oldBlob=git('rev-parse',from+':'+manifest);
+      writeFileSync(join(dir,manifest),JSON.stringify({start_url:'/login',scope:'/'}));
+      git('add',manifest); git('commit','-qm','head');
+      const to=git('rev-parse','HEAD');
+      const build=args=>buildGitCatalog({...args,repoDir:dir});
+      const head=build({sha:to,wmsMode:'diagnostic'});
+      assert.equal(head.relations.filter(r=>r.rule==='R15 pwa-entry').length,0);
+      const result=compareNavigationAtRevisions({baseSha:from,headSha:to,catalog:head,diffEntries:gitDiffNameStatus(from,to,dir),build});
+      assert.equal(result.status,'comparable');
+      assert.equal(result.contracts.length,2);
+      assert.ok(result.contracts.every(r=>r.changedEvidence.includes(manifest)));
+      assert.ok(result.contracts.some(r=>r.baseEvidence.some(ev=>ev.path===manifest&&ev.blob===oldBlob)));
+    } finally { rmSync(dir,{recursive:true,force:true}); }
+  }
+
   console.log('context-change self-test: PASS');
 }
 
@@ -754,16 +918,19 @@ function main() {
   const positional = [];
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--module') { i++; continue; }
+    if (args[i] === '--compare-navigation') continue;
     if (!args[i].startsWith('-')) positional.push(args[i]);
   }
   const [baseSha, headSha, catalogPath, budgetStr] = positional;
   if (!baseSha || !headSha || !catalogPath || !budgetStr) {
-    throw new Error('Usage: node tools/ace/context-change.mjs <baseSha> <headSha> <catalog.json> <bytes> [--module m]');
+    throw new Error('Usage: node tools/ace/context-change.mjs <baseSha> <headSha> <catalog.json> <bytes> [--module m] [--compare-navigation]');
   }
   const budget = Number(budgetStr);
   const catalog = JSON.parse(readFileSync(catalogPath, 'utf8'));
   const diffEntries = gitDiffNameStatus(baseSha, headSha);
-  const { serialized, exitCode } = planChange({ baseSha, headSha, diffEntries, catalog, budget, module: targetModule });
+  const contractComparison = args.includes('--compare-navigation')
+    ? compareNavigationAtRevisions({baseSha,headSha,catalog,diffEntries,targetModule}) : null;
+  const { serialized, exitCode } = planChange({ baseSha, headSha, diffEntries, catalog, budget, module: targetModule, contractComparison });
   process.stdout.write(serialized);
   if (exitCode !== 0) process.exitCode = exitCode;
 }
