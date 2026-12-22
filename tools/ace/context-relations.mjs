@@ -4805,10 +4805,10 @@ function compareRouteSpecificity(ranksA, ranksB) {
   return ranksA.length - ranksB.length;
 }
 
-function matchHandlersByUrl(urlSegments, handlerEntries) {
+function matchHandlerResolution(urlSegments, handlerEntries) {
   let bestRanks = null;
   let bestGroup = null;
-  let ambiguous = false;
+  let bestPatterns = [];
   const groups = new Map();
   for (const h of handlerEntries) {
     if (!groups.has(h.pattern)) groups.set(h.pattern, []);
@@ -4821,13 +4821,17 @@ function matchHandlersByUrl(urlSegments, handlerEntries) {
     if (cmp > 0) {
       bestRanks = ranks;
       bestGroup = list;
-      ambiguous = false;
+      bestPatterns = [pattern];
     } else if (cmp === 0) {
-      ambiguous = true;
+      bestPatterns.push(pattern);
     }
   }
-  return bestGroup && !ambiguous ? [...bestGroup].sort((a, b) => a.id.localeCompare(b.id)) : [];
+  const patterns=bestPatterns.sort();
+  return {handlers:bestGroup&&patterns.length===1?[...bestGroup].sort((a,b)=>a.id.localeCompare(b.id)):[],
+    reason:patterns.length>1?'ambiguous-handler-pattern':patterns.length===1?'matched':'no-matching-handler',patterns};
 }
+
+function matchHandlersByUrl(urlSegments,handlerEntries){return matchHandlerResolution(urlSegments,handlerEntries).handlers;}
 
 function resolveBestRouteTarget(urlSegments, routeEntries) {
   const groups = new Map();
@@ -5379,6 +5383,17 @@ function resolveWrapperChain(analysesObj, tsPathsSet, startPath, startFnName, de
   return null;
 }
 
+// These are variant observations, not the count of distinct runtime requests.
+export function summarizeHttpObservations(rows) {
+  const valid=rows.filter(r=>typeof r.path==='string'&&/^[a-f0-9]{40}$/.test(r.blob||'')&&Number.isSafeInteger(r.line)&&r.line>0);
+  valid.sort((a,b)=>a.path.localeCompare(b.path)||a.line-b.line||JSON.stringify(a).localeCompare(JSON.stringify(b)));
+  const byStatus={}, byReason={},byScope={};
+  for(const r of valid){byStatus[r.status]=(byStatus[r.status]||0)+1;byReason[r.reason]=(byReason[r.reason]||0)+1;const scope=r.sourceScope||'unclassified';byScope[scope]=(byScope[scope]||0)+1;}
+  return {scope:'direct-fetch-variants-and-url-observations-only',coverageComplete:false,
+    observationCount:valid.length,distinctSourceLocations:new Set(valid.map(r=>JSON.stringify([r.path,r.blob,r.line]))).size,
+    invalidObservationCount:rows.length-valid.length,byStatus,byReason,byScope,observations:valid};
+}
+
 export function relate(entries, analysesInput, { nativeNavigation = null, pwa = null } = {}) {
   const analysesObj = analysesInput instanceof Map ? Object.fromEntries(analysesInput) : (analysesInput || {});
   const tsPathsSet = new Set(Object.keys(analysesObj).filter(p => /\.(ts|tsx|js|mjs)$/.test(p)));
@@ -5386,6 +5401,7 @@ export function relate(entries, analysesInput, { nativeNavigation = null, pwa = 
   const relations = [];
   const warnings = [];
   const negatives = [];
+  const httpObservations = [];
   const relSeen = new Set();
 
   const addRelation = rel => {
@@ -5419,7 +5435,12 @@ export function relate(entries, analysesInput, { nativeNavigation = null, pwa = 
     }
 
     if (facts.kind === 'ts') {
+      const observationScope=sourceEntry?.kind==='test'||p.startsWith('tests/')?'test':sourceEntry?.kind==='demo'||sourceEntry?.area==='demo'?'demo':'source-not-runtime-proof';
       for (const neg of facts.negativeCandidates || []) {
+        if (['dynamic-endpoint','external-fetch-url'].includes(neg.reason)) httpObservations.push({sourceScope:observationScope,
+          path:p,blob:facts.blob,line:neg.line,kind:'fetch-url-observation',status:neg.reason==='external-fetch-url'?'external-not-internal':'unresolved',
+          reason:neg.reason,sourceIds:[],targetIds:[],
+        });
         if (neg.rule === 'N5' && neg.identifier) {
           const imp = resolveImportedSymbolInfo(analysesObj, tsPathsSet, p, neg.identifier);
           if (imp && imp.targetFacts?.isUseServer) continue;
@@ -5545,21 +5566,27 @@ export function relate(entries, analysesInput, { nativeNavigation = null, pwa = 
       // Helper to resolve matching HTTP method handler(s) by pattern + method.
       // Never falls back to a sibling HTTP method when a literal method is absent on the target route.
       const resolveHandlerTargets = (urlSegments, method, methodLiteral) => {
-        const matches = matchHandlersByUrl(urlSegments, idx.handlerEntries);
-        if (!matches.length) return { handlers: [], status: 'unresolved', methodMismatch: false, exportedMethods: [] };
+        const match = matchHandlerResolution(urlSegments, idx.handlerEntries), matches=match.handlers;
+        if (!matches.length) return { handlers: [], status: 'unresolved', methodMismatch: false, exportedMethods: [],reason:match.reason,patterns:match.patterns };
         if (methodLiteral) {
           const exact = matches.find(h => h.method === method);
-          if (exact) return { handlers: [exact], status: 'mapped', methodMismatch: false, exportedMethods: matches.map(h => h.method) };
-          return { handlers: [], status: 'unresolved', methodMismatch: true, exportedMethods: matches.map(h => h.method) };
+          if (exact) return { handlers: [exact], status: 'mapped', methodMismatch: false, exportedMethods: matches.map(h => h.method),reason:'literal-method-matched',patterns:match.patterns };
+          return { handlers: [], status: 'unresolved', methodMismatch: true, exportedMethods: matches.map(h => h.method),reason:'unexported-http-method',patterns:match.patterns };
         }
-        return { handlers: matches, status: 'partial', methodMismatch: false, exportedMethods: matches.map(h => h.method) };
+        return { handlers: matches, status: 'partial', methodMismatch: false, exportedMethods: matches.map(h => h.method),reason:'method-not-static',patterns:match.patterns };
       };
 
       // R2 / R4 / R5 direct fetch calls
       for (const fc of facts.fetchCalls || []) {
         const fromIds = getSourceIdsForOwner(fc.owner);
-        if (!fromIds.length) continue;
         const resolved = resolveHandlerTargets(fc.segments, fc.method, fc.methodLiteral);
+        httpObservations.push({sourceScope:observationScope,path:p,blob:facts.blob,line:fc.line,kind:'direct-fetch-variant',
+          method:fc.method,methodLiteral:fc.methodLiteral,conditionalMethod:Boolean(fc.conditionalMethod),
+          targetPath:fc.route,rule:fc.rule,via:fc.via||'fetch',
+          status:fromIds.length?resolved.status:'unresolved',reason:fromIds.length?resolved.reason:'missing-source-entry',
+          sourceIds:[...fromIds].sort(),targetIds:fromIds.length?resolved.handlers.map(h=>h.id).sort():[],
+          candidatePatterns:resolved.patterns,exportedMethods:[...new Set(resolved.exportedMethods)].sort()});
+        if (!fromIds.length) continue;
         if (resolved.methodMismatch) {
           negatives.push({
             rule: 'N6',
@@ -6463,6 +6490,7 @@ export function relate(entries, analysesInput, { nativeNavigation = null, pwa = 
     unresolved,
     negatives,
     warnings,
+    httpCallsiteLedger:summarizeHttpObservations(httpObservations),
   };
 }
 
@@ -6904,7 +6932,7 @@ export function buildCatalogFromTree({ sha, treeSha = null, rawLsTree = null, tr
     blobs[file] = {code: readBlob(obj.blobSha), blob: obj.blobSha};
   }
   const pwa = identifyPwa(blobs, paths);
-  const { entries, relations, unresolved, negatives, warnings } = relate(rawEntries, effective, { nativeNavigation, pwa });
+  const { entries, relations, unresolved, negatives, warnings, httpCallsiteLedger } = relate(rawEntries, effective, { nativeNavigation, pwa });
   const summary = summarizeByKind(entries);
   const wms = extractWmsFactSummary({ sha, treeMap, lsTreeRaw: rawLsTree, eligible, analyses, readBlob, wmsPhase, wmsMode });
   const sqlLineage = lineageFromTree(treeMap, readBlob);
@@ -6939,6 +6967,7 @@ export function buildCatalogFromTree({ sha, treeSha = null, rawLsTree = null, tr
     },
     wms,
     sqlLineage,
+    httpCallsiteLedger,
     coverage,
     warnings: effectiveWarnings,
     skipped,
@@ -7405,6 +7434,49 @@ function runSelfTests() {
     assert.ok(!catalog.entries.some(e=>e.id==='table:transport-evidence'));
     assert.equal(catalog.summary.data.tables, 1);
     assert.equal(catalog.summary.data.buckets, 1);
+  }
+
+  // Ledger of observed variants: ties and method mismatches are not resolved callers.
+  {
+    const source='lib/http-probes.ts';
+    const files={
+      'app/api/example/[id]/route.ts':'export async function GET(){return Response.json({});}',
+      'app/api/example/[other]/route.ts':'export async function GET(){return Response.json({});}',
+      'app/api/example/static/route.ts':'export async function POST(){return Response.json({});}',
+      [source]:[
+        'export async function run(other:string,url:string){',
+        'await fetch("/api/example/abc");',
+        'await fetch("/api/example/static");',
+        'await fetch("/api/example/static",{method:"POST"});',
+        'await fetch("/api/missing");',
+        'await fetch(url);',
+        'await fetch("https://example.invalid/path");',
+        '}',
+      ].join('\n'),
+    };
+    const catalog=buildSyntheticCatalog(files);
+    const ledger=catalog.httpCallsiteLedger,rows=ledger.observations.filter(r=>r.path===source);
+    assert.equal(ledger.coverageComplete,false);
+    const at=line=>rows.find(r=>r.line===line);
+    assert.equal(at(2).reason,'ambiguous-handler-pattern');
+    assert.deepEqual(at(2).targetIds,[]);
+    assert.equal(at(2).candidatePatterns.length,2);
+    assert.equal(at(3).reason,'unexported-http-method');
+    assert.equal(at(4).status,'mapped');
+    assert.deepEqual(at(4).targetIds,['api:POST /api/example/static']);
+    assert.equal(at(5).reason,'no-matching-handler');
+    assert.equal(at(6).reason,'dynamic-endpoint');
+    assert.equal(at(7).status,'external-not-internal');
+    assert.ok(rows.every(r=>/^[a-f0-9]{40}$/.test(r.blob)));
+    assert.ok(rows.every(r=>r.sourceScope==='source-not-runtime-proof'));
+    assert.ok(!catalog.relations.some(r=>r.from==='code:'+source&&r.to.startsWith('api:GET /api/example/[')));
+    const o={path:source,line:1,blob:'1'.repeat(40),status:'mapped',reason:'literal-method-matched'};
+    const counts=summarizeHttpObservations([o,{...o,method:'POST'},{...o,line:2,method:'GET'},{...o,blob:'bad'}]);
+    assert.equal(counts.observationCount,3);
+    assert.equal(counts.distinctSourceLocations,2);
+    assert.equal(counts.invalidObservationCount,1);
+    assert.equal(counts.byStatus.mapped,3);
+    assert.equal(counts.byScope.unclassified,3);
   }
 
   // Finite telemetry dispatcher: imported literal keys resolve to data candidates, not HTTP callers.
