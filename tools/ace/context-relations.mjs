@@ -2770,7 +2770,7 @@ function extractTsFileFacts(filePath, source, tsPathsSet) {
   const wrapperCalls = [];
   const externalContracts = [];
   const dataOps = [];
-  const columnObservations=[];
+  const columnObservations=[],columnParameterCandidates=[],columnParameterCalls=[];
   const bucketImports = [];
   const telemetryRpcCalls = [];
   const actionUses = [];
@@ -2823,13 +2823,51 @@ function extractTsFileFacts(filePath, source, tsPathsSet) {
     if(!clientKind)return null;
     return {clientKind,factoryPath:path,clientBindingLine:client.line,factoryImportLine:factory.line};
   }
+  function topLevelNamedFunction(node){
+    if(!node||!ts.isFunctionDeclaration(node)||node.parent!==ast||!node.body||!node.name)return null;
+    const matches=ast.statements.filter(s=>ts.isFunctionDeclaration(s)&&s.name?.text===node.name.text);
+    return matches.length===1?{name:node.name.text,line:lineAt(ast,node),exported:hasExportModifier(node)}:null;
+  }
+  function parameterOrigin(recv){
+    if(!ts.isIdentifier(recv))return null;
+    const p=binder.resolveRef(recv),fn=p?.kind==='param'&&!p.reassigned&&!p.propMutated&&!p.storageMutated?topLevelNamedFunction(p.fnNode):null;
+    if(!fn||!Number.isSafeInteger(p.paramIndex)||p.paramIndex<0)return null;
+    return {parameter:{functionName:fn.name,functionLine:fn.line,exported:fn.exported,index:p.paramIndex,line:p.line}};
+  }
+  function columnCallTarget(node){
+    if(!ts.isIdentifier(node.expression))return null;
+    const rec=binder.resolveRef(node.expression);
+    if(rec?.reassigned)return null;
+    if(rec?.kind==='fn'){
+      const fn=topLevelNamedFunction(rec.fnNode);
+      return fn?{targetPath:filePath,targetName:fn.name,localFunctionLine:fn.line}:null;
+    }
+    if(rec?.kind!=='import'||!ts.isImportSpecifier(rec.declNode)||rec.declNode.isTypeOnly||rec.declNode.parent.parent.isTypeOnly)return null;
+    const spec=rec.spec;if(typeof spec!=='string'||!(spec.startsWith('@/')||spec.startsWith('./')||spec.startsWith('../')))return null;
+    if(spec.startsWith('@/')&&filePath.startsWith('mobile-driver/'))return null;
+    const base=posix.normalize(spec.startsWith('@/')?spec.slice(2):posix.join(posix.dirname(filePath),spec)),stem=base.replace(/\.(ts|tsx|js|mjs)$/,'');
+    if(stem.startsWith('../')||stem.startsWith('/'))return null;
+    const matching=[...new Set([base,stem,...['.ts','.tsx','.js','.mjs'].map(e=>stem+e),...['.ts','.tsx','.js','.mjs'].map(e=>stem+'/index'+e)])].filter(p=>tsPathsSet.has(p));
+    if(matching.length!==1)return null;
+    return {targetPath:matching[0],targetName:rec.importedName,calleeImportLine:rec.line};
+  }
+  function collectColumnParameterCalls(node){
+    if(graphInfo.parseDiagnostics!==0||filePath.startsWith('tests/')||filePath.startsWith('scripts/'))return;
+    if(node.questionDotToken)return;
+    const target=columnCallTarget(node);if(!target)return;
+    for(const [argumentIndex,arg] of [...node.arguments].entries()){
+      const origin=directClientOrigin(arg),forwarded=origin?null:parameterOrigin(arg);
+      if(origin)columnParameterCalls.push({...target,...origin,argumentIndex,line:lineAt(ast,node.expression)});
+      else if(forwarded)columnParameterCalls.push({...target,sourceParameter:forwarded.parameter,argumentIndex,line:lineAt(ast,node.expression)});
+    }
+  }
   function directAdminRoot(call){
     let cur=call;
     for(let i=0;i<32&&ts.isCallExpression(cur)&&!cur.questionDotToken&&ts.isPropertyAccessExpression(cur.expression)&&!cur.expression.questionDotToken;i++){
       const method=cur.expression.name.text,recv=cur.expression.expression;
       if(method==='from'){
         if(cur.arguments.length!==1)return null;
-        const table=literalColumnValue(cur.arguments[0]),origin=directClientOrigin(recv);
+        const table=literalColumnValue(cur.arguments[0]),origin=directClientOrigin(recv)??parameterOrigin(recv);
         if(!table||!columnIdentifier(table.text)||!origin)return null;
         return {table:table.text,fromLine:lineAt(ast,cur.arguments[0]),tableLiteralLine:table.line,...origin};
       }
@@ -2873,6 +2911,65 @@ function extractTsFileFacts(filePath, source, tsPathsSet) {
     else if(columnIdentifier(value))columns=[value];else reason='nonliteral-or-complex-column';
     return {...root,owner,line:lineAt(ast,node.expression.name),operation:method,status:columns?'literal-columns':'diagnostic-only',
       ...(columns?{columns,...(literal?{columnLiteralLine:literal.line}:{})}:{reason})};
+  }
+
+  // Finite literal tuple map: preserve the pairing of table, projection and order values from each row.
+  // Exclusive array binding use rules out observed mutation, alias escape and dynamic enumeration.
+  function collectLiteralColumnTupleMap(node){
+    if(graphInfo.parseDiagnostics!==0||filePath.startsWith('tests/')||filePath.startsWith('scripts/')||
+      !ts.isPropertyAccessExpression(node.expression)||node.expression.name.text!=='map'||node.expression.questionDotToken||node.questionDotToken||
+      !ts.isIdentifier(node.expression.expression)||node.arguments.length!==1)return;
+    const receiver=node.expression.expression,rec=binder.resolveRef(receiver),init=rec?.kind==='const'&&!rec.reassigned&&!rec.propMutated?rec.initExpr:null;
+    const cb=node.arguments[0];if(!init||!ts.isArrayLiteralExpression(init)||!init.elements.length||init.elements.length>100||
+      !ts.isArrowFunction(cb)||cb.parameters.length!==1||ts.isBlock(cb.body)||!ts.isArrayBindingPattern(cb.parameters[0].name))return;
+    let refs=0;const uses=n=>{if(ts.isIdentifier(n)&&binder.resolveRef(n)===rec)refs++;ts.forEachChild(n,uses);};uses(ast);
+    if(refs!==1)return;
+    const destruct=cb.parameters[0].name.elements;
+    if(destruct.length!==3||destruct.some(e=>!ts.isBindingElement(e)||!ts.isIdentifier(e.name)||e.dotDotDotToken||e.initializer||e.propertyName))return;
+    const names=destruct.map(e=>e.name.text);
+    if(new Set(names).size!==3)return;
+    const rows=[];
+    for(const [tupleIndex,el] of [...init.elements].entries()){
+      if(!ts.isArrayLiteralExpression(el)||el.elements.length!==3||el.elements.some(v=>!ts.isStringLiteral(v)))return;
+      const [table,fields,order]=el.elements.map(v=>v.text);
+      if(!columnIdentifier(table)||!columnIdentifier(order))return;
+      rows.push({tupleIndex,table,fields,order,rowLine:lineAt(ast,el),tableLiteralLine:lineAt(ast,el.elements[0]),fieldLine:lineAt(ast,el.elements[1]),orderLine:lineAt(ast,el.elements[2])});
+    }
+    const chain=[];let cur=cb.body,origin=null,fromLine=null;
+    const slot=(arg,i)=>ts.isIdentifier(arg)&&arg.text===names[i]&&binder.resolveRef(arg)?.fnNode===cb&&binder.resolveRef(arg)?.kind==='param-destructured';
+    for(let i=0;i<20&&ts.isCallExpression(cur)&&!cur.questionDotToken&&ts.isPropertyAccessExpression(cur.expression)&&!cur.expression.questionDotToken;i++){
+      const method=cur.expression.name.text,recv=cur.expression.expression;
+      if(method==='from'){
+        if(cur.arguments.length!==1||!slot(cur.arguments[0],0))return;
+        origin=directClientOrigin(recv);fromLine=lineAt(ast,cur.arguments[0]);break;
+      }
+      if(!['select','order','eq','neq','gt','gte','lt','lte','in','is','like','ilike','limit','range','single','maybeSingle'].includes(method)||!ts.isCallExpression(recv))return;
+      if(method==='select'){
+        if(cur.arguments.length!==1||!slot(cur.arguments[0],1))return;chain.push({method,kind:'fields',line:lineAt(ast,cur.expression.name)});
+      }else if(method==='order'){
+        if(!cur.arguments.length||!slot(cur.arguments[0],2))return;chain.push({method,kind:'order',line:lineAt(ast,cur.expression.name)});
+      }else if(!['limit','range','single','maybeSingle'].includes(method)){
+        const col=literalColumnValue(cur.arguments[0]);if(!col||!columnIdentifier(col.text))return;
+        chain.push({method,kind:'filter',line:lineAt(ast,cur.expression.name),column:col.text,literalLine:col.line});
+      }
+      cur=recv;
+    }
+    if(!origin||!chain.some(x=>x.kind==='fields'))return;
+    for(const row of rows){
+      for(const op of chain){
+        let columns,reason,columnLiteralLine;
+        if(op.kind==='fields'){
+          columnLiteralLine=row.fieldLine;
+          if(row.fields.trim()==='*')reason='wildcard-projection';
+          else{const fields=row.fields.split(',').map(x=>x.trim());if(fields.every(columnIdentifier)&&new Set(fields).size===fields.length)columns=fields;else reason='complex-projection';}
+        }else if(op.kind==='order'){columns=[row.order];columnLiteralLine=row.orderLine;}
+        else{columns=[op.column];columnLiteralLine=op.literalLine;}
+        columnObservations.push({...origin,origin:'literal-tuple-map',table:row.table,tableLiteralLine:row.tableLiteralLine,fromLine,line:op.line,
+          owner:'literal-tuple-map',operation:op.method,status:columns?'literal-columns':'diagnostic-only',
+          tupleEvidence:{mapLine:lineAt(ast,node.expression.name),definitionLine:rec.line,rowLine:row.rowLine,tupleIndex:row.tupleIndex},
+          ...(columns?{columns,columnLiteralLine}:{reason})});
+      }
+    }
   }
 
   function adminFactoryProof(){
@@ -3530,7 +3627,9 @@ function extractTsFileFacts(filePath, source, tsPathsSet) {
       }
 
       const columnObservation=extractColumnObservation(node,scopeName||'__module__');
-      if(columnObservation)columnObservations.push(columnObservation);
+      if(columnObservation)(columnObservation.parameter?columnParameterCandidates:columnObservations).push(columnObservation);
+      collectColumnParameterCalls(node);
+      collectLiteralColumnTupleMap(node);
 
       if (!filePath.startsWith('tests/') && !filePath.startsWith('scripts/') && ts.isPropertyAccessExpression(node.expression)) {
         const prop = node.expression.name.text;
@@ -3780,6 +3879,8 @@ function extractTsFileFacts(filePath, source, tsPathsSet) {
     qrEmitterExports,
     dataOps,
     columnObservations,
+    columnParameterCandidates,
+    columnParameterCalls,
     adminFactoryProof:adminFactoryProof(),
     bucketImports,
     telemetryRpcCalls,
@@ -7347,10 +7448,62 @@ export function buildCatalogFromTree({ sha, treeSha = null, rawLsTree = null, tr
     for(const row of facts.columnObservations||[]){
       if(!factoryEvidenceByKind[row.clientKind]||row.factoryPath!==factoryEvidenceByKind[row.clientKind].path){withheldCount++;continue;}
       if(!/^[a-f0-9]{40}$/.test(facts.blob||'')||![row.line,row.fromLine,row.clientBindingLine,row.factoryImportLine].every(n=>Number.isSafeInteger(n)&&n>0))continue;
-      columnRows.push({path,blob:facts.blob,...row});
+      columnRows.push({path,blob:facts.blob,origin:'direct-factory',...row});
     }
   }
-  const columnUseLedger={scope:'direct-proven-client-static-column-observations',coverageComplete:false,databaseState:'not-verified',
+  // Resolve only actual literal call sites passing a verified direct client into a named top-level function.
+  // This credits the query shape once per evidenced client kind, not all potential runtime calls.
+  const callsByTarget=new Map(),forwardingCalls=[];
+  for(const [path,facts] of effective){
+    for(const call of facts.columnParameterCalls||[]){
+      if(call.sourceParameter){
+        if(/^[a-f0-9]{40}$/.test(facts.blob||'')&&[call.line,call.sourceParameter.line,call.sourceParameter.functionLine].every(n=>Number.isSafeInteger(n)&&n>0))
+          forwardingCalls.push({...call,path,blob:facts.blob});
+        continue;
+      }
+      if(!factoryEvidenceByKind[call.clientKind]||call.factoryPath!==factoryEvidenceByKind[call.clientKind].path||
+        !/^[a-f0-9]{40}$/.test(facts.blob||'')||![call.line,call.clientBindingLine,call.factoryImportLine].every(n=>Number.isSafeInteger(n)&&n>0))continue;
+      const key=JSON.stringify([call.targetPath,call.targetName,call.argumentIndex]);
+      if(!callsByTarget.has(key))callsByTarget.set(key,[]);
+      callsByTarget.get(key).push({...call,path,blob:facts.blob});
+    }
+  }
+  // Exactly one forwarding hop from an already evidenced direct call. No recursive/unknown propagation.
+  const directCalls=new Map([...callsByTarget].map(([key,rows])=>[key,[...rows]]));
+  for(const call of forwardingCalls){
+    const p=call.sourceParameter,sourceKey=JSON.stringify([call.path,p.functionName,p.index]),targetKey=JSON.stringify([call.targetPath,call.targetName,call.argumentIndex]);
+    if(sourceKey===targetKey)continue;
+    const roots=(directCalls.get(sourceKey)||[]).filter(c=>c.path===call.path&&c.localFunctionLine===p.functionLine||p.exported&&c.calleeImportLine&&c.localFunctionLine===undefined);
+    for(const root of roots){
+      if(!callsByTarget.has(targetKey))callsByTarget.set(targetKey,[]);
+      callsByTarget.get(targetKey).push({...call,clientKind:root.clientKind,factoryPath:root.factoryPath,rootProof:root,
+        forwarding:[{path:call.path,blob:call.blob,line:call.line,argumentIndex:call.argumentIndex,parameterLine:p.line,functionLine:p.functionLine,
+          ...(call.calleeImportLine?{calleeImportLine:call.calleeImportLine}:{})}]});
+    }
+  }
+  let parameterCandidateCount=0,unprovenParameterObservationCount=0;
+  for(const [path,facts] of effective){
+    for(const candidate of facts.columnParameterCandidates||[]){
+      parameterCandidateCount++;
+      const p=candidate.parameter;
+      const candidates=callsByTarget.get(JSON.stringify([path,p.functionName,p.index]))||[];
+      const matches=candidates.filter(c=>c.path===path&&c.localFunctionLine===p.functionLine||p.exported&&c.calleeImportLine&&c.localFunctionLine===undefined);
+      if(!matches.length||!/^[a-f0-9]{40}$/.test(facts.blob||'')||![candidate.line,candidate.fromLine,p.line].every(n=>Number.isSafeInteger(n)&&n>0)){unprovenParameterObservationCount++;continue;}
+      for(const kind of [...new Set(matches.map(c=>c.clientKind))].sort()){
+        const evidence=matches.filter(c=>c.clientKind===kind).map(c=>{
+          const root=c.rootProof??c;
+          return {path:root.path,blob:root.blob,line:root.line,argumentIndex:root.argumentIndex,clientBindingLine:root.clientBindingLine,factoryImportLine:root.factoryImportLine,
+            ...(root.calleeImportLine?{calleeImportLine:root.calleeImportLine}:{}),...(c.forwarding?{forwarding:c.forwarding}:{})};
+        });
+        const {parameter,...row}=candidate;
+        columnRows.push({path,blob:facts.blob,origin:'proven-parameter-call',clientKind:kind,factoryPath:factoryEvidenceByKind[kind].path,
+          parameterLine:p.line,functionLine:p.functionLine,callEvidence:evidence,...row});
+      }
+    }
+  }
+  columnRows.sort((a,b)=>a.path.localeCompare(b.path)||a.line-b.line||a.clientKind.localeCompare(b.clientKind));
+  const columnUseLedger={scope:'proven-client-static-column-observations',coverageComplete:false,databaseState:'not-verified',
+    parameterCandidateCount,unprovenParameterObservationCount,
     status:Object.keys(factoryEvidenceByKind).length&&withheldCount===0?'static-factory-proof':'factory-unverified',withheldCount,
     factoryEvidence:factoryEvidenceByKind.admin??null,factoryEvidenceByKind,
     observationCount:columnRows.length,literalCount:columnRows.filter(r=>r.status==='literal-columns').length,observations:columnRows};
@@ -7360,7 +7513,7 @@ export function buildCatalogFromTree({ sha, treeSha = null, rawLsTree = null, tr
   for(const row of columnRows){
     if(row.status!=='literal-columns')continue;
     for(const column of row.columns){
-      const base={path:row.path,blob:row.blob,line:row.line,fromLine:row.fromLine,table:row.table,column,operation:row.operation,clientKind:row.clientKind,tableLiteralLine:row.tableLiteralLine,clientBindingLine:row.clientBindingLine,factoryImportLine:row.factoryImportLine,...(row.columnLiteralLine?{columnLiteralLine:row.columnLiteralLine}:{})};
+      const base={path:row.path,blob:row.blob,line:row.line,fromLine:row.fromLine,table:row.table,column,operation:row.operation,clientKind:row.clientKind,origin:row.origin,tableLiteralLine:row.tableLiteralLine,...(row.origin==='proven-parameter-call'?{parameterLine:row.parameterLine,functionLine:row.functionLine,callEvidence:row.callEvidence}:{clientBindingLine:row.clientBindingLine,factoryImportLine:row.factoryImportLine}),...(row.columnLiteralLine?{columnLiteralLine:row.columnLiteralLine}:{}),...(row.tupleEvidence?{tupleEvidence:row.tupleEvidence}:{})};
       const emit=(status,reason,tableIdentity=null,definition=null)=>columnLinks.push({...base,status,...(reason?{reason}:{}),
         ...(tableIdentity?{tableIdentity}:{}),...(definition?{definition:{path:definition.path,blob:definition.blob,line:definition.line,origin:definition.origin}}:{})});
       if(!ddl?.explicitOrderComparable||ddl.databaseState!=='not-verified'){emit('unresolved','migration-column-lineage-unavailable');continue;}
@@ -7383,7 +7536,7 @@ export function buildCatalogFromTree({ sha, treeSha = null, rawLsTree = null, tr
   }
   const linkCounts=Object.create(null),linkReasons=Object.create(null);
   for(const r of columnLinks){linkCounts[r.status]=(linkCounts[r.status]||0)+1;if(r.reason)linkReasons[r.reason]=(linkReasons[r.reason]||0)+1;}
-  const columnLinkLedger={scope:'direct-proven-client-static-column-to-explicit-ddl-candidates',databaseState:'not-verified',coverageComplete:false,
+  const columnLinkLedger={scope:'proven-client-static-column-to-explicit-ddl-candidates',databaseState:'not-verified',coverageComplete:false,
     referenceCount:columnLinks.length,byStatus:Object.fromEntries(Object.entries(linkCounts)),unresolvedByReason:Object.fromEntries(Object.entries(linkReasons)),links:columnLinks};
   return {
     formatVersion: CATALOG_FORMAT_VERSION,
@@ -7501,6 +7654,46 @@ function runSelfTests() {
     assert.equal(ambiguousFactory.columnUseLedger.observations.some(r=>r.path===rel),false);
     const wrongServer=buildSyntheticCatalog({...testFiles,[ssr]:server.replace('cookies:{}','auth:{}'),[route]:serverUse});
     assert.equal(wrongServer.columnUseLedger.observationCount,0);assert.equal(wrongServer.columnUseLedger.withheldCount,1);
+    const local=setup+'function fetchJobs(client){client.from("jobs").select("id");} fetchJobs(db); fetchJobs(db);';
+    const localCat=buildSyntheticCatalog({...testFiles,[route]:local});
+    assert.equal(localCat.columnUseLedger.observationCount,1);
+    assert.equal(localCat.columnUseLedger.observations[0].origin,'proven-parameter-call');
+    assert.equal(localCat.columnUseLedger.observations[0].callEvidence.length,2);
+    assert.equal(localCat.columnLinkLedger.referenceCount,1);
+    const remote='export function readJobs(client){client.from("jobs").select("name");}';
+    const caller=setup+'import {readJobs} from "@/lib/read-jobs"; readJobs(db);';
+    const remoteCat=buildSyntheticCatalog({...testFiles,[route]:caller,'lib/read-jobs.ts':remote});
+    assert.equal(remoteCat.columnUseLedger.observations[0].path,'lib/read-jobs.ts');
+    assert.equal(remoteCat.columnUseLedger.observations[0].callEvidence[0].path,route);
+    assert.equal(remoteCat.columnUseLedger.observations[0].callEvidence[0].argumentIndex,0);
+    assert.equal(remoteCat.columnLinkLedger.byStatus['unique-migration-declaration'],1);
+    const noCall=buildSyntheticCatalog({...testFiles,[route]:caller.replace('readJobs(db)','readJobs(fake)'),'lib/read-jobs.ts':remote});
+    assert.equal(noCall.columnUseLedger.observationCount,0);assert.equal(noCall.columnUseLedger.unprovenParameterObservationCount,1);
+    const mutated=buildSyntheticCatalog({...testFiles,[route]:caller,'lib/read-jobs.ts':remote.replace('client.from','client=other;client.from')});
+    assert.equal(mutated.columnUseLedger.observationCount,0);
+    const typeOnly=buildSyntheticCatalog({...testFiles,[route]:caller.replace('import {readJobs}','import type {readJobs}'),'lib/read-jobs.ts':remote});
+    assert.equal(typeOnly.columnUseLedger.observationCount,0);
+    const notExported=buildSyntheticCatalog({...testFiles,[route]:caller,'lib/read-jobs.ts':remote.replace('export ','')});
+    assert.equal(notExported.columnUseLedger.observationCount,0);
+    const chain=setup+'function outer(client){inner(client);} function inner(client){client.from("jobs").select("id");} outer(db);';
+    const forwarded=buildSyntheticCatalog({...testFiles,[route]:chain});
+    assert.equal(forwarded.columnUseLedger.observationCount,1);
+    assert.equal(forwarded.columnUseLedger.observations[0].callEvidence[0].forwarding.length,1);
+    assert.equal(forwarded.columnUseLedger.observations[0].callEvidence[0].forwarding[0].argumentIndex,0);
+    const noRoot=buildSyntheticCatalog({...testFiles,[route]:chain.replace('outer(db)','outer(fake)')});
+    assert.equal(noRoot.columnUseLedger.observationCount,0);
+    const extraHop=buildSyntheticCatalog({...testFiles,[route]:chain.replace('inner(client);','middle(client);').replace('function inner','function middle(client){inner(client);} function inner')});
+    assert.equal(extraHop.columnUseLedger.observationCount,0);
+    const tuple=setup+'const specs=[["jobs","id, name","id"],["legacy","*","id"]]; specs.map(([table,fields,order])=>db.from(table).select(fields).eq("id",secret).order(order).limit(10));';
+    const tc=buildSyntheticCatalog({...testFiles,[route]:tuple}),t=tc.columnUseLedger.observations.filter(r=>r.origin==='literal-tuple-map');
+    assert.equal(t.length,6);assert.equal(tc.columnLinkLedger.referenceCount,6);
+    assert.deepEqual(t.find(r=>r.table==='jobs'&&r.operation==='select').columns,['id','name']);
+    assert.equal(t.find(r=>r.table==='legacy'&&r.operation==='select').reason,'wildcard-projection');
+    assert.equal(t.find(r=>r.table==='legacy').tupleEvidence.tupleIndex,1);
+    assert.equal(buildSyntheticCatalog({...testFiles,[route]:tuple.replace('specs.map','specs.push(["jobs","id","id"]); specs.map')}).columnUseLedger.observationCount,0);
+    assert.equal(buildSyntheticCatalog({...testFiles,[route]:tuple.replace('specs.map','const alias=specs; specs.map')}).columnUseLedger.observationCount,0);
+    assert.equal(buildSyntheticCatalog({...testFiles,[route]:tuple.replace('"jobs","id, name"','dynamicTable,"id, name"')}).columnUseLedger.observationCount,0);
+    assert.equal(buildSyntheticCatalog({...testFiles,[route]:tuple.replace('db.from(table)','other.from(table)')}).columnUseLedger.observationCount,0);
   }
   {
     const file='supabase/migrations/20260101000000_fk.sql',more='supabase/migrations/20260102000000_next.sql';
