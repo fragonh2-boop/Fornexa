@@ -1109,9 +1109,25 @@ function buildLexicalBinder(ast) {
     }
   }
   const URL_MUTATION_PROPS = new Set(['pathname', 'href', 'host', 'hostname', 'protocol']);
+  // Preserve storage owner provenance only when its directly bound client has
+  // no observed replacement of storage/from. Dynamic member writes are unknown.
+  function markStorageMutation(lhs) {
+    let cur = unwrapTypeExpr(lhs);
+    const members = [];
+    while (cur && (ts.isPropertyAccessExpression(cur) || ts.isElementAccessExpression(cur))) {
+      members.unshift(ts.isPropertyAccessExpression(cur) ? cur.name.text
+        : cur.argumentExpression && ts.isStringLiteral(cur.argumentExpression) ? cur.argumentExpression.text : null);
+      cur = unwrapTypeExpr(cur.expression);
+    }
+    if (!cur || !ts.isIdentifier(cur) || !members.length) return;
+    if (members[0] !== 'storage' && members[0] !== null) return;
+    const rec = refMap.get(cur);
+    if (rec) rec.storageMutated = true;
+  }
   function scanMutations(node) {
     if (ts.isBinaryExpression(node) && isAssignmentOperator(node.operatorToken.kind)) {
       const lhs = unwrapTypeExpr(node.left);
+      markStorageMutation(lhs);
       if (lhs && ts.isIdentifier(lhs)) {
         const rec = refMap.get(lhs);
         if (rec) {
@@ -1156,9 +1172,18 @@ function buildLexicalBinder(ast) {
       const rec = refMap.get(node.expression.expression);
       if (rec && node.expression.name.text === 'method') rec.propMutated = true;
     }
+    if (ts.isDeleteExpression(node)) markStorageMutation(node.expression);
     ts.forEachChild(node, scanMutations);
   }
   scanMutations(ast);
+  // Direct lexical aliases share the same conservative storage taint.
+  const storageMutQueue = allDeclRecords.filter(r => r.storageMutated);
+  while (storageMutQueue.length > 0) {
+    const cur = storageMutQueue.pop();
+    for (const peer of aliasPeers.get(cur) || []) {
+      if (!peer.storageMutated) { peer.storageMutated = true; storageMutQueue.push(peer); }
+    }
+  }
   const urlMutQueue = allDeclRecords.filter(r => r.urlObjMutated);
   while (urlMutQueue.length > 0) {
     const curRec = urlMutQueue.pop();
@@ -3187,10 +3212,18 @@ function extractTsFileFacts(filePath, source, tsPathsSet) {
         if (!isBufferFrom && (prop === 'from' || prop === 'rpc') && node.arguments.length >= 1) {
           const arg0 = node.arguments[0];
           if (ts.isStringLiteral(arg0) || ts.isNoSubstitutionTemplateLiteral(arg0)) {
-            const rawName = arg0.text.replace(/^[a-z0-9_]+\./, '');
+            const sourceClient = prop === 'from' && ts.isPropertyAccessExpression(receiver)
+              && receiver.name.text === 'storage' && ts.isIdentifier(receiver.expression)
+              ? binder.resolveRef(receiver.expression) : null;
+            const factoryCall = sourceClient?.kind === 'const' && !sourceClient.reassigned && !sourceClient.propMutated && !sourceClient.storageMutated ? sourceClient.initExpr : null;
+            const factory = factoryCall && ts.isCallExpression(factoryCall) && ts.isIdentifier(factoryCall.expression)
+              ? binder.resolveRef(factoryCall.expression) : null;
+            const isBucket = factory?.kind === 'import' && !factory.reassigned && factory.spec === '@/lib/supabase-admin'
+              && factory.importedName === 'createSupabaseAdmin';
+            const rawName = isBucket ? arg0.text : arg0.text.replace(/^[a-z0-9_]+\./, '');
             if (rawName) {
               dataOps.push({
-                kind: prop === 'from' ? 'table' : 'rpc',
+                kind: isBucket ? 'bucket' : prop === 'from' ? 'table' : 'rpc',
                 name: rawName,
                 line: lineAt(ast, arg0),
                 owner: scopeName || '__module__',
@@ -4166,8 +4199,14 @@ function extractSqlFileFacts(filePath, source) {
   const tablesDefined = [];
   const functionsDefined = [];
   const policies = [];
+  const bucketsDefined = [];
 
   for (const st of statements) {
+    // Deliberately limited to literal INSERT of the first row, with id as the first column.
+    if (/^supabase\/migrations\/\d+_[^/]+\.sql$/.test(filePath)) {
+      const bucket = /^\s*insert\s+into\s+storage\.buckets\s*\(\s*id\s*(?:,[a-z0-9_,\s]+)?\)\s*values\s*\(\s*'([a-z0-9][a-z0-9._-]*)'\s*,/i.exec(st.text);
+      if (bucket) bucketsDefined.push({schema: 'storage', name: bucket[1], line: st.startLine});
+    }
     const tbl = /^\s*create\s+table\s+(?:if\s+not\s+exists\s+)?(?:([a-z0-9_]+)\.)?([a-z0-9_]+)/i.exec(st.text);
     if (tbl) {
       tablesDefined.push({ schema: tbl[1] || 'public', name: tbl[2], line: st.startLine });
@@ -4189,6 +4228,7 @@ function extractSqlFileFacts(filePath, source) {
     path: filePath,
     tablesDefined,
     functionsDefined,
+    bucketsDefined,
     policies,
     rolloutOps,
   };
@@ -4825,6 +4865,9 @@ function collectEntriesFromAnalyses(eligible, analyses) {
       for (const f of facts.functionsDefined) {
         ensureData('rpc', f.name).sqlDefs.push({ path: p, line: f.line, blob: fileBlob, schema: f.schema });
       }
+      for (const b of facts.bucketsDefined || []) {
+        ensureData('bucket', b.name).sqlDefs.push({ path: p, line: b.line, blob: fileBlob, schema: b.schema });
+      }
       for (const pol of facts.policies) {
         if (pol.table) {
           ensureData('table', pol.table).rlsPolicies.push({ name: pol.name, path: p, line: pol.line });
@@ -4978,6 +5021,11 @@ function buildEntryIndexes(entries, analyses) {
         const k = `table:${t.name}`;
         if (!sqlDefsByDataKey.has(k)) sqlDefsByDataKey.set(k, []);
         sqlDefsByDataKey.get(k).push({ path: p, line: t.line, blob: facts.blob, policyId: `policy:${p}` });
+      }
+      for (const b of facts.bucketsDefined || []) {
+        const k = `bucket:${b.name}`;
+        if (!sqlDefsByDataKey.has(k)) sqlDefsByDataKey.set(k, []);
+        sqlDefsByDataKey.get(k).push({ path: p, line: b.line, blob: facts.blob, policyId: `policy:${p}` });
       }
       for (const f of facts.functionsDefined) {
         const k = `rpc:${f.name}`;
@@ -6162,6 +6210,7 @@ function summarizeByKind(entries) {
   const actionFiles = new Set();
   let tablesCount = 0;
   let rpcsCount = 0;
+  let bucketsCount = 0;
 
   for (const e of entries) {
     const bucket = out[e.kind] || (out[e.kind] = { total: 0, mapped: 0, partial: 0, unresolved: 0 });
@@ -6187,6 +6236,7 @@ function summarizeByKind(entries) {
       actionFiles.add(e.path);
     } else if (e.kind === 'data') {
       if (e.dataType === 'rpc') rpcsCount++;
+      else if (e.dataType === 'bucket') bucketsCount++;
       else tablesCount++;
     }
   }
@@ -6197,6 +6247,7 @@ function summarizeByKind(entries) {
   out.action.files = actionFiles.size;
   out.data.tables = tablesCount;
   out.data.rpcs = rpcsCount;
+  out.data.buckets = bucketsCount;
   return out;
 }
 
@@ -7008,6 +7059,47 @@ function runSelfTests() {
       ['supabase.rpc("get_rows");',[['rpc','get_rows']]],
     ];
     for(const [src,expected] of fixtures)assert.deepEqual(analyze(src),expected,src);
+  }
+
+  // Separate a proven Storage bucket from the table storing its object paths.
+  {
+    const analyze = src => analyzeFileFacts('lib/example.ts', '0'.repeat(40), src, new Set(['lib/example.ts'])).dataOps.map(x => [x.kind, x.name]);
+    const setup = 'import { createSupabaseAdmin as factory } from "@/lib/supabase-admin"; const admin = factory(); ';
+    const suffix = 'admin.storage.from("transport-evidence");';
+    const bucket = [['bucket','transport-evidence']];
+    const unverified = [['table','transport-evidence']]; // Legacy generic receiver, not proof of a real SQL table.
+    for (const [prefix,expected] of [
+      ['',bucket],
+      ['admin.storage = other;',unverified],
+      ['admin.storage.from = other;',unverified],
+      ['delete admin.storage;',unverified],
+      ['delete admin.storage.from;',unverified],
+      ['admin["storage"].from = other;',unverified],
+      ['admin[key].from = other;',unverified],
+      ['const alias = admin; alias.storage.from = other;',unverified],
+      ['function f(admin) { admin.storage.from = other; }',bucket],
+      ['admin.auth.from = other;',bucket],
+    ]) assert.deepEqual(analyze(setup + prefix + suffix),expected,prefix);
+    assert.deepEqual(analyze('import { createSupabaseAdmin } from "other"; const admin=createSupabaseAdmin(); '+suffix),unverified);
+    assert.deepEqual(analyze('import { createSupabaseAdmin } from "@/lib/supabase-admin"; let admin=createSupabaseAdmin(); '+suffix),unverified);
+    assert.deepEqual(analyze(setup+'admin.from("transport_evidence"); admin.rpc("get_rows");'),[['table','transport_evidence'],['rpc','get_rows']]);
+    const migration = 'supabase/migrations/20260808_mobile_cmr.sql';
+    const sql = "CREATE TABLE public.transport_evidence (id uuid);\nINSERT INTO storage.buckets (id, name) VALUES ('transport-evidence', 'transport-evidence');\n";
+    const route = 'app/api/mobile/evidence/route.ts';
+    const catalog = buildSyntheticCatalog({
+      'lib/supabase-admin.ts': 'export function createSupabaseAdmin(){ return {} as any; }',
+      [route]: 'import { createSupabaseAdmin } from "@/lib/supabase-admin";\nexport async function POST(){ const admin=createSupabaseAdmin(); admin.storage.from("transport-evidence"); admin.from("transport_evidence"); }\n',
+      [migration]: sql,
+    });
+    const dataEdges = catalog.relations.filter(r=>r.from==='api:POST /api/mobile/evidence' && r.rule==='R7 data');
+    assert.deepEqual(dataEdges.map(r=>r.to).sort(), ['bucket:transport-evidence','table:transport_evidence']);
+    assert.ok(dataEdges.every(r=>r.status==='mapped'));
+    assert.equal(dataEdges.find(r=>r.to==='bucket:transport-evidence').evidence.at(-1).line,2);
+    assert.equal(dataEdges.find(r=>r.to==='table:transport_evidence').evidence.at(-1).line,1);
+    assert.ok(catalog.relations.some(r=>r.from==='bucket:transport-evidence' && r.to==='policy:'+migration && r.rule==='R7 data'));
+    assert.ok(!catalog.entries.some(e=>e.id==='table:transport-evidence'));
+    assert.equal(catalog.summary.data.tables, 1);
+    assert.equal(catalog.summary.data.buckets, 1);
   }
 
   console.log('context-relations self-test: PASS');
