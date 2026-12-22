@@ -2531,6 +2531,57 @@ function exprCarriesUrlProvenance(
   return results;
 }
 
+// Static outbound PostgREST RPC reference; never an internal HTTP handler or a bound SQL signature.
+function extractDirectSupabaseRestRpc(call, ast, binder) {
+  const expr=call.expression;
+  if (!ts.isIdentifier(expr)||expr.text!=='fetch'||binder.resolveRef(expr)||call.questionDotToken||call.arguments.length!==2) return null;
+  const url=unwrapTypeExpr(call.arguments[0]),init=unwrapTypeExpr(call.arguments[1]);
+  if(!url||!ts.isTemplateExpression(url)||url.head.text!==''||url.templateSpans.length!==1||
+      !init||!ts.isObjectLiteralExpression(init))return null;
+  const span=url.templateSpans[0],base=unwrapTypeExpr(span.expression);
+  const target=/^\/rest\/v1\/rpc\/([a-z_][a-z0-9_]*)$/.exec(span.literal.text);
+  if(!target||!base||!ts.isIdentifier(base))return null;
+  const rec=binder.resolveRef(base);
+  if(rec?.kind!=='const'||rec.reassigned||!rec.initExpr)return null;
+  const envOrigin=node=>{
+    const cur=unwrapTypeExpr(node);
+    if(!cur||!ts.isPropertyAccessExpression(cur)||cur.questionDotToken||
+        !['NEXT_PUBLIC_SUPABASE_URL','SUPABASE_URL'].includes(cur.name.text))return false;
+    const env=cur.expression;
+    return ts.isPropertyAccessExpression(env)&&!env.questionDotToken&&env.name.text==='env'&&
+      ts.isIdentifier(env.expression)&&env.expression.text==='process'&&!binder.resolveRef(env.expression);
+  };
+  const origin=unwrapTypeExpr(rec.initExpr);
+  if(!envOrigin(origin)&&!(origin&&ts.isBinaryExpression(origin)&&origin.operatorToken.kind===ts.SyntaxKind.QuestionQuestionToken&&
+      envOrigin(origin.left)&&envOrigin(origin.right)))return null;
+  // Reject duplicate, spread, computed and non-plain properties rather than guessing effective options.
+  const plainProperties=obj=>{
+    if(!obj||!ts.isObjectLiteralExpression(obj))return null;
+    const result=new Map();
+    for(const prop of obj.properties){
+      if(!ts.isPropertyAssignment(prop)||!(ts.isIdentifier(prop.name)||ts.isStringLiteral(prop.name))||
+          prop.name.text==='__proto__'||result.has(prop.name.text))return null;
+      result.set(prop.name.text,prop.initializer);
+    }
+    return result;
+  };
+  const props=plainProperties(init);
+  if(!props)return null;
+  const method=unwrapTypeExpr(props.get('method')),body=unwrapTypeExpr(props.get('body'));
+  if(!method||!ts.isStringLiteral(method)||method.text!=='POST'||!body||!ts.isCallExpression(body)||body.questionDotToken||
+      body.arguments.length!==1)return null;
+  const serializer=body.expression;
+  if(!ts.isPropertyAccessExpression(serializer)||serializer.questionDotToken||serializer.name.text!=='stringify'||
+      !ts.isIdentifier(serializer.expression)||serializer.expression.text!=='JSON'||binder.resolveRef(serializer.expression))return null;
+  const named=plainProperties(unwrapTypeExpr(body.arguments[0]));
+  if(!named||[...named.keys()].some(k=>!/^[a-z_][a-z0-9_]*$/.test(k)))return null;
+  return {name:target[1],namedArguments:[...named.keys()].sort(),sourceEvidence:[
+    {role:'supabase-origin',line:lineAt(ast,rec.initExpr)},
+    {role:'rpc-method',line:lineAt(ast,method)},
+    {role:'rpc-named-arguments',line:lineAt(ast,body)},
+  ]};
+}
+
 function extractTsFileFacts(filePath, source, tsPathsSet) {
   const ast = ts.createSourceFile(filePath, source, ts.ScriptTarget.Latest, true);
   const binder = buildLexicalBinder(ast);
@@ -3045,6 +3096,8 @@ function extractTsFileFacts(filePath, source, tsPathsSet) {
         const arg0 = node.arguments[0];
         const arg1 = node.arguments[1];
         const methodInfo = getMethodVariantsFromFetchInit(arg1, ast, binder);
+        const rpc = graphInfo.parseDiagnostics === 0 ? extractDirectSupabaseRestRpc(node, ast, binder) : null;
+        if (rpc) dataOps.push({kind:'rpc',name:rpc.name,line:callLine,owner:scopeName||'__module__',restRpc:rpc});
         const variants = extractRouteVariants(arg0, scopeRouteLookup, scannerImportedMap, ast);
         if (variants.length > 0) {
           for (const v of variants) {
@@ -5696,7 +5749,7 @@ export function relate(entries, analysesInput, { nativeNavigation = null, pwa = 
         const dataEntry = idx.dataByKey.get(dataKey);
         if (!dataEntry) continue;
         const defs = idx.sqlDefsByDataKey.get(dataKey) || [];
-        const status = defs.length === 1 ? 'mapped' : 'partial';
+        const status = defs.length === 1 && !op.restRpc ? 'mapped' : 'partial';
         const fromIds = op.source ? (fileEntries.some(entry=>entry.id===op.source) ? [op.source] : []) : getSourceIdsForOwner(op.owner);
         for (const fromId of fromIds) {
           addRelation({
@@ -5705,8 +5758,10 @@ export function relate(entries, analysesInput, { nativeNavigation = null, pwa = 
             kind: 'data',
             rule: 'R7 data',
             status,
+            ...(op.restRpc ? {via:'supabase-rest-rpc',namedArguments:op.restRpc.namedArguments} : {}),
             evidence: [
               { path: p, line: op.line, blob: facts.blob },
+              ...(op.restRpc?.sourceEvidence || []).map(e=>({...e,path:p,blob:facts.blob})),
               ...(op.constantEvidence ? [op.constantEvidence] : []),
               ...(op.relationEvidence ?? []),
               ...(defs[0] ? [{ path: defs[0].path, line: defs[0].line, blob: defs[0].blob }] : []),
@@ -7225,6 +7280,39 @@ function runSelfTests() {
     assert.ok(!catalog.entries.some(e=>e.id==='table:transport-evidence'));
     assert.equal(catalog.summary.data.tables, 1);
     assert.equal(catalog.summary.data.buckets, 1);
+  }
+
+  // A Supabase REST RPC request is a data relation, not an internal HTTP consumer.
+  {
+    const path='lib/example-rest-rpc.ts',migration='supabase/migrations/20260101000000_rpc.sql';
+    const prefix='const url=process.env.NEXT_PUBLIC_SUPABASE_URL ?? process.env.SUPABASE_URL;';
+    const action='fetch(\x60\x24{url}/rest/v1/rpc/fornexa_validate_review_token\x60,{method:"POST",body:JSON.stringify({p_token:value})})';
+    const src=(setup=prefix,expr=action,params='value:string')=>'export function validate('+params+'){'+setup+'\nreturn '+expr+';}';
+    const sql='CREATE FUNCTION public.fornexa_validate_review_token(p_token text) RETURNS boolean AS $$ SELECT true; $$ LANGUAGE sql;';
+    const build=(code)=>buildSyntheticCatalog({[path]:code,[migration]:sql});
+    const edge=c=>c.relations.filter(r=>r.from==='code:'+path&&r.to==='rpc:fornexa_validate_review_token'&&r.rule==='R7 data');
+    const before=build(src()),proof=edge(before);
+    assert.equal(proof.length,1);
+    assert.equal(proof[0].status,'partial');
+    assert.equal(proof[0].via,'supabase-rest-rpc');
+    assert.deepEqual(proof[0].namedArguments,['p_token']);
+    assert.deepEqual(proof[0].evidence.slice(1,4).map(e=>e.role),['supabase-origin','rpc-method','rpc-named-arguments']);
+    assert.ok(proof[0].evidence.slice(0,4).every(e=>e.path===path&&/^[a-f0-9]{40}$/.test(e.blob)));
+    assert.ok(!before.relations.some(r=>r.from==='code:'+path&&r.kind==='call'));
+    for(const code of [
+      src(prefix,action,'value:string,fetch:any'),src(prefix,action,'value:string,process:any'),
+      src(prefix,action,'value:string,JSON:any'),
+      src(prefix.replace('const url','let url')),src(prefix+' url="https://other.invalid";'),
+      src(prefix.replace('SUPABASE_URL;','OTHER_URL;')),
+      src(prefix,action.replace('/rest/v1/rpc/','/api/')),
+      src(prefix,action.replace('method:"POST"','method:"GET"')),
+      src(prefix,action.replace('method:"POST"','method:"POST",...opts')),
+      src(prefix,action.replace('method:"POST"','method:"POST",method:"POST"')),
+      src(prefix,action.replace('p_token:value','...value')),
+      src(prefix,action.replace('p_token:value','p_token:value,p_token:value')),
+      src(prefix,action.replace('JSON.stringify','other.stringify')),
+      src(prefix,action.replace('fornexa_validate_review_token','fornexa_validate_review_token?x=y')),
+    ]) assert.deepEqual(edge(build(code)),[]);
   }
 
   // Imported bucket names: resolve source and definition independently of cached caller facts.
