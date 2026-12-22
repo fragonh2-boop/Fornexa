@@ -3170,7 +3170,21 @@ function extractTsFileFacts(filePath, source, tsPathsSet) {
 
       if (!filePath.startsWith('tests/') && !filePath.startsWith('scripts/') && ts.isPropertyAccessExpression(node.expression)) {
         const prop = node.expression.name.text;
-        if ((prop === 'from' || prop === 'rpc') && node.arguments.length >= 1) {
+        const receiver = node.expression.expression;
+        const isNodeBufferImport = (rec, importedName) => rec?.kind === 'import'
+          && (rec.spec === 'node:buffer' || rec.spec === 'buffer')
+          && rec.importedName === importedName;
+        const isBufferFrom = prop === 'from' && (
+          (ts.isIdentifier(receiver) && (
+            (receiver.text === 'Buffer' && !binder.resolveRef(receiver))
+            || isNodeBufferImport(binder.resolveRef(receiver), 'Buffer')
+          ))
+          || (ts.isPropertyAccessExpression(receiver) && receiver.name.text === 'Buffer'
+            && ts.isIdentifier(receiver.expression)
+            && ((receiver.expression.text === 'globalThis' && !binder.resolveRef(receiver.expression))
+              || isNodeBufferImport(binder.resolveRef(receiver.expression), '*')))
+        );
+        if (!isBufferFrom && (prop === 'from' || prop === 'rpc') && node.arguments.length >= 1) {
           const arg0 = node.arguments[0];
           if (ts.isStringLiteral(arg0) || ts.isNoSubstitutionTemplateLiteral(arg0)) {
             const rawName = arg0.text.replace(/^[a-z0-9_]+\./, '');
@@ -6973,6 +6987,27 @@ function runSelfTests() {
     assert.equal(resolveBestRouteTarget(path, [catchAll, dynamic]).target, dynamic);
     assert.equal(resolveBestRouteTarget(path, [optional, catchAll]).target, catchAll);
     assert.deepEqual(matchHandlersByUrl(['missing'], [dynamic]), []);
+  }
+
+
+  {
+    const analyze=(src)=>analyzeFileFacts('lib/example.ts','0'.repeat(40),src,new Set(['lib/example.ts'])).dataOps.map(x=>[x.kind,x.name]);
+    const fixtures=[
+      ['Buffer.from("pdf", "ascii");',[]],
+      ['globalThis.Buffer.from("pdf");',[]],
+      ['import { Buffer as B } from "node:buffer"; B.from("pdf");',[]],
+      ['import { Buffer as B } from "buffer"; B.from("pdf");',[]],
+      ['import * as bytes from "node:buffer"; bytes.Buffer.from("pdf");',[]],
+      ['const Buffer=client; Buffer.from("rows");',[['table','rows']]],
+      ['function f(Buffer) { Buffer.from("rows"); }',[['table','rows']]],
+      ['import { Buffer } from "other"; Buffer.from("rows");',[['table','rows']]],
+      ['import { Buffer as B } from "node:buffer"; function f(B) { B.from("rows"); }',[['table','rows']]],
+      ['function f(globalThis) { globalThis.Buffer.from("rows"); }',[['table','rows']]],
+      ['supabase.from("transport_evidence");',[['table','transport_evidence']]],
+      ['supabase.storage.from("transport-evidence");',[['table','transport-evidence']]],
+      ['supabase.rpc("get_rows");',[['rpc','get_rows']]],
+    ];
+    for(const [src,expected] of fixtures)assert.deepEqual(analyze(src),expected,src);
   }
 
   console.log('context-relations self-test: PASS');
