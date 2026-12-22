@@ -1,5 +1,6 @@
 import { identifyPwa } from './context-pwa-probe.mjs';
 import { addRegulatoryDownload } from './context-storage-helper-probe.mjs';
+import { lineageFromTree, selfTestSqlLineage } from './context-sql-lineage-probe.mjs';
 import { identify, qrSourcePaths } from './context-qr-probe.mjs';
 // ACE v8: deterministic per-SHA architecture catalog and relation engine (pure, git-free).
 import assert from 'node:assert/strict';
@@ -6726,6 +6727,7 @@ export function buildCatalogFromTree({ sha, treeSha = null, rawLsTree = null, tr
   const { entries, relations, unresolved, negatives, warnings } = relate(rawEntries, effective, { nativeNavigation, pwa });
   const summary = summarizeByKind(entries);
   const wms = extractWmsFactSummary({ sha, treeMap, lsTreeRaw: rawLsTree, eligible, analyses, readBlob, wmsPhase, wmsMode });
+  const sqlLineage = lineageFromTree(treeMap, readBlob);
   const effectiveWarnings = wms.verificationStatus === 'unverified'
     ? [
       ...warnings,
@@ -6756,6 +6758,7 @@ export function buildCatalogFromTree({ sha, treeSha = null, rawLsTree = null, tr
       sample: pickNegativeSample(negatives, 20),
     },
     wms,
+    sqlLineage,
     coverage,
     warnings: effectiveWarnings,
     skipped,
@@ -6792,6 +6795,16 @@ function buildSyntheticCatalog(files) {
 }
 
 function runSelfTests() {
+  selfTestSqlLineage(assert);
+  {
+    const migration = 'supabase/migrations/20260101000000_routine.sql';
+    const code = "CREATE FUNCTION public.example_routine(p uuid) RETURNS text AS $$ SELECT 'x'; $$ LANGUAGE sql;";
+    const catalog = buildSyntheticCatalog({[migration]:code});
+    assert.equal(catalog.sqlLineage.declarationCount,1);
+    assert.equal(catalog.sqlLineage.routines[0].identity,'public.example_routine(uuid)');
+    assert.equal(catalog.sqlLineage.routines[0].latestExplicitDefinition.path,migration);
+    assert.equal(catalog.sqlLineage.databaseState,'not-verified');
+  }
   // 1. R10 specificity before GET filtering: static POST vs dynamic GET, dynamic POST vs catch-all GET,
   //    dual GET/POST, catch-all only GET/POST ([...slug] vs [[...slug]]), page redirects, and R12 gates.
   const r10Catalog = buildSyntheticCatalog({
