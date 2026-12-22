@@ -93,6 +93,19 @@ jobs:
               ' relaciones nominadas y '+counts.fkHistoryOnlyLinks+' históricas; '+counts.fkUnlinked+' no vinculadas. No implica estado actual de BD.');
             process.stderr.write('ACE SQL declaration relation counts: '+JSON.stringify(counts)+'\n');
           }
+          const boot=c.relations.filter(r=>r.rule==='R19 sql-bootstrap'&&r.kind==='sql-bootstrap');
+          const bootDefs=boot.filter(r=>r.via==='bootstrap-table-declaration');
+          const bootRuns=boot.filter(r=>r.via==='declared-bootstrap-runner-file');
+          const bootTests=c.relations.filter(r=>r.rule==='R8 test'&&r.kind==='test'&&r.to?.startsWith('script:supabase/bootstrap/'));
+          const bootSrc=new Set(c.entries.filter(e=>e.kind==='script'&&e.path?.startsWith('supabase/bootstrap/')&&e.path.endsWith('.sql')&&e.id==='script:'+e.path).map(e=>e.id));
+          const bootValid=boot.length===bootDefs.length+bootRuns.length&&bootDefs.every(r=>r.status==='partial'&&bootSrc.has(r.to))&&
+            bootRuns.every(r=>r.status==='mapped'&&bootSrc.has(r.to))&&bootTests.every(r=>bootSrc.has(r.to));
+          if(!bootValid)process.stderr.write('::warning::ACE bootstrap relation inventory invalid.\n');
+          else {
+            const counts={definitions:bootDefs.length,runnerLinks:bootRuns.length,testRefs:bootTests.length,databaseState:'not-verified'};
+            console.log('- Preparación de base vacía: '+counts.definitions+' declaraciones, '+counts.runnerLinks+' instrucciones de fichero y '+counts.testRefs+' referencias de prueba; no son migraciones activas.');
+            process.stderr.write('ACE bootstrap relation counts: '+JSON.stringify(counts)+'\n');
+          }
           const cu=c.columnUseLedger,cl=c.columnLinkLedger,cd=sql?.columnLineage;
           const sumCounts=o=>Object.values(o||{}).reduce((a,b)=>a+b,0);
           const validColumnCounts=o=>o&&typeof o==='object'&&!Array.isArray(o)&&Object.entries(o).every(([k,v])=>/^[a-z-]+$/.test(k)&&nonnegative(v));
@@ -108,7 +121,7 @@ jobs:
           } else {
             const counts={observations:cu.observationCount,literalObservations:cu.literalCount,diagnosticObservations:cu.observationCount-cu.literalCount,
               adminObservations:cu.observations.filter(r=>r.clientKind==='admin').length,ssrObservations:cu.observations.filter(r=>r.clientKind==='ssr').length,
-              parameterObservations:cu.observations.filter(r=>r.origin==='proven-parameter-call').length,parameterCandidates:cu.parameterCandidateCount??0,unprovenParameterObservations:cu.unprovenParameterObservationCount??0,
+              parameterObservations:cu.observations.filter(r=>['proven-parameter-call','proven-object-parameter-call'].includes(r.origin)).length,objectParameterObservations:cu.observations.filter(r=>r.origin==='proven-object-parameter-call').length,parameterCandidates:cu.parameterCandidateCount??0,unprovenParameterObservations:cu.unprovenParameterObservationCount??0,
               forwardedParameterObservations:cu.observations.filter(r=>r.callEvidence?.some(e=>e.forwarding?.length)).length,
               tupleObservations:cu.observations.filter(r=>r.origin==='literal-tuple-map').length,tupleReferences:cl.links.filter(r=>r.origin==='literal-tuple-map').length,
               references:cl.referenceCount,migrationLinked:cl.byStatus['unique-migration-declaration']??0,bootstrapLinked:cl.byStatus['bootstrap-only-declaration']??0,
@@ -337,6 +350,19 @@ jobs:
             }
             process.stderr.write('ACE SQL declaration comparison counts: '+JSON.stringify({status:sd.status,reducedDeclarations:sd.reducedDeclarationGroups,
               lostDeclarations:sd.lostDeclarations,reducedGraphLinks:sd.reducedGraphLinkGroups,lostGraphLinks:sd.lostGraphLinks,omitted:sd.omittedEvidenceCount})+'\n');
+          }
+          const bc=m.bootstrapComparison;
+          lines.push('', '### ACE v8: comparación de preparación de base vacía');
+          if(!bc||bc.status!=='comparable'){
+            lines.push('- No comparable; no se puede afirmar conservación de dependencias de bootstrap.');
+            process.stderr.write('::warning::ACE bootstrap evidence comparison unavailable or incomparable.\n');
+          } else {
+            for(const k of ['reducedContractCount','lostDeclarationCount','omittedEvidenceCount'])assert.ok(Number.isSafeInteger(bc[k])&&bc[k]>=0);
+            assert.ok(Array.isArray(bc.evidence)&&bc.evidence.length+bc.omittedEvidenceCount===bc.reducedContractCount);
+            lines.push('- Grupos reducidos: '+bc.reducedContractCount+'; referencias menos: '+bc.lostDeclarationCount+'; evidencias omitidas: '+bc.omittedEvidenceCount+'. No implica estado real de BD.');
+            if(bc.reducedContractCount>0)process.stderr.write('::warning::ACE bootstrap static evidence reduced.\n');
+            if(bc.omittedEvidenceCount>0)process.stderr.write('::warning::ACE bootstrap comparison evidence omitted by budget.\n');
+            process.stderr.write('ACE bootstrap comparison counts: '+JSON.stringify({status:bc.status,reduced:bc.reducedContractCount,lostDeclarations:bc.lostDeclarationCount,omitted:bc.omittedEvidenceCount})+'\n');
           }
           const cc=m.columnComparison;
           lines.push('', '### ACE v8: comparación de evidencia de columnas con origen probado');
