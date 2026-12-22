@@ -1,4 +1,5 @@
 import { identifyPwa } from './context-pwa-probe.mjs';
+import { addRegulatoryDownload } from './context-storage-helper-probe.mjs';
 import { identify, qrSourcePaths } from './context-qr-probe.mjs';
 // ACE v8: deterministic per-SHA architecture catalog and relation engine (pure, git-free).
 import assert from 'node:assert/strict';
@@ -5030,7 +5031,8 @@ function collectEntriesFromAnalyses(eligible, analyses) {
 export function catalogEntries(treeInput, readBlob, options = {}) {
   const treeMap = normalizeTreeMap(treeInput);
   const { eligible, analyses } = computeFileAnalyses(treeMap, readBlob, options);
-  return collectEntriesFromAnalyses(eligible, resolveBucketImports(analyses, new Set(treeMap.keys())));
+  const effective = addRegulatoryDownload(resolveBucketImports(analyses, new Set(treeMap.keys())), treeMap, readBlob);
+  return collectEntriesFromAnalyses(eligible, effective);
 }
 
 function buildEntryIndexes(entries, analyses) {
@@ -5694,7 +5696,7 @@ export function relate(entries, analysesInput, { nativeNavigation = null, pwa = 
         if (!dataEntry) continue;
         const defs = idx.sqlDefsByDataKey.get(dataKey) || [];
         const status = defs.length === 1 ? 'mapped' : 'partial';
-        const fromIds = getSourceIdsForOwner(op.owner);
+        const fromIds = op.source ? (fileEntries.some(entry=>entry.id===op.source) ? [op.source] : []) : getSourceIdsForOwner(op.owner);
         for (const fromId of fromIds) {
           addRelation({
             from: fromId,
@@ -5705,6 +5707,7 @@ export function relate(entries, analysesInput, { nativeNavigation = null, pwa = 
             evidence: [
               { path: p, line: op.line, blob: facts.blob },
               ...(op.constantEvidence ? [op.constantEvidence] : []),
+              ...(op.relationEvidence ?? []),
               ...(defs[0] ? [{ path: defs[0].path, line: defs[0].line, blob: defs[0].blob }] : []),
             ],
           });
@@ -6703,7 +6706,7 @@ function pickNegativeSample(negatives, limit = 20) {
 export function buildCatalogFromTree({ sha, treeSha = null, rawLsTree = null, treeMap: suppliedTreeMap = null, readBlob, analyzeBlob = null, wmsPhase = null, wmsMode = 'strict' }) {
   const treeMap = suppliedTreeMap ? normalizeTreeMap(suppliedTreeMap) : parseGitTree(rawLsTree);
   const { eligible, analyses, skipped } = computeFileAnalyses(treeMap, readBlob, { analyzeBlob });
-  const effective = resolveBucketImports(analyses, new Set(treeMap.keys()));
+  const effective = addRegulatoryDownload(resolveBucketImports(analyses, new Set(treeMap.keys())), treeMap, readBlob);
   const rawEntries = collectEntriesFromAnalyses(eligible, effective);
   const qrInputs = qrSourcePaths.map(path => [path, treeMap.get(path)]);
   const nativeNavigation = qrInputs.every(([, obj]) => obj?.type === 'blob'
@@ -7270,6 +7273,68 @@ function runSelfTests() {
     assert.deepEqual(resolve(b).map(x=>[x.name,x.constantEvidence.blob]),[['second','3'.repeat(40)]]);
     assert.deepEqual(caller.dataOps,[]);
     assert.deepEqual(resolveBucketImports(new Map([[route,caller],[lib,a],[factoryPath,factoryFacts]]),new Set([...paths,'lib/preset/index.ts'])).get(route).dataOps,[]);
+  }
+
+  // R7: exact public GET follows the returned storage client, not an HTTP consumer.
+  {
+    const route = 'app/regulatory/d/[token]/route.ts', lib = 'lib/regulatory-documents.ts', factory = 'lib/supabase-admin.ts';
+    const migration = 'supabase/migrations/20260905051522_deca_regulatory_storage.sql';
+    const libCode = [
+      'import {createSupabaseAdmin} from "@/lib/supabase-admin";',
+      'export const REGULATORY_DOCUMENT_BUCKET="regulatory-documents";',
+      'export async function resolveRegulatoryPublicArtifact(raw:string){',
+      ' if(!raw)return null; const admin=createSupabaseAdmin();',
+      ' const {data:artifact}=await admin.from("regulatory_document_artifacts").select("id,storage_path");',
+      ' if(!artifact)return null; return {admin,artifact};',
+      '}',
+    ].join('\n');
+    const routeCode = [
+      'import {REGULATORY_DOCUMENT_BUCKET as B,resolveRegulatoryPublicArtifact as load} from "@/lib/regulatory-documents";',
+      'export async function GET(){',
+      ' const resolved=await load("synthetic");',
+      ' if(!resolved)return null;',
+      ' const {admin,artifact}=resolved;',
+      ' const {data:file}=await admin.storage.from(B).download(artifact.storage_path);',
+      ' return file;',
+      '}',
+    ].join('\n');
+    const files = {
+      [route]:routeCode,[lib]:libCode,[factory]:'export function createSupabaseAdmin(){return {} as any;}',
+      [migration]:"INSERT INTO storage.buckets (id,name) VALUES ('regulatory-documents','regulatory-documents');",
+    };
+    const handler='api:GET /regulatory/d/[token]';
+    const edge=c=>c.relations.filter(r=>r.from===handler&&r.to==='bucket:regulatory-documents'&&r.rule==='R7 data');
+    const positive=buildSyntheticCatalog(files);
+    assert.equal(edge(positive).length,1);
+    assert.equal(edge(positive)[0].status,'mapped');
+    assert.equal(edge(positive)[0].evidence[0].line,6);
+    assert.deepEqual(edge(positive)[0].evidence.slice(1,-1).map(e=>e.role),
+      ['bucket-constant','factory','helper-return','awaited-helper','null-guard','destructured-client']);
+    assert.equal(edge(positive)[0].evidence.at(-1).path,migration);
+    assert.ok(!positive.entries.some(e=>e.id==='table:regulatory-documents'));
+    const getCaller=c=>c.entries.find(e=>e.id===handler)?.callerClassification;
+    for(const [label,overrides] of [
+      ['wrong constant',{[lib]:libCode.replace('"regulatory-documents"','"other"')}],
+      ['wrong factory',{[lib]:libCode.replace('@/lib/supabase-admin','@/lib/other')}],
+      ['helper mutation',{[lib]:libCode.replace('return {admin,artifact};','admin.storage=other; return {admin,artifact};')}],
+      ['helper alias escape',{[lib]:libCode.replace('return {admin,artifact};','const alias=admin; return {admin,artifact};')}],
+      ['wrong returned client',{[lib]:libCode.replace('return {admin,artifact};','return {admin:other,artifact};')}],
+      ['mutated result',{[route]:routeCode.replace('const {admin,artifact}=resolved;','resolved.admin=other; const {admin,artifact}=resolved;')}],
+      ['mutated storage',{[route]:routeCode.replace('const {data:file}=','admin.storage.from=other; const {data:file}=')}],
+      ['missing guard',{[route]:routeCode.replace('if(!resolved)return null;','')}],
+      ['wrong bucket binding',{[route]:routeCode.replace('from(B)','from(other)')}],
+      ['wrong helper import',{[route]:routeCode.replace('@/lib/regulatory-documents','@/lib/other')}],
+      ['ambiguous helper',{'lib/regulatory-documents.tsx':libCode}],
+      ['ambiguous factory',{'lib/supabase-admin.jsx':files[factory]}],
+      ['no SQL definition',{[migration]:'select 1;'}],
+    ]){
+      const neg=buildSyntheticCatalog({...files,...overrides});
+      assert.deepEqual(edge(neg),[],label);
+      assert.equal(getCaller(neg),getCaller(positive),label);
+    }
+    const multi=buildSyntheticCatalog({...files,[route]:routeCode+'\nexport function POST(){return null;}'});
+    assert.equal(edge(multi).length,1);
+    assert.ok(!multi.relations.some(r=>r.from==='api:POST /regulatory/d/[token]'&&r.to==='bucket:regulatory-documents'));
   }
 
   // Native/PWA entry contracts are not HTTP consumers.

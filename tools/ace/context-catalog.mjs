@@ -23,6 +23,7 @@ const ANALYZER_RULE_FILES = [
   './context-relations.mjs',
   './context-qr-probe.mjs',
   './context-pwa-probe.mjs',
+  './context-storage-helper-probe.mjs',
   './context-profiles.mjs',
   './context-graph.mjs',
   './context-inventory.mjs',
