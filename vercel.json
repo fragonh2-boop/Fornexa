@@ -9,7 +9,9 @@
       "codex/e2-current-main": false,
       "review/wms-ci-only-20261209": false,
       "review/wms-recepcion-422-ci-20261216": false,
-      "review/ace-route-tie-ci-20261217": false
+      "review/ace-route-tie-ci-20261217": false,
+      "review/ace-ci-*": false,
+      "main": true
     }
   }
 }
