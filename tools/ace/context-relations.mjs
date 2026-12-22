@@ -4707,6 +4707,15 @@ function extractCiWorkflowFacts(filePath, source) {
       continue;
     }
 
+    // A job header dedents out of the previous steps block. Reset that context first,
+    // otherwise the new job is skipped and subsequent invocations inherit the prior job.
+    if (stepsIndent !== null && indent <= stepsIndent) {
+      stepsIndent = null;
+      stepSeqIndent = null;
+      stepKeyIndent = null;
+      currentStepName = null;
+    }
+
     if (inJobs && stepsIndent === null) {
       const jm = /^([A-Za-z0-9_-]+)\s*:\s*$/.exec(trimmed);
       if (jm && (jobsChildIndent === null || indent === jobsChildIndent)) {
@@ -4714,12 +4723,6 @@ function extractCiWorkflowFacts(filePath, source) {
         currentJob = jm[1];
         continue;
       }
-    }
-
-    if (stepsIndent !== null && indent <= stepsIndent) {
-      stepsIndent = null;
-      stepSeqIndent = null;
-      stepKeyIndent = null;
     }
 
     if (stepsIndent === null) {
@@ -7209,6 +7212,21 @@ function buildSyntheticCatalog(files) {
 
 function runSelfTests() {
   selfTestSqlLineage(assert);
+  {
+    const ci=['name: CI','on: [pull_request]','jobs:','  first:','    steps:',
+      '      - name: First test','        run: node --experimental-strip-types --test tests/a.test.ts',
+      '  second:','    steps:','      - name: Second suite','        run: pnpm test',
+      '  third:','    steps:','      - name: Third test','        run: |',
+      '          node --experimental-strip-types --test tests/b.test.ts'].join('\n');
+    const inv=extractCiWorkflowFacts('.github/workflows/test.yml',ci).v8Invocations;
+    assert.deepEqual(inv.map(x=>[x.kind,x.job,x.step,x.line]),[
+      ['test','first','First test',7],['suite','second','Second suite',11],['test','third','Third test',16]
+    ]);
+    const separated=ci.replace('  second:','  second:\n    runs-on: ubuntu-latest');
+    assert.deepEqual(extractCiWorkflowFacts('.github/workflows/test.yml',separated).v8Invocations.map(x=>x.job),['first','second','third']);
+    const unsafe=ci.replace('          node --experimental-strip-types --test tests/b.test.ts','          cd mobile-driver\n          node --experimental-strip-types --test tests/b.test.ts');
+    assert.deepEqual(extractCiWorkflowFacts('.github/workflows/test.yml',unsafe).v8Invocations.map(x=>x.job),['first','second']);
+  }
   {
     const loader='scripts/test-register.mjs', resolver='scripts/test-resolver.mjs';
     const command='node --experimental-test-module-mocks --import ./scripts/test-register.mjs --experimental-strip-types --test tests/*.test.ts';
