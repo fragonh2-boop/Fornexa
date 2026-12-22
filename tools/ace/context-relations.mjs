@@ -2770,6 +2770,7 @@ function extractTsFileFacts(filePath, source, tsPathsSet) {
   const wrapperCalls = [];
   const externalContracts = [];
   const dataOps = [];
+  const columnObservations=[];
   const bucketImports = [];
   const telemetryRpcCalls = [];
   const actionUses = [];
@@ -2791,6 +2792,108 @@ function extractTsFileFacts(filePath, source, tsPathsSet) {
   const stringPassThroughLocals = new Map();
   const stringPassThroughExports = {};
   const emailEmitterExports = {};
+
+  // Static columns from directly bound admin-client query chains only; no query values are retained.
+  const columnChainMethods=new Set(['select','insert','update','upsert','delete','eq','neq','gt','gte','lt','lte','in','is','not','like','ilike','order','limit','range','single','maybeSingle','returns','throwOnError','filter','match','contains','containedBy','overlaps']);
+  const columnIdentifier=s=>typeof s==='string'&&/^[a-z_][a-z0-9_]*$/.test(s);
+  function literalColumnValue(n){
+    if(n&&(ts.isStringLiteral(n)||ts.isNoSubstitutionTemplateLiteral(n)))return {text:n.text,line:lineAt(ast,n)};
+    if(n&&ts.isIdentifier(n)){
+      const r=binder.resolveRef(n),v=r?.kind==='const'&&!r.reassigned&&!r.propMutated?r.initExpr:null;
+      if(v&&(ts.isStringLiteral(v)||ts.isNoSubstitutionTemplateLiteral(v)))return {text:v.text,line:lineAt(ast,v)};
+    }
+    return null;
+  }
+  function directClientOrigin(recv){
+    if(!ts.isIdentifier(recv))return null;
+    const client=binder.resolveRef(recv),raw=client?.kind==='const'&&!client.reassigned&&!client.propMutated&&!client.storageMutated?client.initExpr:null;
+    const awaited=raw&&ts.isAwaitExpression(raw),init=awaited?raw.expression:raw;
+    const factory=init&&ts.isCallExpression(init)&&init.arguments.length===0&&ts.isIdentifier(init.expression)?binder.resolveRef(init.expression):null;
+    if(factory?.kind!=='import'||factory.reassigned||!ts.isImportSpecifier(factory.declNode)||factory.declNode.isTypeOnly||factory.declNode.parent.parent.isTypeOnly)return null;
+    const spec=factory.spec;
+    if(typeof spec!=='string'||!(spec.startsWith('@/')||spec.startsWith('./')||spec.startsWith('../')))return null;
+    if(spec.startsWith('@/')&&filePath.startsWith('mobile-driver/'))return null;
+    const base=posix.normalize(spec.startsWith('@/')?spec.slice(2):posix.join(posix.dirname(filePath),spec));
+    const stem=base.replace(/\.(ts|js|mjs)$/,'');
+    if(!['lib/supabase-admin','lib/supabase/server'].includes(stem))return null;
+    const matching=[...new Set([base,stem,...['.ts','.tsx','.js','.mjs'].map(e=>stem+e),...['.ts','.tsx','.js','.mjs'].map(e=>stem+'/index'+e)])].filter(p=>tsPathsSet.has(p));
+    if(matching.length!==1)return null;
+    const path=matching[0],clientKind=path==='lib/supabase-admin.ts'&&factory.importedName==='createSupabaseAdmin'&&!awaited?'admin':
+      path==='lib/supabase/server.ts'&&factory.importedName==='createServerSupabaseClient'&&awaited?'ssr':null;
+    if(!clientKind)return null;
+    return {clientKind,factoryPath:path,clientBindingLine:client.line,factoryImportLine:factory.line};
+  }
+  function directAdminRoot(call){
+    let cur=call;
+    for(let i=0;i<32&&ts.isCallExpression(cur)&&!cur.questionDotToken&&ts.isPropertyAccessExpression(cur.expression)&&!cur.expression.questionDotToken;i++){
+      const method=cur.expression.name.text,recv=cur.expression.expression;
+      if(method==='from'){
+        if(cur.arguments.length!==1)return null;
+        const table=literalColumnValue(cur.arguments[0]),origin=directClientOrigin(recv);
+        if(!table||!columnIdentifier(table.text)||!origin)return null;
+        return {table:table.text,fromLine:lineAt(ast,cur.arguments[0]),tableLiteralLine:table.line,...origin};
+      }
+      if(!columnChainMethods.has(method)||!ts.isCallExpression(recv))return null;
+      cur=recv;
+    }
+    return null;
+  }
+  function literalMutationColumns(arg){
+    const rows=arg&&ts.isArrayLiteralExpression(arg)?[...arg.elements]:[arg];
+    if(!rows.length||rows.some(r=>!r||!ts.isObjectLiteralExpression(r)))return null;
+    const sets=[];
+    for(const row of rows){
+      const names=[];
+      for(const field of row.properties){
+        if(!ts.isPropertyAssignment(field)&&!ts.isShorthandPropertyAssignment(field))return null;
+        const name=ts.isIdentifier(field.name)||ts.isStringLiteral(field.name)?field.name.text:null;
+        if(!columnIdentifier(name)||names.includes(name))return null;
+        names.push(name);
+      }
+      if(!names.length)return null;
+      sets.push(names.sort());
+    }
+    return sets.every(x=>JSON.stringify(x)===JSON.stringify(sets[0]))?sets[0]:null;
+  }
+  function extractColumnObservation(node,owner){
+    if(graphInfo.parseDiagnostics!==0||filePath.startsWith('tests/')||filePath.startsWith('scripts/')||
+      !ts.isPropertyAccessExpression(node.expression)||node.expression.questionDotToken||node.questionDotToken)return null;
+    const method=node.expression.name.text,projection=method==='select',mutation=['insert','update','upsert'].includes(method),
+      filter=['eq','neq','gt','gte','lt','lte','in','is','not','like','ilike','filter','contains','containedBy','overlaps'].includes(method);
+    if(!projection&&!mutation&&!filter&&method!=='order')return null;
+    const root=directAdminRoot(node);if(!root)return null;
+    const literal=literalColumnValue(node.arguments[0]),value=literal?.text??null;
+    let columns,reason;
+    if(projection){
+      if(value===null)reason='nonliteral-projection';
+      else if(value.trim()==='*')reason='wildcard-projection';
+      else{const names=value.split(',').map(x=>x.trim());if(names.every(columnIdentifier)&&new Set(names).size===names.length)columns=names;
+        else reason='complex-projection';}
+    }else if(mutation){columns=literalMutationColumns(node.arguments[0]);if(!columns)reason='nonliteral-or-ambiguous-mutation-shape';}
+    else if(columnIdentifier(value))columns=[value];else reason='nonliteral-or-complex-column';
+    return {...root,owner,line:lineAt(ast,node.expression.name),operation:method,status:columns?'literal-columns':'diagnostic-only',
+      ...(columns?{columns,...(literal?{columnLiteralLine:literal.line}:{})}:{reason})};
+  }
+
+  function adminFactoryProof(){
+    const kind=filePath==='lib/supabase-admin.ts'?'admin':filePath==='lib/supabase/server.ts'?'ssr':null;
+    if(!kind||graphInfo.parseDiagnostics!==0)return null;
+    const fns=ast.statements.filter(s=>ts.isFunctionDeclaration(s)&&s.name?.text===(kind==='admin'?'createSupabaseAdmin':'createServerSupabaseClient')&&hasExportModifier(s));
+    if(fns.length!==1||!fns[0].body||fns[0].parameters.length!==0)return null;
+    const returns=[];
+    const visit=n=>{if(n!==fns[0].body&&(ts.isFunctionDeclaration(n)||ts.isFunctionExpression(n)||ts.isArrowFunction(n)||ts.isMethodDeclaration(n)))return;
+      if(ts.isReturnStatement(n))returns.push(n);ts.forEachChild(n,visit);};
+    visit(fns[0].body);
+    if(returns.length!==1||returns[0]!==fns[0].body.statements.at(-1))return null;
+    const call=returns[0].expression;
+    if(!call||!ts.isCallExpression(call)||!ts.isIdentifier(call.expression)||call.arguments.length!==3)return null;
+    const imp=binder.resolveRef(call.expression),opts=call.arguments[2];
+    if(imp?.kind!=='import'||imp.reassigned||imp.spec!==(kind==='admin'?'@supabase/supabase-js':'@supabase/ssr')||imp.importedName!==(kind==='admin'?'createClient':'createServerClient')||
+      !ts.isImportSpecifier(imp.declNode)||imp.declNode.isTypeOnly||imp.declNode.parent.parent.isTypeOnly||
+      !ts.isObjectLiteralExpression(opts)||opts.properties.length!==1||!ts.isPropertyAssignment(opts.properties[0])||
+      !(ts.isIdentifier(opts.properties[0].name)||ts.isStringLiteral(opts.properties[0].name))||opts.properties[0].name.text!==(kind==='admin'?'auth':'cookies'))return null;
+    return {clientKind:kind,importLine:imp.line,returnLine:lineAt(ast,returns[0])};
+  }
 
   function addResolvedImport(spec, line, localNames) {
     const targetPath = resolveLocal(filePath, spec, tsPathsSet);
@@ -3426,6 +3529,9 @@ function extractTsFileFacts(filePath, source, tsPathsSet) {
         }
       }
 
+      const columnObservation=extractColumnObservation(node,scopeName||'__module__');
+      if(columnObservation)columnObservations.push(columnObservation);
+
       if (!filePath.startsWith('tests/') && !filePath.startsWith('scripts/') && ts.isPropertyAccessExpression(node.expression)) {
         const prop = node.expression.name.text;
         const receiver = node.expression.expression;
@@ -3673,6 +3779,8 @@ function extractTsFileFacts(filePath, source, tsPathsSet) {
     emailEmitterExports,
     qrEmitterExports,
     dataOps,
+    columnObservations,
+    adminFactoryProof:adminFactoryProof(),
     bucketImports,
     telemetryRpcCalls,
     telemetryDispatch:filePath==='lib/platform-telemetry.ts'&&graphInfo.parseDiagnostics===0?extractTelemetryDispatch(ast,binder):null,
@@ -7227,7 +7335,56 @@ export function buildCatalogFromTree({ sha, treeSha = null, rawLsTree = null, tr
     ].sort((a, b) => `${a.path}:${a.reason}`.localeCompare(`${b.path}:${b.reason}`))
     : warnings;
   const coverage = buildCoverageSummary({ entries, summary, unresolved, skipped, warnings: effectiveWarnings, wms });
+  const columnRows=[];
+  const factoryEvidenceByKind={};
+  for(const [kind,path] of [['admin','lib/supabase-admin.ts'],['ssr','lib/supabase/server.ts']]){
+    const f=effective.get(path),proof=f?.adminFactoryProof;
+    if(proof?.clientKind===kind&&/^[a-f0-9]{40}$/.test(f.blob||'')&&[proof.importLine,proof.returnLine].every(n=>Number.isSafeInteger(n)&&n>0))
+      factoryEvidenceByKind[kind]={path,blob:f.blob,importLine:proof.importLine,returnLine:proof.returnLine};
+  }
+  let withheldCount=0;
+  for(const [path,facts] of effective){
+    for(const row of facts.columnObservations||[]){
+      if(!factoryEvidenceByKind[row.clientKind]||row.factoryPath!==factoryEvidenceByKind[row.clientKind].path){withheldCount++;continue;}
+      if(!/^[a-f0-9]{40}$/.test(facts.blob||'')||![row.line,row.fromLine,row.clientBindingLine,row.factoryImportLine].every(n=>Number.isSafeInteger(n)&&n>0))continue;
+      columnRows.push({path,blob:facts.blob,...row});
+    }
+  }
+  const columnUseLedger={scope:'direct-proven-client-static-column-observations',coverageComplete:false,databaseState:'not-verified',
+    status:Object.keys(factoryEvidenceByKind).length&&withheldCount===0?'static-factory-proof':'factory-unverified',withheldCount,
+    factoryEvidence:factoryEvidenceByKind.admin??null,factoryEvidenceByKind,
+    observationCount:columnRows.length,literalCount:columnRows.filter(r=>r.status==='literal-columns').length,observations:columnRows};
 
+  const ddl=sqlLineage.columnLineage;
+  const columnLinks=[];
+  for(const row of columnRows){
+    if(row.status!=='literal-columns')continue;
+    for(const column of row.columns){
+      const base={path:row.path,blob:row.blob,line:row.line,fromLine:row.fromLine,table:row.table,column,operation:row.operation,clientKind:row.clientKind,tableLiteralLine:row.tableLiteralLine,clientBindingLine:row.clientBindingLine,factoryImportLine:row.factoryImportLine,...(row.columnLiteralLine?{columnLiteralLine:row.columnLiteralLine}:{})};
+      const emit=(status,reason,tableIdentity=null,definition=null)=>columnLinks.push({...base,status,...(reason?{reason}:{}),
+        ...(tableIdentity?{tableIdentity}:{}),...(definition?{definition:{path:definition.path,blob:definition.blob,line:definition.line,origin:definition.origin}}:{})});
+      if(!ddl?.explicitOrderComparable||ddl.databaseState!=='not-verified'){emit('unresolved','migration-column-lineage-unavailable');continue;}
+      const tables=sqlLineage.foreignKeyLineage?.tableDeclarations?.filter(t=>t.name===row.table)||[];
+      if(tables.length>1||tables.length===1&&!tables[0].schema){emit('unresolved','ambiguous-standard-table-declaration');continue;}
+      if(tables.length===1){
+        const identity=tables[0].schema+'.'+row.table;
+        if(tables[0].schema!=='public'){emit('unresolved','nonpublic-schema-not-proven',identity);continue;}
+        const matches=ddl.columns.filter(c=>c.tableIdentity===identity&&c.column===column);
+        if(matches.length!==1||!matches[0].latestExplicitDeclaration){emit('unresolved',matches[0]?.reason||'no-explicit-migration-column',identity);continue;}
+        emit('unique-migration-declaration',null,identity,matches[0].latestExplicitDeclaration);continue;
+      }
+      // A Git-only/bootstrap declaration is additional static evidence, never standard migration/application proof.
+      const bt=ddl.bootstrapTables.filter(t=>t.name===row.table);
+      if(bt.length!==1||bt[0].tableIdentity!=='public.'+row.table||ddl.bootstrapIssues.length){emit('unresolved',bt.length>1?'ambiguous-bootstrap-table-declaration':'no-unique-table-declaration');continue;}
+      const matches=ddl.bootstrap.filter(c=>c.tableIdentity===bt[0].tableIdentity&&c.column===column);
+      if(matches.length!==1||matches[0].kind!=='declare'){emit('unresolved','no-unique-bootstrap-column',bt[0].tableIdentity);continue;}
+      emit('bootstrap-only-declaration',null,bt[0].tableIdentity,matches[0]);
+    }
+  }
+  const linkCounts=Object.create(null),linkReasons=Object.create(null);
+  for(const r of columnLinks){linkCounts[r.status]=(linkCounts[r.status]||0)+1;if(r.reason)linkReasons[r.reason]=(linkReasons[r.reason]||0)+1;}
+  const columnLinkLedger={scope:'direct-proven-client-static-column-to-explicit-ddl-candidates',databaseState:'not-verified',coverageComplete:false,
+    referenceCount:columnLinks.length,byStatus:linkCounts,unresolvedByReason:linkReasons,links:columnLinks};
   return {
     formatVersion: CATALOG_FORMAT_VERSION,
     sha,
@@ -7248,6 +7405,8 @@ export function buildCatalogFromTree({ sha, treeSha = null, rawLsTree = null, tr
     sqlLineage,
     httpCallsiteLedger,
     foreignKeyGraph,
+    columnUseLedger,
+    columnLinkLedger,
     coverage,
     warnings: effectiveWarnings,
     skipped,
@@ -7285,6 +7444,62 @@ function buildSyntheticCatalog(files) {
 
 function runSelfTests() {
   selfTestSqlLineage(assert);
+  {
+    const route='app/api/example/route.ts',paths=new Set([route,'lib/supabase-admin.ts']);
+    const setup='import { createSupabaseAdmin } from "@/lib/supabase-admin";\nconst db=createSupabaseAdmin();\n';
+    const rows=code=>analyzeFileFacts(route,'1'.repeat(40),code,paths).columnObservations;
+    const c=rows(setup+'db.from("jobs").select("id, tenant_id").eq("id",secret).order("created_at");');
+    assert.equal(c.length,3);assert.ok(c.every(r=>r.table==='jobs'&&r.status==='literal-columns'));
+    assert.deepEqual(c.find(r=>r.operation==='select').columns,['id','tenant_id']);
+    assert.deepEqual(c.find(r=>r.operation==='eq').columns,['id']);
+    assert.equal(JSON.stringify(c).includes('secret'),false);
+    assert.deepEqual(rows(setup+'db.from("jobs").insert({id: x, tenant_id: y}).select("id");').find(r=>r.operation==='insert').columns,['id','tenant_id']);
+    assert.equal(rows(setup+'db.from("jobs").select("*");')[0].reason,'wildcard-projection');
+    assert.equal(rows(setup+'db.from("jobs").select("id,party(name)");')[0].reason,'complex-projection');
+    assert.equal(rows(setup+'db.from("jobs").update({...data,id:x});')[0].reason,'nonliteral-or-ambiguous-mutation-shape');
+    assert.equal(rows(setup+'db.from("jobs").upsert([{id:x},{tenant_id:y}]);')[0].status,'diagnostic-only');
+    assert.equal(rows(setup+'db.storage.from("jobs").select("id");').length,0);
+    assert.equal(rows(setup+'db.from("private.jobs").select("id");').length,0);
+    assert.equal(rows(setup+'function f(db){db.from("jobs").select("id");}').length,0);
+    assert.equal(rows(setup+'db.from=other; db.from("jobs").select("id");').length,0);
+    assert.equal(rows(setup.replace('@/lib/supabase-admin','./fake')+'db.from("jobs").select("id");').length,0);
+    assert.equal(rows(setup+'db.from("jobs").eq(field,secret);')[0].reason,'nonliteral-or-complex-column');
+    const factory='import { createClient } from "@supabase/supabase-js"; export function createSupabaseAdmin(){return createClient(url,key,{auth:{}});}';
+    const cat=buildSyntheticCatalog({[route]:setup+'db.from("jobs").select("id");','lib/supabase-admin.ts':factory});
+    assert.equal(cat.columnUseLedger.observationCount,1);assert.equal(cat.columnUseLedger.coverageComplete,false);
+    assert.equal(cat.columnUseLedger.status,'static-factory-proof');
+    const invalid=buildSyntheticCatalog({[route]:setup+'db.from("jobs").select("id");','lib/supabase-admin.ts':factory.replace('@supabase/supabase-js','./fake')});
+    assert.equal(invalid.columnUseLedger.observationCount,0);assert.equal(invalid.columnUseLedger.withheldCount,1);
+    const migration='supabase/migrations/20260101000000_columns.sql',boot='supabase/bootstrap/git-only-sql/fixture.sql';
+    const testFiles={ [route]:setup+'db.from("jobs").select("id, name, missing");db.from("legacy").select("id");',
+      'lib/supabase-admin.ts':factory,[migration]:'CREATE TABLE public.jobs (id uuid, name text);',
+      [boot]:'CREATE TABLE public.legacy (id uuid);'};
+    const linked=buildSyntheticCatalog(testFiles).columnLinkLedger;
+    assert.equal(linked.referenceCount,4);assert.equal(linked.byStatus['unique-migration-declaration'],2);
+    assert.equal(linked.byStatus['bootstrap-only-declaration'],1);assert.equal(linked.byStatus.unresolved,1);
+    assert.equal(linked.links.find(r=>r.table==='legacy').definition.origin,'git-only-bootstrap');
+    assert.equal(linked.links.find(r=>r.column==='missing').reason,'no-explicit-migration-column');
+    assert.equal(linked.databaseState,'not-verified');
+    const ambiguous=buildSyntheticCatalog({...testFiles,[migration]:testFiles[migration]+' CREATE TABLE jobs (id uuid);'}).columnLinkLedger;
+    assert.equal(ambiguous.unresolvedByReason['ambiguous-standard-table-declaration'],3);
+    const repeated=buildSyntheticCatalog({...testFiles,[migration]:testFiles[migration]+' ALTER TABLE public.jobs ADD COLUMN IF NOT EXISTS id uuid;'}).columnLinkLedger;
+    assert.equal(repeated.unresolvedByReason['multiple-explicit-declarations'],1);
+    assert.equal(repeated.byStatus['unique-migration-declaration'],1);
+    const rel='lib/loader.ts',ssr='lib/supabase/server.ts';
+    const relative='import { createSupabaseAdmin } from "./supabase-admin"; const db=createSupabaseAdmin(); const fields="id,name"; db.from("jobs").select(fields);';
+    const server='import { createServerClient } from "@supabase/ssr"; export async function createServerSupabaseClient(){return createServerClient(url,key,{cookies:{}});}';
+    const serverUse='import { createServerSupabaseClient } from "@/lib/supabase/server"; async function f(){const db=await createServerSupabaseClient();db.from("jobs").select("id");}';
+    const both=buildSyntheticCatalog({...testFiles,[rel]:relative,[ssr]:server,[route]:serverUse});
+    assert.equal(both.columnUseLedger.observationCount,2);
+    assert.deepEqual(both.columnUseLedger.observations.map(r=>r.clientKind).sort(),['admin','ssr']);
+    assert.deepEqual(both.columnUseLedger.observations.find(r=>r.clientKind==='admin').columns,['id','name']);
+    assert.ok(both.columnUseLedger.factoryEvidenceByKind.ssr);
+    assert.equal(both.columnLinkLedger.byStatus['unique-migration-declaration'],3);
+    const ambiguousFactory=buildSyntheticCatalog({...testFiles,[rel]:relative,'lib/supabase-admin.js':'export function createSupabaseAdmin(){}'});
+    assert.equal(ambiguousFactory.columnUseLedger.observations.some(r=>r.path===rel),false);
+    const wrongServer=buildSyntheticCatalog({...testFiles,[ssr]:server.replace('cookies:{}','auth:{}'),[route]:serverUse});
+    assert.equal(wrongServer.columnUseLedger.observationCount,0);assert.equal(wrongServer.columnUseLedger.withheldCount,1);
+  }
   {
     const file='supabase/migrations/20260101000000_fk.sql',more='supabase/migrations/20260102000000_next.sql';
     const tables='CREATE TABLE public.b (id uuid, tenant_id uuid);\nCREATE TABLE public.a (id uuid, tenant_id uuid, first uuid REFERENCES public.b(id), second uuid REFERENCES public.b(id), parent uuid REFERENCES public.a(id), CONSTRAINT tenant_fk FOREIGN KEY (tenant_id, id) REFERENCES public.b(tenant_id,id) ON DELETE SET NULL (id), by_user uuid REFERENCES auth.users(id));';
