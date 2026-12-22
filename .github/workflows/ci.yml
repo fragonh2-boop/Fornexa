@@ -164,6 +164,15 @@ jobs:
       - name: Remove inherited verification receipts
         run: rm -f docs/verification/receipt-m7-c3-postgres.json docs/verification/receipt-m8-e2-postgres17.json
 
+      - name: Enforce scope of ACE-only preview exclusions
+        env:
+          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+          PR_BRANCH: ${{ github.head_ref }}
+        run: |
+          node scripts/check-ace-ci-only-scope.mjs --self-test
+          node scripts/check-ace-ci-only-scope.mjs "$BASE_SHA" "$HEAD_SHA" "$PR_BRANCH"
+
       - name: Require memorandum update for functional changes
         env:
           BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
