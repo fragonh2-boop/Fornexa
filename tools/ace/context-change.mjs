@@ -342,6 +342,114 @@ function compareSqlDeclarationEvidence(base,head,diffEntries,targetModule=null) 
   return result;
 }
 
+// Column evidence is scoped to the proven direct-admin client ledger; no query values or applied DB claims.
+function readColumnLedger(catalog) {
+  const x=catalog.columnLinkLedger,u=catalog.columnUseLedger;
+  if(!x&&!u)return null;
+  const validPoint=e=>e&&typeof e.path==='string'&&SHA_RE.test(e.blob||'')&&Number.isSafeInteger(e.line)&&e.line>0;
+  if(!x||!u||x.coverageComplete!==false||x.databaseState!=='not-verified'||u.coverageComplete!==false||
+    !Array.isArray(x.links)||x.referenceCount!==x.links.length||!Array.isArray(u.observations)||u.observationCount!==u.observations.length)return {invalid:true};
+  const linkStatuses=new Set(['unique-migration-declaration','bootstrap-only-declaration','unresolved']);
+  const ident=s=>typeof s==='string'&&/^[a-z_][a-z0-9_]*$/.test(s);
+  const positive=n=>Number.isSafeInteger(n)&&n>0;
+  const validOrigin=r=>r.origin==='direct-factory'?[r.clientBindingLine,r.factoryImportLine].every(positive):
+    r.origin==='literal-tuple-map'?[r.clientBindingLine,r.factoryImportLine,r.tupleEvidence?.mapLine,r.tupleEvidence?.definitionLine,r.tupleEvidence?.rowLine].every(positive)&&
+      Number.isSafeInteger(r.tupleEvidence?.tupleIndex)&&r.tupleEvidence.tupleIndex>=0:
+    r.origin==='proven-parameter-call'&&[r.parameterLine,r.functionLine].every(positive)&&Array.isArray(r.callEvidence)&&r.callEvidence.length>0&&
+      r.callEvidence.every(e=>validPoint(e)&&Number.isSafeInteger(e.argumentIndex)&&e.argumentIndex>=0&&[e.clientBindingLine,e.factoryImportLine].every(positive)&&
+        (e.calleeImportLine===undefined||positive(e.calleeImportLine))&&
+        (e.forwarding===undefined||Array.isArray(e.forwarding)&&e.forwarding.length===1&&e.forwarding.every(f=>validPoint(f)&&
+          Number.isSafeInteger(f.argumentIndex)&&f.argumentIndex>=0&&[f.parameterLine,f.functionLine].every(positive)&&
+          (f.calleeImportLine===undefined||positive(f.calleeImportLine)))));
+  for(const r of x.links){
+    if(!validPoint(r)||![r.fromLine,r.tableLiteralLine].every(positive)||!validOrigin(r)||
+      r.columnLiteralLine!==undefined&&(!Number.isSafeInteger(r.columnLiteralLine)||r.columnLiteralLine<1)||!['admin','ssr'].includes(r.clientKind)||!ident(r.table)||!ident(r.column)||
+        !ident(r.operation)||!linkStatuses.has(r.status))return {invalid:true};
+    if(r.status==='unresolved'){if(typeof r.reason!=='string'||r.definition)return {invalid:true};}
+    else if(!validPoint(r.definition)||!/^public\.[a-z_][a-z0-9_]*$/.test(r.tableIdentity||'')||
+      r.status==='unique-migration-declaration'&&r.definition.origin!=='standard-migration'||
+      r.status==='bootstrap-only-declaration'&&!['git-only-bootstrap','empty-db-bootstrap'].includes(r.definition.origin))return {invalid:true};
+  }
+  if(u.status==='factory-unverified'&&u.withheldCount>0)return {invalid:true};
+  const validFactory=kind=>{
+    const f=u.factoryEvidenceByKind?.[kind],path=kind==='admin'?'lib/supabase-admin.ts':kind==='ssr'?'lib/supabase/server.ts':null;
+    return path&&f?.path===path&&SHA_RE.test(f.blob||'')&&[f.importLine,f.returnLine].every(n=>Number.isSafeInteger(n)&&n>0);
+  };
+  if(x.links.length&&(u.status!=='static-factory-proof'||x.links.some(r=>!validFactory(r.clientKind))))return {invalid:true};
+  const key=(r,col)=>JSON.stringify([r.path,r.blob,r.line,r.fromLine,r.table,r.operation,r.clientKind,r.origin,r.tupleEvidence?.tupleIndex??null,col]);
+  const counts=new Map();
+  for(const o of u.observations){
+    if(!validPoint(o)||!validOrigin(o)||!ident(o.table)||!ident(o.operation)||!validFactory(o.clientKind)||!['literal-columns','diagnostic-only'].includes(o.status))return {invalid:true};
+    if(o.status==='diagnostic-only')continue;
+    if(!Array.isArray(o.columns)||!o.columns.length||o.columns.some(c=>!ident(c)))return {invalid:true};
+    for(const c of o.columns){const k=key(o,c);counts.set(k,(counts.get(k)||0)+1);}
+  }
+  for(const r of x.links){const k=key(r,r.column),n=counts.get(k)||0;if(!n)return {invalid:true};if(n===1)counts.delete(k);else counts.set(k,n-1);}
+  if(counts.size)return {invalid:true};
+  return {links:x.links,observations:u.observations};
+}
+function scopedColumn(catalog,row,module){
+  if(!module)return true;
+  return catalog.entries.some(e=>(e.path===row.path||e.id==='table:'+row.table||(row.callEvidence||[]).some(c=>c.path===e.path||(c.forwarding||[]).some(f=>f.path===e.path)))&&isInModuleScope(e,module));
+}
+function compactColumnRef(r){
+  return {column:r.column,status:r.status,...(r.reason?{reason:r.reason}:{}),...(r.tableIdentity?{tableIdentity:r.tableIdentity}:{}),
+    ...(r.definition?{definition:r.definition}:{})};
+}
+function relevantColumnEvidence(catalog,diffByPath,targetModule){
+  const read=readColumnLedger(catalog);if(!read)return null;
+  if(read.invalid)return {status:'invalid-evidence',referenceCount:0,standardCount:0,bootstrapCount:0,unresolvedCount:0,diagnosticCount:0,rows:[]};
+  const affected=r=>(diffByPath.has(r.path)||r.definition&&diffByPath.has(r.definition.path)||(r.callEvidence||[]).some(c=>diffByPath.has(c.path)||(c.forwarding||[]).some(f=>diffByPath.has(f.path))))&&scopedColumn(catalog,r,targetModule);
+  const links=read.links.filter(affected),diagnostics=read.observations.filter(r=>r.status==='diagnostic-only'&&affected(r));
+  if(!links.length&&!diagnostics.length)return null;
+  const groups=new Map();
+  for(const r of links){
+    const key=JSON.stringify([r.path,r.blob,r.line,r.fromLine,r.table,r.operation,r.clientKind,r.origin,r.tupleEvidence?.tupleIndex??null]);
+    if(!groups.has(key))groups.set(key,{path:r.path,blob:r.blob,line:r.line,fromLine:r.fromLine,table:r.table,operation:r.operation,clientKind:r.clientKind,origin:r.origin,
+      tableLiteralLine:r.tableLiteralLine,...(r.origin==='proven-parameter-call'?{parameterLine:r.parameterLine,functionLine:r.functionLine,callEvidence:r.callEvidence}:{clientBindingLine:r.clientBindingLine,factoryImportLine:r.factoryImportLine}),...(r.columnLiteralLine?{columnLiteralLine:r.columnLiteralLine}:{}),...(r.tupleEvidence?{tupleEvidence:r.tupleEvidence}:{}),columns:[]});
+    groups.get(key).columns.push(compactColumnRef(r));
+  }
+  const rows=[...groups.values()].sort((a,b)=>a.path.localeCompare(b.path)||a.line-b.line);
+  return {status:'static-candidates-only',referenceCount:links.length,standardCount:links.filter(r=>r.status==='unique-migration-declaration').length,
+    bootstrapCount:links.filter(r=>r.status==='bootstrap-only-declaration').length,unresolvedCount:links.filter(r=>r.status==='unresolved').length,
+    diagnosticCount:diagnostics.length,rows};
+}
+function compareColumnEvidence(base,head,diffEntries,targetModule=null) {
+  const b=readColumnLedger(base),h=readColumnLedger(head);if(!b&&!h)return null;
+  const fail=reason=>({status:'incomparable',reason,contracts:[]});
+  if(!b||!h||b.invalid||h.invalid)return fail('invalid-or-unavailable-column-ledger');
+  const group=rows=>{
+    const groups=new Map();
+    for(const r of rows){
+      const key=JSON.stringify([r.path,r.table,r.column,r.operation,r.clientKind,r.origin]);
+      if(!groups.has(key))groups.set(key,[]);
+      groups.get(key).push(r);
+    }
+    return groups;
+  };
+  const bGroups=group(b.links),hGroups=group(h.links),diff=new Set(diffEntries.map(x=>x.path)),rows=[];
+  const count=(arr,status)=>arr.filter(r=>r.status===status).length;
+  for(const key of new Set([...bGroups.keys(),...hGroups.keys()])){
+    const before=bGroups.get(key)||[],after=hGroups.get(key)||[],r=before[0]??after[0];
+    if(!scopedColumn(before.length?base:head,r,targetModule))continue;
+    const changedEvidence=[...new Set([...before,...after].flatMap(x=>[x.path,...(x.definition?[x.definition.path]:[]),...(x.callEvidence||[]).flatMap(c=>[c.path,...(c.forwarding||[]).map(f=>f.path)])]))].filter(p=>diff.has(p)).sort();
+    if(!changedEvidence.length)continue;
+    const lostReferences=Math.max(0,before.length-after.length),lostMigration=Math.max(0,count(before,'unique-migration-declaration')-count(after,'unique-migration-declaration')),
+      lostBootstrap=Math.max(0,count(before,'bootstrap-only-declaration')-count(after,'bootstrap-only-declaration')),
+      newUnresolved=Math.max(0,count(after,'unresolved')-count(before,'unresolved'));
+    const proofCount=arr=>new Set(arr.flatMap(x=>(x.callEvidence||[]).map(c=>JSON.stringify([c.path,c.line,c.argumentIndex,(c.forwarding||[]).map(f=>[f.path,f.line,f.argumentIndex])])))).size;
+    const lostParameterProofVariants=Math.max(0,proofCount(before)-proofCount(after));
+    if(!lostReferences&&!lostMigration&&!lostBootstrap&&!newUnresolved&&!lostParameterProofVariants)continue;
+    const evidence=arr=>arr.map(x=>({path:x.path,blob:x.blob,line:x.line,fromLine:x.fromLine,tableLiteralLine:x.tableLiteralLine,origin:x.origin,
+      ...(x.origin==='proven-parameter-call'?{parameterLine:x.parameterLine,functionLine:x.functionLine,callEvidence:x.callEvidence}:{clientBindingLine:x.clientBindingLine,factoryImportLine:x.factoryImportLine}),
+      ...(x.columnLiteralLine?{columnLiteralLine:x.columnLiteralLine}:{}),...(x.tupleEvidence?{tupleEvidence:x.tupleEvidence}:{}),clientKind:x.clientKind,...compactColumnRef(x)})).sort((a,b)=>a.line-b.line);
+    rows.push({path:r.path,table:r.table,column:r.column,operation:r.operation,clientKind:r.clientKind,origin:r.origin,lostReferences,lostMigration,lostBootstrap,newUnresolved,lostParameterProofVariants,
+      changedEvidence,baseEvidence:evidence(before),headEvidence:evidence(after)});
+  }
+  rows.sort((a,b)=>a.path.localeCompare(b.path)||a.table.localeCompare(b.table)||a.column.localeCompare(b.column)||a.operation.localeCompare(b.operation));
+  return {status:'comparable',reason:null,contracts:rows};
+}
+
 export function compareNavigationAtRevisions({baseSha,headSha,catalog,diffEntries,targetModule=null,
   build=buildGitCatalog,digest=computeAnalyzerRulesDigest}) {
   try {
@@ -354,7 +462,7 @@ export function compareNavigationAtRevisions({baseSha,headSha,catalog,diffEntrie
     const stripCache = value => { const {cache, ...rest}=value; return rest; };
     if (!isDeepStrictEqual(stripCache(head),stripCache(catalog))) return navigationComparisonFailure('head-catalog-mismatch');
     const navigation=lostNavigationContracts({baseSha,headSha,base,head,diffEntries,targetModule,rulesDigest:before});
-    return {...navigation,dataComparison:compareDataEvidence(base,head,diffEntries,targetModule),httpComparison:compareHttpLedger(base,head,diffEntries,targetModule),harnessComparison:compareHarnessEvidence(base,head,diffEntries,targetModule),sqlDeclarationComparison:compareSqlDeclarationEvidence(base,head,diffEntries,targetModule)};
+    return {...navigation,dataComparison:compareDataEvidence(base,head,diffEntries,targetModule),httpComparison:compareHttpLedger(base,head,diffEntries,targetModule),harnessComparison:compareHarnessEvidence(base,head,diffEntries,targetModule),sqlDeclarationComparison:compareSqlDeclarationEvidence(base,head,diffEntries,targetModule),columnComparison:compareColumnEvidence(base,head,diffEntries,targetModule)};
   } catch {
     return navigationComparisonFailure('catalog-build-or-validation-failed');
   }
@@ -696,6 +804,10 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
   const sqlLinkRows=sqlDeclarationComparison?.status==='comparable'?sqlDeclarationComparison.graphLinks:[];
   const sqlDeclEvidenceRows=[...sqlDeclRows.map(row=>({kind:'declaration',row})),...sqlLinkRows.map(row=>({kind:'graph-link',row}))];
   const selectedSqlDeclRows=[];
+  const columnEvidence=relevantColumnEvidence(catalog,diffByPath,targetModule),selectedColumnRows=[];
+  const columnComparison=contractComparison?.columnComparison??null;
+  const columnComparisonRows=columnComparison?.status==='comparable'?columnComparison.contracts:[];
+  const selectedColumnComparisonRows=[];
   const buildManifest = (items, rels, omittedList, status, extra = {}) => {
     const wmsUnverified = catalog.wms.verificationStatus === 'unverified';
     const unresolvedCount = catalog.coverage?.unresolved?.count ?? catalog.unresolved.length;
@@ -746,6 +858,19 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
         omittedEvidenceCount: lossRows.length - selectedLossRows.length,
         evidence: [...selectedLossRows],
       },
+      ...(columnEvidence?{columnEvidence:{
+        status:columnEvidence.status,scope:'proven-client-static-candidates',databaseState:'not-verified',
+        referenceCount:columnEvidence.referenceCount,standardCount:columnEvidence.standardCount,bootstrapCount:columnEvidence.bootstrapCount,
+        unresolvedCount:columnEvidence.unresolvedCount,diagnosticCount:columnEvidence.diagnosticCount,
+        omittedReferenceCount:columnEvidence.referenceCount-selectedColumnRows.reduce((n,r)=>n+r.columns.length,0),evidence:selectedColumnRows,
+      }}:{}),
+      ...(columnComparison?{columnComparison:{
+        status:columnComparison.status,reason:columnComparison.reason,changedGroups:columnComparisonRows.length,
+        lostReferences:columnComparisonRows.reduce((n,r)=>n+r.lostReferences,0),lostMigration:columnComparisonRows.reduce((n,r)=>n+r.lostMigration,0),
+        lostBootstrap:columnComparisonRows.reduce((n,r)=>n+r.lostBootstrap,0),newUnresolved:columnComparisonRows.reduce((n,r)=>n+r.newUnresolved,0),
+        lostParameterProofVariants:columnComparisonRows.reduce((n,r)=>n+r.lostParameterProofVariants,0),
+        omittedEvidenceCount:columnComparisonRows.length-selectedColumnComparisonRows.length,evidence:selectedColumnComparisonRows,
+      }}:{}),
       ...(sqlDeclarationComparison?{sqlDeclarationComparison:{
         status:sqlDeclarationComparison.status,reason:sqlDeclarationComparison.reason,
         reducedDeclarationGroups:sqlDeclRows.length,lostDeclarations:sqlDeclRows.reduce((n,r)=>n+r.reduction,0),
@@ -781,7 +906,7 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
       items,
       relations: rels,
       omitted: omittedList,
-      degraded: Boolean(sqlDeclarationComparison&&(sqlDeclarationComparison.status!=='comparable'||sqlDeclEvidenceRows.length>selectedSqlDeclRows.length)) || Boolean(harnessComparison&&(harnessComparison.status!=='comparable'||harnessRows.length>selectedHarnessRows.length)) || Boolean(httpComparison&&(httpComparison.status==='incomparable'||httpRows.length>selectedHttpRows.length)) || Boolean(dataComparison&&(dataComparison.status!=='comparable'||dataComparison.sqlStatus==='incomparable'||dataRows.length>selectedDataRows.length)) || Boolean(lineage&&(lineage.status!=='explicit-order-only'||lineage.deletedMigrationCountRequiringBase>0||lineage.unmatchedRpcNameCount>0||lineage.rows.length>selectedLineageRows.length)) || contractComparison?.status === 'incomparable' || lossRows.length > selectedLossRows.length || omittedList.length > 0 || (status === 'candidate-only' && rels.length < allRelevantRels.filter(r => {
+      degraded: Boolean(columnEvidence&&(columnEvidence.status!=='static-candidates-only'||columnEvidence.referenceCount>selectedColumnRows.reduce((n,r)=>n+r.columns.length,0))) || Boolean(columnComparison&&(columnComparison.status!=='comparable'||columnComparisonRows.length>selectedColumnComparisonRows.length)) || Boolean(sqlDeclarationComparison&&(sqlDeclarationComparison.status!=='comparable'||sqlDeclEvidenceRows.length>selectedSqlDeclRows.length)) || Boolean(harnessComparison&&(harnessComparison.status!=='comparable'||harnessRows.length>selectedHarnessRows.length)) || Boolean(httpComparison&&(httpComparison.status==='incomparable'||httpRows.length>selectedHttpRows.length)) || Boolean(dataComparison&&(dataComparison.status!=='comparable'||dataComparison.sqlStatus==='incomparable'||dataRows.length>selectedDataRows.length)) || Boolean(lineage&&(lineage.status!=='explicit-order-only'||lineage.deletedMigrationCountRequiringBase>0||lineage.unmatchedRpcNameCount>0||lineage.rows.length>selectedLineageRows.length)) || contractComparison?.status === 'incomparable' || lossRows.length > selectedLossRows.length || omittedList.length > 0 || (status === 'candidate-only' && rels.length < allRelevantRels.filter(r => {
         const ids = new Set(items.map(i => i.id));
         return ids.has(r.from) && ids.has(r.to);
       }).length),
@@ -810,7 +935,7 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
   const minWithRels = buildManifest(tier1Items, tier1InternalRels, optionalRecords.map(r => r.entry.id), 'candidate-only');
   const minNoRels = buildManifest(tier1Items, [], optionalRecords.map(r => r.entry.id), 'candidate-only');
 
-  const baseMandatory = !lossRows.length && !harnessRows.length && !httpRows.length && !dataRows.length && !sqlDeclEvidenceRows.length && minWithRels.bytes <= budget ? minWithRels : minNoRels;
+  const baseMandatory = !lossRows.length && !harnessRows.length && !httpRows.length && !dataRows.length && !sqlDeclEvidenceRows.length && !columnComparisonRows.length && minWithRels.bytes <= budget ? minWithRels : minNoRels;
   if (baseMandatory.bytes > budget) {
     const insuff = buildManifest([], [], [], 'budget-insufficient', {
       minimumBytes: minNoRels.bytes,
@@ -834,6 +959,11 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
     const probe=buildManifest(tier1Items,baseMandatory.relations,optionalRecords.map(r=>r.entry.id),'candidate-only');
     if(probe.bytes>budget)selectedSqlDeclRows.pop();
   }
+  for(const row of columnComparisonRows){
+    selectedColumnComparisonRows.push(row);
+    const probe=buildManifest(tier1Items,baseMandatory.relations,optionalRecords.map(r=>r.entry.id),'candidate-only');
+    if(probe.bytes>budget)selectedColumnComparisonRows.pop();
+  }
   // Keep the count of lost harness declarations mandatory; pack evidence before optional graph context.
   for(const row of harnessRows){
     selectedHarnessRows.push(row);
@@ -851,6 +981,15 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
     selectedDataRows.push(row);
     const probe=buildManifest(tier1Items,baseMandatory.relations,optionalRecords.map(r=>r.entry.id),'candidate-only');
     if(probe.bytes>budget) selectedDataRows.pop();
+  }
+  // Explicit changed-column candidates complement, not replace, relational graph context.
+  // Bound detailed column evidence to preserve space for relationship context; counts are still mandatory.
+  const columnStartBytes=buildManifest(tier1Items,baseMandatory.relations,optionalRecords.map(r=>r.entry.id),'candidate-only').bytes;
+  const columnAllowance=Math.max(0,Math.min(Math.floor(budget/4),Math.floor((budget-columnStartBytes)*0.4)));
+  for(const row of columnEvidence?.rows||[]){
+    selectedColumnRows.push(row);
+    const probe=buildManifest(tier1Items,baseMandatory.relations,optionalRecords.map(r=>r.entry.id),'candidate-only');
+    if(probe.bytes>budget||probe.bytes-columnStartBytes>columnAllowance)selectedColumnRows.pop();
   }
   // Pack relevant lineage before other optional graph context; counts survive tight budgets.
   for (const row of lineage?.rows || []) {
@@ -1568,6 +1707,63 @@ function selfTest() {
     assert.equal(tight.exitCode,0);assert.equal(tight.manifest.sqlDeclarationComparison.lostDeclarations,1);
     assert.ok(tight.manifest.sqlDeclarationComparison.omittedEvidenceCount>0);assert.ok(tight.manifest.degraded);
     assert.equal(Buffer.byteLength(tight.serialized,'utf8'),tight.manifest.bytes);
+  }
+
+  {
+    const source='app/api/jobs/route.ts',ddl='supabase/migrations/jobs.sql',blob='1'.repeat(40);
+    const entries=[{id:'api:GET /api/jobs',path:source,kind:'handler',module:'wms',status:'mapped',operationId:'op.v1:GET /api/jobs'},
+      {id:'table:jobs',path:ddl,kind:'data',module:'wms',status:'mapped',operationId:'op.v1:table:jobs'}];
+    const ref={path:source,blob,line:6,fromLine:5,tableLiteralLine:5,clientBindingLine:3,factoryImportLine:1,table:'jobs',column:'id',operation:'select',clientKind:'admin',origin:'direct-factory',status:'unique-migration-declaration',
+      tableIdentity:'public.jobs',definition:{path:ddl,blob:'2'.repeat(40),line:3,origin:'standard-migration'}};
+    const diagnostic={path:source,blob,line:9,table:'jobs',operation:'select',clientKind:'admin',origin:'direct-factory',clientBindingLine:3,factoryImportLine:1,status:'diagnostic-only',reason:'wildcard-projection'};
+    const make=(sha,refs)=>({...validShell,sha,entries,columnUseLedger:{coverageComplete:false,status:'static-factory-proof',withheldCount:0,
+      factoryEvidenceByKind:{admin:{path:'lib/supabase-admin.ts',blob,importLine:1,returnLine:11},ssr:{path:'lib/supabase/server.ts',blob,importLine:1,returnLine:17}},observationCount:refs.length+1,
+      observations:[diagnostic,...refs.map(r=>({...r,status:'literal-columns',columns:[r.column]}))]},
+      columnLinkLedger:{coverageComplete:false,databaseState:'not-verified',referenceCount:refs.length,links:refs}});
+    const base=make(baseSha,[ref,{...ref,line:7}]),head=make(headSha,[{...ref,status:'unresolved',reason:'no-explicit-migration-column',definition:undefined}]);
+    const diff=[{path:source,status:'M'}],compare=compareColumnEvidence(base,head,diff);
+    assert.equal(compare.status,'comparable');assert.equal(compare.contracts.length,1);
+    assert.equal(compare.contracts[0].lostReferences,1);assert.equal(compare.contracts[0].lostMigration,2);
+    assert.equal(compare.contracts[0].newUnresolved,1);
+    assert.equal(compareColumnEvidence(make(baseSha,[ref]),make(headSha,[{...ref,line:20}]),diff).contracts.length,0);
+    assert.equal(compareColumnEvidence(base,head,[{path:ddl,status:'D'}]).contracts.length,1);
+    assert.equal(compareColumnEvidence(base,head,[{path:'other.ts',status:'M'}]).contracts.length,0);
+    assert.equal(compareColumnEvidence(base,head,diff,'mobile').contracts.length,0);
+    const changedClient=compareColumnEvidence(make(baseSha,[ref]),make(headSha,[{...ref,clientKind:'ssr'}]),diff);
+    assert.equal(changedClient.contracts.length,1);assert.equal(changedClient.contracts[0].clientKind,'admin');assert.equal(changedClient.contracts[0].lostMigration,1);
+    const callPath='app/dashboard/jobs/page.tsx',call={path:callPath,blob:'3'.repeat(40),line:10,argumentIndex:0,clientBindingLine:9,factoryImportLine:1};
+    const param={...ref,origin:'proven-parameter-call',parameterLine:4,functionLine:4,clientBindingLine:undefined,factoryImportLine:undefined,callEvidence:[call,{...call,line:12}]};
+    const paramBase=make(baseSha,[param]),paramHead=make(headSha,[{...param,callEvidence:[call]}]);
+    const callDiff=[{path:callPath,status:'M'}],paramLoss=compareColumnEvidence(paramBase,paramHead,callDiff);
+    assert.equal(paramLoss.contracts.length,1);assert.equal(paramLoss.contracts[0].lostParameterProofVariants,1);
+    assert.equal(paramLoss.contracts[0].lostReferences,0);
+    const paramPlan=planChange({catalog:paramHead,baseSha,headSha,diffEntries:callDiff,budget:65536,contractComparison:{status:'comparable',contracts:[],columnComparison:paramLoss}});
+    assert.equal(paramPlan.manifest.columnEvidence.referenceCount,1);
+    assert.equal(paramPlan.manifest.columnEvidence.evidence[0].callEvidence[0].path,callPath);
+    assert.equal(paramPlan.manifest.columnComparison.lostParameterProofVariants,1);
+    const forwardPath='lib/forward.ts',hop={path:forwardPath,blob:'4'.repeat(40),line:20,argumentIndex:0,parameterLine:19,functionLine:19};
+    const forwarded={...param,callEvidence:[{...call,forwarding:[hop]}]},fwBase=make(baseSha,[forwarded]),fwHead=make(headSha,[]);
+    const fwDiff=[{path:forwardPath,status:'M'}],fwLoss=compareColumnEvidence(fwBase,fwHead,fwDiff);
+    assert.equal(fwLoss.contracts.length,1);assert.equal(fwLoss.contracts[0].lostParameterProofVariants,1);
+    assert.equal(compareColumnEvidence(fwBase,make(headSha,[{...forwarded,callEvidence:[{...call,forwarding:[{...hop,blob:'bad'}]}]}]),fwDiff).status,'incomparable');
+    const tuple={...ref,origin:'literal-tuple-map',tupleEvidence:{mapLine:22,definitionLine:12,rowLine:14,tupleIndex:0}};
+    const tupleHead=make(headSha,[tuple]);
+    const tuplePlan=planChange({catalog:tupleHead,baseSha,headSha,diffEntries:diff,budget:65536});
+    assert.equal(tuplePlan.manifest.columnEvidence.evidence[0].tupleEvidence.tupleIndex,0);
+    assert.equal(compareColumnEvidence(make(baseSha,[tuple]),make(headSha,[{...tuple,tupleEvidence:{...tuple.tupleEvidence,tupleIndex:1}}]),diff).contracts.length,0);
+    assert.equal(compareColumnEvidence(make(baseSha,[tuple]),make(headSha,[{...tuple,tupleEvidence:{...tuple.tupleEvidence,tupleIndex:-1}}]),diff).status,'incomparable');
+    assert.equal(compareColumnEvidence(base,make(headSha,[{...ref,blob:'bad'}]),diff).status,'incomparable');
+    const cc={status:'comparable',contracts:[],columnComparison:compare};
+    const run=budget=>planChange({catalog:head,baseSha,headSha,diffEntries:diff,budget,contractComparison:cc});
+    const full=run(65536);assert.equal(full.manifest.columnEvidence.referenceCount,1);
+    assert.equal(full.manifest.columnEvidence.unresolvedCount,1);assert.equal(full.manifest.columnEvidence.diagnosticCount,1);
+    assert.equal(full.manifest.columnComparison.lostMigration,2);assert.equal(full.manifest.columnComparison.evidence.length,1);
+    const floor=run(1024);assert.equal(floor.exitCode,2);const tight=run(floor.manifest.minimumBytes);
+    assert.equal(tight.exitCode,0);assert.equal(tight.manifest.columnComparison.lostMigration,2);
+    assert.equal(tight.manifest.columnEvidence.omittedReferenceCount,1);assert.ok(tight.manifest.degraded);
+    const migration=planChange({catalog:base,baseSha:'c'.repeat(40),headSha:baseSha,diffEntries:[{path:ddl,status:'M'}],budget:65536});
+    assert.equal(migration.manifest.columnEvidence.standardCount,2);
+    assert.equal(migration.manifest.columnEvidence.evidence[0].columns[0].definition.blob,'2'.repeat(40));
   }
 
   // Real Git snapshots: a changed FK action and removed trigger lose declaration and graph evidence.
