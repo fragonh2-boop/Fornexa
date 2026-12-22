@@ -188,6 +188,81 @@ export function explicitForeignKeysInStatement(text,startLine) {
   return {declarations,drops,issues};
 }
 
+// Qualified explicit table-column declarations. This is not a database schema inspection.
+const reservedTableParts=new Set(['constraint','foreign','primary','unique','check','exclude','like','index']);
+export function explicitColumnsInStatement(text,startLine){
+  const create=new RegExp('^create\\s+table\\s+(?:if\\s+not\\s+exists\\s+)?('+qid+')\\s*\\(','i').exec(text);
+  const alter=new RegExp('^alter\\s+table\\s+(?:if\\s+exists\\s+)?(?:only\\s+)?('+qid+')\\s+','i').exec(text);
+  const head=create??alter;if(!head)return {rows:[],issues:[]};
+  const tableIdentity=head[1].toLowerCase();let parts=null;
+  if(create){const after=text.slice(head[0].length),lex=lexSqlTopLevel(after);if(lex?.close>=0)parts=splitSqlParts(after.slice(0,lex.close),head[0].length);}
+  else parts=splitSqlParts(text.slice(head[0].length),head[0].length);
+  if(!parts)return {rows:[],issues:[{line:startLine,reason:'unsupported-table-list'}]};
+  const rows=[],issues=[];
+  for(const [clauseIndex,part] of parts.entries()){
+    const line=startLine+(text.slice(0,part.offset).match(/\n/g)||[]).length;
+    const evidence={tableIdentity,line,clauseIndex};
+    if(create){
+      const first=/^[a-z_][a-z0-9_]*/i.exec(part.text)?.[0].toLowerCase();if(first&&reservedTableParts.has(first))continue;
+      const m=new RegExp('^('+ident+')\\s+([\\s\\S]+)$','i').exec(part.text);
+      if(!m){issues.push({line,reason:'unsupported-column-declaration'});continue;}
+      const column=m[1].toLowerCase();if(reservedTableParts.has(column))continue;
+      if(!/^[a-z_][a-z0-9_]*(?:\s|\.|\(|\[|$)/i.test(m[2])){issues.push({line,reason:'unsupported-column-type'});continue;}
+      rows.push({...evidence,column,kind:'declare',form:'create-table'});
+    }else{
+      const add=new RegExp('^add\\s+column\\s+(?:if\\s+not\\s+exists\\s+)?('+ident+')\\s+([\\s\\S]+)$','i').exec(part.text);
+      const drop=new RegExp('^drop\\s+column\\s+(?:if\\s+exists\\s+)?('+ident+')(?:\\s+(?:cascade|restrict))?$','i').exec(part.text);
+      const rename=new RegExp('^rename\\s+column\\s+('+ident+')\\s+to\\s+('+ident+')$','i').exec(part.text);
+      if(add){if(!/^[a-z_][a-z0-9_]*(?:\s|\.|\(|\[|$)/i.test(add[2])){issues.push({line,reason:'unsupported-column-type'});continue;}rows.push({...evidence,column:add[1].toLowerCase(),kind:'declare',form:'add-column'});}
+      else if(drop)rows.push({...evidence,column:drop[1].toLowerCase(),kind:'drop',form:'drop-column'});
+      else if(rename){rows.push({...evidence,column:rename[1].toLowerCase(),kind:'drop',form:'rename-column'});rows.push({...evidence,column:rename[2].toLowerCase(),kind:'declare',form:'rename-column',renamedFrom:rename[1].toLowerCase()});}
+      else if(/^(?:add|drop|rename)\s+column\b/i.test(part.text))issues.push({line,reason:'unsupported-column-alteration'});
+    }
+  }
+  return {rows,issues};
+}
+
+// Column declarations from standard migrations and bootstrap are deliberately separate.
+function buildExplicitColumnLineage(ordered,bootstrapFiles,orderComparable) {
+  const groups=new Map(),rollback=[],bootstrap=[],bootstrapTables=[],issues=[],bootstrapIssues=[];
+  const files=[...ordered.map(f=>({...f,origin:f.rollback?'rollback':'standard-migration'})),
+    ...bootstrapFiles.map(f=>({...f,origin:f.path.includes('/git-only-sql/')?'git-only-bootstrap':'empty-db-bootstrap'}))];
+  for(const f of files){
+    const isBootstrap=f.origin.endsWith('bootstrap'),dest=isBootstrap?bootstrapIssues:issues;
+    if(typeof f.code!=='string'||! /^[a-f0-9]{40}$/.test(f.blob||'')){dest.push({path:f.path,origin:f.origin,reason:'unreadable-column-source'});continue;}
+    const stmts=scanStatements(f.code);if(!stmts){dest.push({path:f.path,blob:f.blob,origin:f.origin,reason:'unterminated-sql-lexical-state'});continue;}
+    for(const stmt of stmts){
+      const ctx={path:f.path,blob:f.blob,origin:f.origin},r=explicitColumnsInStatement(stmt.text,stmt.startLine);
+      if(isBootstrap){
+        const tbl=/^create\s+table\s+(?:if\s+not\s+exists\s+)?([a-z_][a-z0-9_]*)\.([a-z_][a-z0-9_]*)\s*\(/i.exec(stmt.text);
+        if(tbl)bootstrapTables.push({...ctx,tableIdentity:(tbl[1]+'.'+tbl[2]).toLowerCase(),name:tbl[2].toLowerCase(),line:stmt.startLine});
+      }
+      dest.push(...r.issues.map(x=>({...ctx,...x})));
+      for(const row of r.rows){
+        const e={...ctx,...row};
+        if(isBootstrap){bootstrap.push(e);continue;}
+        if(f.rollback){rollback.push(e);continue;}
+        const identity=row.tableIdentity+'.'+row.column;
+        let g=groups.get(identity);
+        if(!g){g={identity,tableIdentity:row.tableIdentity,column:row.column,history:[],candidates:[]};groups.set(identity,g);}
+        g.history.push(e);
+        if(row.kind==='drop')g.candidates=[];
+        else g.candidates.push(e);
+      }
+    }
+  }
+  const explicitOrderComparable=orderComparable&&!issues.some(e=>e.origin==='standard-migration');
+  const columns=[...groups.values()].sort((a,b)=>a.identity.localeCompare(b.identity)).map(g=>{
+    const candidates=explicitOrderComparable?g.candidates:[];
+    return {identity:g.identity,tableIdentity:g.tableIdentity,column:g.column,history:g.history,
+      latestExplicitDeclaration:candidates.length===1?candidates[0]:null,
+      reason:!explicitOrderComparable?'incomparable-migration-order':candidates.length>1?'multiple-explicit-declarations':candidates.length===0?'no-current-explicit-declaration':null};
+  });
+  return {scope:'explicit-qualified-column-ddl-history',databaseState:'not-verified',explicitOrderComparable,
+    declarationCount:columns.reduce((n,g)=>n+g.history.filter(e=>e.kind==='declare').length,0),columns,
+    rollback,bootstrap,bootstrapTables,issues,bootstrapIssues};
+}
+
 // Qualified, explicit top-level trigger DDL only. Never infer enabled/applied state or dynamic SQL.
 export function parseTriggerDeclaration(text) {
   const drop=/^\s*drop\s+trigger\s+(?:if\s+exists\s+)?([a-z_][a-z0-9_]*)\s+on\s+([a-z_][a-z0-9_]*)\.([a-z_][a-z0-9_]*)(?:\s+(?:cascade|restrict))?\s*$/i.exec(text);
@@ -209,7 +284,7 @@ export function parseTriggerDeclaration(text) {
     timing:timing.toLowerCase().replace(/\s+/g,' '),level:level.toLowerCase(),conditionPresent:!!condition,replace:!!replace,events};
 }
 
-export function buildExplicitRoutineLineage(files) {
+export function buildExplicitRoutineLineage(files, bootstrapFiles=[]) {
   const issues=[],opaque=[],rollback=[],groups=new Map(),ordered=[],seen=new Set();
   for(const file of files) {
     const m=activePattern.exec(file.path),isRollback=rollbackPattern.test(file.path);
@@ -307,20 +382,22 @@ export function buildExplicitRoutineLineage(files) {
     declarations:fkDeclarations,named,unnamedDeclarationCount:fkDeclarations.filter(x=>!x.constraintName).length,
     unmatchedConstraintDrops:fkDrops.filter(x=>!knownNames.has(x.sourceIdentity+'#'+x.constraintName)),rollback:fkRollback,issues:fkIssues,
     tableDeclarations,tableIssues};
-  return {scope:'explicit-top-level-only',databaseState:'not-verified',explicitOrderComparable,triggerLineage,foreignKeyLineage,activeMigrations:files.filter(f=>/^supabase\/migrations\/[^/]+\.sql$/.test(f.path)).length,readableActiveMigrations:ordered.filter(f=>!f.rollback).length,declarationCount,routines,rollback,opaqueStatements:opaque,issues};
+  const columnLineage=buildExplicitColumnLineage(ordered,bootstrapFiles,explicitOrderComparable);
+  return {scope:'explicit-top-level-only',databaseState:'not-verified',explicitOrderComparable,triggerLineage,foreignKeyLineage,columnLineage,activeMigrations:files.filter(f=>/^supabase\/migrations\/[^/]+\.sql$/.test(f.path)).length,readableActiveMigrations:ordered.filter(f=>!f.rollback).length,declarationCount,routines,rollback,opaqueStatements:opaque,issues};
 }
 
 export function lineageFromTree(treeMap,readBlob) {
-  const files=[];
+  const files=[],bootstrap=[];
   for(const [path,obj] of [...treeMap].sort((a,b)=>a[0].localeCompare(b[0]))) {
-    if(!/^supabase\/migrations\/(?:rollback\/)?[^/]+\.sql$/.test(path))continue;
+    const isBootstrap=/^supabase\/bootstrap\/(?:git-only-sql\/)?[^/]+\.sql$/.test(path);
+    if(!isBootstrap&&!/^supabase\/migrations\/(?:rollback\/)?[^/]+\.sql$/.test(path))continue;
     let code=null;
     if(obj?.type==='blob'&&['100644','100755'].includes(obj.mode)&&Number.isSafeInteger(obj.bytes)&&obj.bytes>=0&&obj.bytes<=512*1024&&/^[a-f0-9]{40}$/.test(obj.blobSha??'')){
       try {const value=readBlob(obj.blobSha,path);if(typeof value==='string')code=value;} catch {}
     }
-    files.push({path,blob:obj?.blobSha,code});
+    (isBootstrap?bootstrap:files).push({path,blob:obj?.blobSha,code});
   }
-  return buildExplicitRoutineLineage(files);
+  return buildExplicitRoutineLineage(files,bootstrap);
 }
 
 export function selfTestSqlLineage(assert) {
@@ -355,6 +432,25 @@ export function selfTestSqlLineage(assert) {
   assert.equal(build([a,f(2,'/* nested /* inner */ closed */\n'+decl('public.g'))]).routines.length,2);
   assert.equal(scanStatements('SELECT "a;b"; SELECT \'x;\' ;').length,2);
   assert.equal(scanStatements("SELECT 'bad"),null);
+  {
+    const table='CREATE TABLE public.a (id uuid, tenant_id uuid, UNIQUE(id), FOREIGN KEY (tenant_id) REFERENCES public.b(id));';
+    const extra='ALTER TABLE public.a ADD COLUMN IF NOT EXISTS status text; ALTER TABLE public.a RENAME COLUMN id TO old_id;';
+    const bootstrap={path:'supabase/bootstrap/git-only-sql/fixture.sql',blob:'9'.repeat(40),code:'CREATE TABLE public.legacy (id uuid, status text);'};
+    const l=build([f(1,table),f(2,extra)], [bootstrap]).columnLineage;
+    assert.equal(l.databaseState,'not-verified');assert.equal(l.declarationCount,4);
+    assert.equal(l.columns.length,4);assert.equal(l.columns.find(x=>x.column==='id').latestExplicitDeclaration,null);
+    assert.equal(l.columns.find(x=>x.column==='old_id').latestExplicitDeclaration.renamedFrom,'id');
+    assert.equal(l.bootstrap.length,2);assert.equal(l.bootstrap[0].origin,'git-only-bootstrap');
+    assert.equal(l.bootstrapTables[0].tableIdentity,'public.legacy');assert.equal(l.issues.length,0);
+    const repeated=build([f(1,table),f(2,'ALTER TABLE public.a ADD COLUMN IF NOT EXISTS id uuid;')]).columnLineage;
+    assert.equal(repeated.columns.find(x=>x.column==='id').reason,'multiple-explicit-declarations');
+    assert.equal(repeated.columns.find(x=>x.column==='id').latestExplicitDeclaration,null);
+    assert.equal(build([f(1,table),f(2,'ALTER TABLE public.a DROP COLUMN id;','rollback/')]).columnLineage.rollback.length,1);
+    assert.equal(explicitColumnsInStatement("CREATE TABLE a (id uuid)",1).rows.length,0);
+    assert.equal(explicitColumnsInStatement("CREATE TABLE public.a (id uuid, CHECK (id IS NOT NULL), unique(id))",1).rows.length,1);
+    assert.equal(explicitColumnsInStatement('CREATE TABLE public.a ("id" uuid)',1).issues.length,1);
+    assert.equal(build([f(1,table),f(2,'ALTER TABLE public.a ADD COLUMN "x" text;')]).columnLineage.explicitOrderComparable,false);
+  }
   {
     const base="CREATE TABLE public.a (id uuid, tenant_id uuid, constraint fk FOREIGN KEY (tenant_id, id) REFERENCES public.b(tenant_id,id) ON DELETE SET NULL (id));";
     const fk=build([f(1,base)]).foreignKeyLineage,r=fk.declarations[0];
