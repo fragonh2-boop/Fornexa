@@ -7384,7 +7384,7 @@ export function buildCatalogFromTree({ sha, treeSha = null, rawLsTree = null, tr
   const linkCounts=Object.create(null),linkReasons=Object.create(null);
   for(const r of columnLinks){linkCounts[r.status]=(linkCounts[r.status]||0)+1;if(r.reason)linkReasons[r.reason]=(linkReasons[r.reason]||0)+1;}
   const columnLinkLedger={scope:'direct-proven-client-static-column-to-explicit-ddl-candidates',databaseState:'not-verified',coverageComplete:false,
-    referenceCount:columnLinks.length,byStatus:linkCounts,unresolvedByReason:linkReasons,links:columnLinks};
+    referenceCount:columnLinks.length,byStatus:Object.fromEntries(Object.entries(linkCounts)),unresolvedByReason:Object.fromEntries(Object.entries(linkReasons)),links:columnLinks};
   return {
     formatVersion: CATALOG_FORMAT_VERSION,
     sha,
@@ -7480,6 +7480,8 @@ function runSelfTests() {
     assert.equal(linked.links.find(r=>r.table==='legacy').definition.origin,'git-only-bootstrap');
     assert.equal(linked.links.find(r=>r.column==='missing').reason,'no-explicit-migration-column');
     assert.equal(linked.databaseState,'not-verified');
+    // CI compares a Git catalogue rebuilt in memory with its serialized JSON. Keep plain-object parity.
+    assert.deepEqual(linked,JSON.parse(JSON.stringify(linked)));
     const ambiguous=buildSyntheticCatalog({...testFiles,[migration]:testFiles[migration]+' CREATE TABLE jobs (id uuid);'}).columnLinkLedger;
     assert.equal(ambiguous.unresolvedByReason['ambiguous-standard-table-declaration'],3);
     const repeated=buildSyntheticCatalog({...testFiles,[migration]:testFiles[migration]+' ALTER TABLE public.jobs ADD COLUMN IF NOT EXISTS id uuid;'}).columnLinkLedger;
