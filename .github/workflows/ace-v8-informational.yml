@@ -65,6 +65,34 @@ jobs:
           console.log('- Datos R7: ' + r7.length + ' relaciones candidatas (no implica estado real).');
           console.log('- SQL explícito: ' + (sqlCount ?? 'no disponible') + ' identidades; ' + (versioned ?? 'no disponible') + ' versionadas.');
           process.stderr.write('ACE inventory counts: ' + JSON.stringify(inventory) + '\n');
+          const r16=c.relations.filter(r=>r.rule==='R16 test-harness');
+          const r17=c.relations.filter(r=>r.rule==='R17 sql-trigger');
+          const r18=c.relations.filter(r=>r.rule==='R18 sql-fk');
+          const tr=sql?.triggerLineage,fk=sql?.foreignKeyLineage,fg=c.foreignKeyGraph;
+          const nonnegative=n=>Number.isSafeInteger(n)&&n>=0;
+          if(!tr||tr.databaseState!=='not-verified'||tr.explicitOrderComparable!==true||
+            !nonnegative(tr.declarationCount)||!Array.isArray(tr.triggers)||!Array.isArray(tr.issues)||
+            !fk||fk.databaseState!=='not-verified'||fk.explicitOrderComparable!==true||
+            !Array.isArray(fk.declarations)||!Array.isArray(fk.named)||!nonnegative(fk.unnamedDeclarationCount)||
+            !fg||fg.databaseState!=='not-verified'||fg.complete!==false||fg.status!=='declaration-evidence-only'||
+            !['candidateCount','linkedCount','namedLinked','unnamedHistoryLinked'].every(k=>nonnegative(fg[k]))||!Array.isArray(fg.unlinked)||
+            fg.linkedCount!==r18.length||fg.namedLinked+fg.unnamedHistoryLinked!==fg.linkedCount||fg.linkedCount+fg.unlinked.length!==fg.candidateCount||
+            r17.some(r=>r.status!=='mapped'||r.kind!=='sql-trigger')||
+            r18.some(r=>!['mapped','partial'].includes(r.status)||r.kind!=='sql-foreign-key')){
+            console.log('- Relaciones de declaraciones SQL no disponibles o incomparables.');
+            process.stderr.write('::warning::ACE SQL declaration relation inventory unavailable or invalid.\n');
+          } else {
+            const counts={harness:r16.length,triggerDeclarations:tr.declarationCount,triggerLinks:r17.length,
+              fkDeclarations:fk.declarations.length,fkComposite:fk.declarations.filter(r=>Array.isArray(r.sourceColumns)&&r.sourceColumns.length>1).length,
+              fkDeleteColumnSubsets:fk.declarations.filter(r=>Array.isArray(r.actions?.deleteColumns)).length,
+              fkNamedLinks:fg.namedLinked,fkHistoryOnlyLinks:fg.unnamedHistoryLinked,fkUnlinked:fg.unlinked.length,
+              fkUnmatchedDrops:fk.unmatchedConstraintDrops?.length??null,databaseState:'not-verified'};
+            console.log('- Arnés de pruebas R16: '+counts.harness+' dependencias declaradas.');
+            console.log('- Triggers: '+counts.triggerDeclarations+' declaraciones, '+counts.triggerLinks+' relaciones estáticas.');
+            console.log('- Claves foráneas: '+counts.fkDeclarations+' declaraciones, '+counts.fkComposite+' compuestas; '+counts.fkNamedLinks+
+              ' relaciones nominadas y '+counts.fkHistoryOnlyLinks+' históricas; '+counts.fkUnlinked+' no vinculadas. No implica estado actual de BD.');
+            process.stderr.write('ACE SQL declaration relation counts: '+JSON.stringify(counts)+'\n');
+          }
           const methods = c.entries.filter(e => e.id.startsWith('api:'));
           const pending = methods.filter(e => e.status === 'unresolved' || e.status === 'partial');
           console.log('- Métodos HTTP: ' + methods.length + '; vínculos pendientes: ' + pending.length);
@@ -126,6 +154,8 @@ jobs:
             echo "::warning::ACE navigation comparison unavailable ($1)."
             echo "::warning::ACE data comparison unavailable ($1)."
             echo "::warning::ACE HTTP comparison unavailable ($1)."
+            echo "::warning::ACE test-harness comparison unavailable ($1)."
+            echo "::warning::ACE SQL declaration comparison unavailable ($1)."
             printf '\n### ACE v8: comparación de navegación y evidencia de datos/SQL\n- No comparable (%s). No se puede concluir que no haya pérdidas.\n' "$1" >> "$GITHUB_STEP_SUMMARY"
           }
           if [[ ! "$BASE" =~ ^[0-9a-f]{40}$ || ! "$MERGE" =~ ^[0-9a-f]{40}$ ]] ||
@@ -239,11 +269,54 @@ jobs:
               lostMapped:hc.lostMappedCount,lostCandidates:hc.lostCandidateCount,newUnresolvedGroups:hc.newUnresolvedGroupCount,
               newUnresolvedObservations:hc.newUnresolvedObservationCount,omitted:hc.omittedEvidenceCount})+'\n');
           }
+          const th=m.harnessComparison;
+          lines.push('', '### ACE v8: comparación de dependencias del arnés de pruebas');
+          if(!th||th.status!=='comparable'){
+            lines.push('- No comparable; no se puede confirmar conservación de declaraciones.');
+            process.stderr.write('::warning::ACE test-harness comparison unavailable or incomparable.\n');
+          } else {
+            for(const k of ['reducedContractCount','lostDeclarationCount','omittedEvidenceCount']) assert.ok(Number.isSafeInteger(th[k])&&th[k]>=0);
+            assert.ok(Array.isArray(th.evidence)&&th.evidence.length+th.omittedEvidenceCount===th.reducedContractCount);
+            lines.push('- Relaciones con declaraciones reducidas: '+th.reducedContractCount,
+              '- Declaraciones estáticas perdidas: '+th.lostDeclarationCount,
+              '- Evidencias omitidas por presupuesto: '+th.omittedEvidenceCount);
+            if(th.reducedContractCount>0)process.stderr.write('::warning::ACE test-harness has reduced declarations.\n');
+            if(th.omittedEvidenceCount>0)process.stderr.write('::warning::ACE test-harness comparison evidence omitted by budget.\n');
+            const safe = v => typeof v === 'string' && /^[A-Za-z0-9 ._:/,-]+$/.test(v) ? v : '[identificador omitido]';
+            for(const row of th.evidence){
+              assert.ok(row&&Number.isSafeInteger(row.reduction)&&row.reduction>0);
+              lines.push('  - `'+safe(row.from)+'` → `'+safe(row.to)+'`: '+row.reduction+' declaraciones menos.');
+            }
+            process.stderr.write('ACE test-harness comparison counts: '+JSON.stringify({status:th.status,reduced:th.reducedContractCount,
+              lostDeclarations:th.lostDeclarationCount,omitted:th.omittedEvidenceCount})+'\n');
+          }
+          const sd=m.sqlDeclarationComparison;
+          lines.push('', '### ACE v8: comparación de relaciones declaradas SQL');
+          if(!sd||sd.status!=='comparable'){
+            lines.push('- No comparable; no se puede afirmar que se conservan todas las declaraciones.');
+            process.stderr.write('::warning::ACE SQL declaration comparison unavailable or incomparable.\n');
+          } else {
+            for(const k of ['reducedDeclarationGroups','lostDeclarations','reducedGraphLinkGroups','lostGraphLinks','omittedEvidenceCount'])assert.ok(Number.isSafeInteger(sd[k])&&sd[k]>=0);
+            assert.ok(Array.isArray(sd.evidence)&&sd.evidence.length+sd.omittedEvidenceCount===sd.reducedDeclarationGroups+sd.reducedGraphLinkGroups);
+            lines.push('- Declaraciones estáticas reducidas: '+sd.lostDeclarations+' en '+sd.reducedDeclarationGroups+' grupos.',
+              '- Relaciones del grafo reducidas: '+sd.lostGraphLinks+' en '+sd.reducedGraphLinkGroups+' grupos.',
+              '- Evidencias omitidas por presupuesto: '+sd.omittedEvidenceCount+' (no implica estado real de BD).');
+            if(sd.reducedDeclarationGroups>0)process.stderr.write('::warning::ACE SQL declarations have reduced static evidence.\n');
+            if(sd.reducedGraphLinkGroups>0)process.stderr.write('::warning::ACE SQL declaration graph links have reduced static evidence.\n');
+            if(sd.omittedEvidenceCount>0)process.stderr.write('::warning::ACE SQL declaration comparison evidence omitted by budget.\n');
+            const safe=v=>typeof v==='string'&&/^[A-Za-z0-9 ._:/#()-]+$/.test(v)?v:'[identificador omitido]';
+            for(const e of sd.evidence){
+              assert.ok(e&&e.row&&['declaration','graph-link'].includes(e.kind)&&Number.isSafeInteger(e.row.reduction)&&e.row.reduction>0);
+              lines.push('  - `'+safe(e.row.subject)+'` → `'+safe(e.row.target)+'`: '+safe(e.kind)+'; '+e.row.reduction+' menos.');
+            }
+            process.stderr.write('ACE SQL declaration comparison counts: '+JSON.stringify({status:sd.status,reducedDeclarations:sd.reducedDeclarationGroups,
+              lostDeclarations:sd.lostDeclarations,reducedGraphLinks:sd.reducedGraphLinkGroups,lostGraphLinks:sd.lostGraphLinks,omitted:sd.omittedEvidenceCount})+'\n');
+          }
           if (rc === '2') {
             lines.push('- Presupuesto insuficiente para el manifiesto completo.');
             process.stderr.write('::warning::ACE navigation manifest budget insufficient.\n');
           }
-          lines.push('- Informativo: navegación QR/PWA y evidencia de datos/SQL/HTTP; no certifica cobertura total ni fallos en ejecución.');
+          lines.push('- Informativo: navegación QR/PWA, datos/SQL/HTTP y dependencias de pruebas; no certifica cobertura total ni fallos en ejecución.');
           console.log(lines.join('\n'));
           JS
           then
