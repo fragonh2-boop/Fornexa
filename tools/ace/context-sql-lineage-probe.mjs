@@ -92,6 +92,123 @@ export function scanStatements(source) {
   flush();return statements;
 }
 
+// Static FK declarations only. Words inside quoted literals, nested expressions and DO bodies are not references.
+const ident='[a-z_][a-z0-9_]*', qid=ident+'\\.'+ident;
+const identifierList=new RegExp('^'+ident+'(?:\\s*,\\s*'+ident+')*$','i');
+function lexSqlTopLevel(text) {
+  let quote='',dollar='',paren=0,bracket=0;const words=[],commas=[];let close=-1;
+  for(let i=0;i<text.length;i++){
+    const c=text[i],n=text[i+1];
+    if(dollar){if(text.startsWith(dollar,i)){i+=dollar.length-1;dollar='';}continue;}
+    if(quote){
+      if(c===quote){if(n===quote)i++;else quote='';}
+      else if(c==='\\'&&quote==="'")return null; // conservative: E strings/escape contexts not interpreted
+      continue;
+    }
+    if(c==="'"||c==='"'){quote=c;continue;}
+    if(c==='$'){const d=/^\$(?:[a-zA-Z_][a-zA-Z0-9_]*)?\$/.exec(text.slice(i));if(d){dollar=d[0];i+=dollar.length-1;continue;}}
+    if(c==='('){paren++;continue;}
+    if(c===')'){if(paren===0){close=i;break;}paren--;continue;}
+    if(c==='['){bracket++;continue;}
+    if(c===']'){if(!bracket)return null;bracket--;continue;}
+    if(paren||bracket)continue;
+    if(c===','){commas.push(i);continue;}
+    if(/[a-z_]/i.test(c)&&!/[a-z0-9_$]/i.test(text[i-1]??'')){
+      const m=/^[a-z_][a-z0-9_$]*/i.exec(text.slice(i));words.push({text:m[0].toLowerCase(),at:i,end:i+m[0].length});i+=m[0].length-1;
+    }
+  }
+  if(quote||dollar||paren||bracket)return null;
+  return {words,commas,close};
+}
+function splitSqlParts(text,offset=0){
+  const lex=lexSqlTopLevel(text);if(!lex||lex.close!==-1)return null;
+  const result=[];let start=0;
+  for(const end of [...lex.commas,text.length]){
+    const raw=text.slice(start,end),trim=raw.trim();if(trim)result.push({text:trim,offset:offset+start+raw.search(/\S/)});
+    start=end+1;
+  }
+  return result;
+}
+function fkColumns(raw){const s=raw.trim();if(!identifierList.test(s))return null;const cols=s.toLowerCase().split(/\s*,\s*/);return new Set(cols).size===cols.length?cols:null;}
+function parseFkTail(raw,sourceColumns) {
+  // Explicit common FK actions, no expression or inferred target column.
+  const tail=raw.trim();let rest=tail,seen=new Set(),actions={};
+  while(rest){
+    const m=/^(?:on\s+(delete|update)\s+(no\s+action|restrict|cascade|set\s+null|set\s+default)(?:\s*\(([^()]*)\))?|match\s+(full|simple|partial)|((?:not\s+)?deferrable)|initially\s+(deferred|immediate)|(not\s+valid)|(?:not\s+null|unique|primary\s+key))(?=\s|$)/i.exec(rest);
+    if(!m)return null;
+    const key=m[1]?.toLowerCase()??(m[4]?'match':m[5]?'deferrable':m[6]?'initially':m[7]?'not-valid':null);
+    if(key){if(seen.has(key))return null;seen.add(key);actions[key]=(m[2]??m[4]??m[5]??m[6]??m[7]).toLowerCase().replace(/\s+/g,' ');
+      if(m[3]){const cols=fkColumns(m[3]);if(key!=='delete'||!['set null','set default'].includes(actions[key])||!cols||cols.some(c=>!sourceColumns.includes(c)))return null;actions.deleteColumns=cols;}}
+    rest=rest.slice(m[0].length).trim();
+  }
+  return actions;
+}
+function parseFkPart(text) {
+  const lx=lexSqlTopLevel(text);if(!lx||lx.close!==-1)return null;
+  const hits=lx.words.filter(w=>w.text==='references');if(hits.length!==1)return null;
+  const ref=hits[0],prefix=text.slice(0,ref.at).trim(),suffix=text.slice(ref.end);
+  const target=new RegExp('^\\s*('+qid+')\\s*\\(([^()]*)\\)([\\s\\S]*)$','i').exec(suffix);
+  if(!target)return null;
+  const toColumns=fkColumns(target[2]);if(!toColumns)return null;
+  const explicit=new RegExp('^(?:constraint\\s+('+ident+')\\s+)?foreign\\s+key\\s*\\(([^()]*)\\)$','i').exec(prefix);
+  let name=null,fromColumns=null;
+  if(explicit){name=explicit[1]?.toLowerCase()??null;fromColumns=fkColumns(explicit[2]);}
+  else{
+    const col=new RegExp('^(?:add\\s+column\\s+(?:if\\s+not\\s+exists\\s+)?)?('+ident+')\\s+(.+)$','is').exec(prefix);
+    if(!col||['constraint','foreign','unique','primary','exclude','check','add','drop'].includes(col[1].toLowerCase()))return null;
+    fromColumns=[col[1].toLowerCase()];
+    const named=new RegExp('\\bconstraint\\s+('+ident+')\\s*$','i').exec(col[2]);name=named?.[1].toLowerCase()??null;
+  }
+  if(!fromColumns||fromColumns.length!==toColumns.length)return null;
+  const actions=parseFkTail(target[3],fromColumns);if(!actions)return null;
+  return {constraintName:name,sourceColumns:fromColumns,targetIdentity:target[1].toLowerCase(),targetColumns:toColumns,actions};
+}
+export function explicitForeignKeysInStatement(text,startLine) {
+  const create=new RegExp('^create\\s+table\\s+(?:if\\s+not\\s+exists\\s+)?('+qid+')\\s*\\(','i').exec(text);
+  const alter=new RegExp('^alter\\s+table\\s+(?:if\\s+exists\\s+)?(?:only\\s+)?('+qid+')\\s+','i').exec(text);
+  const head=create??alter;if(!head)return {declarations:[],drops:[],issues:[]};
+  const sourceIdentity=head[1].toLowerCase();let parts=null;
+  if(create){const after=text.slice(head[0].length),lex=lexSqlTopLevel(after);if(lex?.close>=0)parts=splitSqlParts(after.slice(0,lex.close),head[0].length);}
+  else parts=splitSqlParts(text.slice(head[0].length),head[0].length);
+  if(!parts)return {declarations:[],drops:[],issues:[{line:startLine,reason:'unsupported-table-list'}]};
+  const declarations=[],drops=[],issues=[];
+  for(const [clauseIndex,part] of parts.entries()){
+    const line=startLine+(text.slice(0,part.offset).match(/\n/g)||[]).length;
+    const lx=lexSqlTopLevel(part.text);if(!lx){issues.push({line,reason:'unsupported-fk-lexical-context'});continue;}
+    if(alter){
+      const d=new RegExp('^drop\\s+constraint\\s+(?:if\\s+exists\\s+)?('+ident+')(?:\\s+(?:cascade|restrict))?$','i').exec(part.text);
+      if(d){drops.push({sourceIdentity,constraintName:d[1].toLowerCase(),line,clauseIndex});continue;}
+    }
+    if(!lx.words.some(w=>w.text==='references'))continue;
+    const body=alter?part.text.replace(/^add\s+(?=constraint\b|foreign\b)/i,''):part.text;
+    const fk=parseFkPart(body);
+    if(!fk){issues.push({line,reason:'unsupported-fk-declaration'});continue;}
+    declarations.push({sourceIdentity,...fk,line,clauseIndex,form:create?'create-table':'alter-table'});
+  }
+  return {declarations,drops,issues};
+}
+
+// Qualified, explicit top-level trigger DDL only. Never infer enabled/applied state or dynamic SQL.
+export function parseTriggerDeclaration(text) {
+  const drop=/^\s*drop\s+trigger\s+(?:if\s+exists\s+)?([a-z_][a-z0-9_]*)\s+on\s+([a-z_][a-z0-9_]*)\.([a-z_][a-z0-9_]*)(?:\s+(?:cascade|restrict))?\s*$/i.exec(text);
+  if(drop){const [,name,schema,table]=drop.map(x=>x.toLowerCase());return {kind:'drop',identity:schema+'.'+table+'#'+name,tableIdentity:schema+'.'+table};}
+  const create=/^\s*create\s+(or\s+replace\s+)?trigger\s+([a-z_][a-z0-9_]*)\s+(before|after|instead\s+of)\s+([\s\S]+?)\s+on\s+([a-z_][a-z0-9_]*)\.([a-z_][a-z0-9_]*)\s+for\s+each\s+(row|statement)\s+(?:(when\s*\(\s*(?:new|old)\.[a-z_][a-z0-9_]*\s*=\s*'(?:[^'\\]|'')*'\s*\))\s+)?execute\s+(?:function|procedure)\s+([a-z_][a-z0-9_]*)\.([a-z_][a-z0-9_]*)\s*\(\s*\)\s*$/i.exec(text);
+  if(!create)return null;
+  const [,replace,name,timing,rawEvents,schema,table,level,condition,fnSchema,fnName]=create;
+  const events=[];
+  for(const raw of rawEvents.trim().toLowerCase().split(/\s+or\s+/)){
+    const m=/^(insert|delete|truncate|update)(?:\s+of\s+([a-z_][a-z0-9_]*(?:\s*,\s*[a-z_][a-z0-9_]*)*))?$/.exec(raw);
+    if(!m||m[2]&&m[1]!=='update'||events.some(e=>e.event===m[1]))return null;
+    const columns=m[2]?m[2].split(',').map(x=>x.trim()):[];
+    if(new Set(columns).size!==columns.length)return null;
+    events.push({event:m[1],columns});
+  }
+  if(!events.length||events.some(e=>e.event==='truncate')&&level.toLowerCase()!=='statement')return null;
+  const tableIdentity=(schema+'.'+table).toLowerCase();
+  return {kind:'create',identity:tableIdentity+'#'+name.toLowerCase(),tableIdentity,routineIdentity:(fnSchema+'.'+fnName+'()').toLowerCase(),
+    timing:timing.toLowerCase().replace(/\s+/g,' '),level:level.toLowerCase(),conditionPresent:!!condition,replace:!!replace,events};
+}
+
 export function buildExplicitRoutineLineage(files) {
   const issues=[],opaque=[],rollback=[],groups=new Map(),ordered=[],seen=new Set();
   for(const file of files) {
@@ -104,7 +221,9 @@ export function buildExplicitRoutineLineage(files) {
     seen.add(order);ordered.push({...file,rollback:false,order});
   }
   ordered.sort((a,b)=>a.order.localeCompare(b.order)||a.path.localeCompare(b.path));
-  let declarationCount=0;
+  let declarationCount=0,triggerDeclarationCount=0;
+  const triggerGroups=new Map(),triggerIssues=[],triggerRollback=[],tableDeclarations=[],tableIssues=[];
+  const fkDeclarations=[],fkDrops=[],fkIssues=[],fkRollback=[],fkHistories=new Map();
   for(const f of ordered) {
     const stmts=scanStatements(f.code);
     if(stmts===null){issues.push({path:f.path,rollback:f.rollback,reason:'unterminated-sql-lexical-state'});continue;}
@@ -112,6 +231,46 @@ export function buildExplicitRoutineLineage(files) {
       const t=stmt.text.trim(),e={path:f.path,blob:f.blob,line:stmt.startLine};
       if(/^(?:copy\b|set\s+(?:local\s+|session\s+)?standard_conforming_strings\b)/i.test(t)){
         issues.push({...e,rollback:f.rollback,reason:'unsupported-sql-lexical-context'});continue;
+      }
+      if(!f.rollback&&/^create\s+(?:(?:temporary|temp|unlogged)\s+)?table\b/i.test(t)){
+        const tab=/^create\s+(?:(?:temporary|temp|unlogged)\s+)?table\s+(?:if\s+not\s+exists\s+)?(?:([a-z_][a-z0-9_]*)\.)?([a-z_][a-z0-9_]*)\s*\(/i.exec(t);
+        if(!tab)tableIssues.push({...e,reason:'unsupported-table-declaration'});
+        else tableDeclarations.push({...e,schema:tab[1]?.toLowerCase()??null,name:tab[2].toLowerCase()});
+      }
+      if(/^(?:create\s+table|alter\s+table)\b/i.test(t)){
+        const fk=explicitForeignKeysInStatement(t,stmt.startLine);
+        for(const issue of fk.issues)fkIssues.push({path:f.path,blob:f.blob,rollback:f.rollback,...issue});
+        // Process by exact clause order inside a statement. Never infer generated names.
+        const items=[...fk.declarations.map(x=>({...x,kind:'declaration'})),...fk.drops.map(x=>({...x,kind:'drop'}))]
+          .sort((a,b)=>a.line-b.line||(a.clauseIndex??0)-(b.clauseIndex??0));
+        for(const item of items){
+          const ref={path:f.path,blob:f.blob,...item};
+          if(f.rollback){fkRollback.push(ref);continue;}
+          if(item.kind==='declaration')fkDeclarations.push(ref);else fkDrops.push(ref);
+          if(!item.constraintName)continue;
+          const key=item.sourceIdentity+'#'+item.constraintName;
+          let g=fkHistories.get(key);if(!g){g={identity:key,history:[],latestExplicitDeclaration:null};fkHistories.set(key,g);}
+          g.history.push(ref);
+          if(item.kind==='declaration'){
+            if(g.latestExplicitDeclaration)fkIssues.push({path:f.path,blob:f.blob,line:item.line,reason:'duplicate-named-fk-declaration'});
+            g.latestExplicitDeclaration=ref;
+          }else g.latestExplicitDeclaration=null;
+        }
+      }
+      if(/^(?:create\s+(?:or\s+replace\s+)?(?:constraint\s+)?|alter\s+|drop\s+)trigger\b/i.test(t)){
+        const tr=parseTriggerDeclaration(t);
+        if(!tr){triggerIssues.push({...e,rollback:f.rollback,reason:'unsupported-trigger-statement'});continue;}
+        const item={...tr,...e};
+        if(f.rollback){triggerRollback.push(item);continue;}
+        if(tr.kind==='create')triggerDeclarationCount++;
+        let g=triggerGroups.get(tr.identity);
+        if(!g){g={identity:tr.identity,tableIdentity:tr.tableIdentity,history:[],latestExplicitDeclaration:null};triggerGroups.set(tr.identity,g);}
+        g.history.push(item);
+        if(tr.kind==='create'){
+          if(g.latestExplicitDeclaration&&!tr.replace)triggerIssues.push({...e,reason:'duplicate-trigger-declaration-without-replace'});
+          g.latestExplicitDeclaration=item;
+        }else g.latestExplicitDeclaration=null;
+        continue;
       }
       if(/^(?:do\b|execute\b|call\b|drop\s+schema\b|alter\s+schema\b)/i.test(t)){
         opaque.push({...e,rollback:f.rollback,reason:'executable-or-schema-statement-not-interpreted'});continue;
@@ -135,7 +294,20 @@ export function buildExplicitRoutineLineage(files) {
   // An unsupported active statement/order is incompatible with a latest-explicit claim.
   const explicitOrderComparable=!issues.some(x=>!x.rollback);
   const routines=[...groups.values()].sort((a,b)=>a.identity.localeCompare(b.identity)).map(g=>({...g,latestExplicitDefinition:explicitOrderComparable?g.latestExplicitDefinition:null}));
-  return {scope:'explicit-top-level-only',databaseState:'not-verified',explicitOrderComparable,activeMigrations:files.filter(f=>/^supabase\/migrations\/[^/]+\.sql$/.test(f.path)).length,readableActiveMigrations:ordered.filter(f=>!f.rollback).length,declarationCount,routines,rollback,opaqueStatements:opaque,issues};
+  const triggerOrderComparable=explicitOrderComparable&&!triggerIssues.some(x=>!x.rollback);
+  const triggers=[...triggerGroups.values()].sort((a,b)=>a.identity.localeCompare(b.identity)).map(g=>({...g,latestExplicitDeclaration:triggerOrderComparable?g.latestExplicitDeclaration:null}));
+  const triggerLineage={scope:'explicit-top-level-trigger-ddl-only',databaseState:'not-verified',explicitOrderComparable:triggerOrderComparable,
+    declarationCount:triggerDeclarationCount,triggers,rollback:triggerRollback,issues:triggerIssues,
+    tableDeclarations:tableDeclarations.filter(t=>triggers.some(g=>g.tableIdentity.split('.')[1]===t.name)),tableIssues};
+  const fkOrderComparable=explicitOrderComparable&&!fkIssues.some(x=>!x.rollback);
+  const named=[...fkHistories.values()].filter(g=>g.history.some(x=>x.kind==='declaration')).sort((a,b)=>a.identity.localeCompare(b.identity))
+    .map(g=>({...g,latestExplicitDeclaration:fkOrderComparable?g.latestExplicitDeclaration:null}));
+  const knownNames=new Set(named.map(g=>g.identity));
+  const foreignKeyLineage={scope:'explicit-top-level-fk-history-only',databaseState:'not-verified',explicitOrderComparable:fkOrderComparable,
+    declarations:fkDeclarations,named,unnamedDeclarationCount:fkDeclarations.filter(x=>!x.constraintName).length,
+    unmatchedConstraintDrops:fkDrops.filter(x=>!knownNames.has(x.sourceIdentity+'#'+x.constraintName)),rollback:fkRollback,issues:fkIssues,
+    tableDeclarations,tableIssues};
+  return {scope:'explicit-top-level-only',databaseState:'not-verified',explicitOrderComparable,triggerLineage,foreignKeyLineage,activeMigrations:files.filter(f=>/^supabase\/migrations\/[^/]+\.sql$/.test(f.path)).length,readableActiveMigrations:ordered.filter(f=>!f.rollback).length,declarationCount,routines,rollback,opaqueStatements:opaque,issues};
 }
 
 export function lineageFromTree(treeMap,readBlob) {
@@ -183,6 +355,45 @@ export function selfTestSqlLineage(assert) {
   assert.equal(build([a,f(2,'/* nested /* inner */ closed */\n'+decl('public.g'))]).routines.length,2);
   assert.equal(scanStatements('SELECT "a;b"; SELECT \'x;\' ;').length,2);
   assert.equal(scanStatements("SELECT 'bad"),null);
+  {
+    const base="CREATE TABLE public.a (id uuid, tenant_id uuid, constraint fk FOREIGN KEY (tenant_id, id) REFERENCES public.b(tenant_id,id) ON DELETE SET NULL (id));";
+    const fk=build([f(1,base)]).foreignKeyLineage,r=fk.declarations[0];
+    assert.equal(fk.databaseState,'not-verified');assert.equal(fk.declarations.length,1);assert.equal(r.constraintName,'fk');
+    assert.deepEqual(r.sourceColumns,['tenant_id','id']);assert.deepEqual(r.targetColumns,['tenant_id','id']);assert.deepEqual(r.actions.deleteColumns,['id']);
+    assert.equal(fk.named[0].latestExplicitDeclaration.targetIdentity,'public.b');
+    const drop='ALTER TABLE public.a DROP CONSTRAINT IF EXISTS fk;';
+    assert.equal(build([f(1,base),f(2,drop)]).foreignKeyLineage.named[0].latestExplicitDeclaration,null);
+    assert.equal(build([f(1,base),f(2,drop,'rollback/')]).foreignKeyLineage.rollback.length,1);
+    assert.equal(build([f(1,base),f(2,base)]).foreignKeyLineage.explicitOrderComparable,false);
+    assert.equal(build([f(1,"CREATE TABLE public.a (id uuid references auth.users(id));")]).foreignKeyLineage.unnamedDeclarationCount,1);
+    assert.equal(explicitForeignKeysInStatement("CREATE TABLE public.a (id uuid REFERENCES b(id))",1).issues.length,1);
+    assert.equal(explicitForeignKeysInStatement("CREATE TABLE public.a (id uuid REFERENCES public.b(id) ON DELETE SET NULL (bad))",1).issues.length,1);
+    assert.equal(explicitForeignKeysInStatement("CREATE TABLE public.a (id uuid REFERENCES public.b(id) ON UPDATE SET NULL (id))",1).issues.length,1);
+    assert.equal(explicitForeignKeysInStatement("CREATE TABLE public.a (x text default 'REFERENCES public.fake(id)')",1).declarations.length,0);
+    assert.equal(explicitForeignKeysInStatement("DO $$ BEGIN EXECUTE 'CREATE TABLE public.a (f uuid REFERENCES public.b(id))'; END $$",1).declarations.length,0);
+    const alt=explicitForeignKeysInStatement("ALTER TABLE public.a\n ADD CONSTRAINT x FOREIGN KEY (a,b) REFERENCES public.b(a,b),\n DROP CONSTRAINT IF EXISTS y,\n ADD COLUMN z uuid REFERENCES public.c(id)",100);
+    assert.equal(alt.declarations.length,2);assert.equal(alt.declarations[0].line,101);assert.equal(alt.declarations[1].line,103);assert.equal(alt.drops[0].constraintName,'y');
+  }
+  const trigger="CREATE TRIGGER trg BEFORE INSERT OR UPDATE OF state, status ON public.jobs FOR EACH ROW EXECUTE FUNCTION private.guard()";
+  const guard="CREATE FUNCTION private.guard() RETURNS trigger AS $$ BEGIN RETURN NEW; END $$ LANGUAGE plpgsql;";
+  const trg=build([f(1,guard),f(2,trigger+';')]).triggerLineage;
+  assert.equal(trg.declarationCount,1);assert.equal(trg.databaseState,'not-verified');
+  assert.equal(trg.triggers[0].identity,'public.jobs#trg');assert.equal(trg.triggers[0].latestExplicitDeclaration.routineIdentity,'private.guard()');
+  assert.deepEqual(trg.triggers[0].latestExplicitDeclaration.events,[{event:'insert',columns:[]},{event:'update',columns:['state','status']}]);
+  const dropTrigger='DROP TRIGGER IF EXISTS trg ON public.jobs;';
+  assert.equal(build([f(1,trigger+';'),f(2,dropTrigger)]).triggerLineage.triggers[0].latestExplicitDeclaration,null);
+  assert.equal(build([f(1,trigger+';'),f(2,dropTrigger+trigger+';')]).triggerLineage.triggers[0].history.length,3);
+  assert.equal(build([f(1,trigger+';'),f(2,dropTrigger,'rollback/')]).triggerLineage.rollback.length,1);
+  assert.equal(build([f(1,trigger+';'),f(2,trigger+';')]).triggerLineage.explicitOrderComparable,false);
+  assert.equal(build([f(1,trigger+';'),f(2,trigger.replace('CREATE TRIGGER','CREATE OR REPLACE TRIGGER')+';')]).triggerLineage.explicitOrderComparable,true);
+  assert.equal(build([f(1,"DO $$ BEGIN EXECUTE 'CREATE TRIGGER fake'; END $$;")]).triggerLineage.declarationCount,0);
+  assert.equal(parseTriggerDeclaration(trigger.replace('public.jobs','jobs')),null);
+  assert.equal(parseTriggerDeclaration(trigger.replace('private.guard()','private.guard(\'x\')')),null);
+  assert.equal(parseTriggerDeclaration(trigger.replace('BEFORE INSERT OR UPDATE OF state, status','BEFORE TRUNCATE')),null);
+  assert.equal(parseTriggerDeclaration(trigger.replace('BEFORE INSERT OR UPDATE OF state, status','BEFORE INSERT OR INSERT')),null);
+  assert.equal(parseTriggerDeclaration(trigger.replace('FOR EACH ROW','FOR EACH ROW WHEN (new.kind = \'comment\')')).conditionPresent,true);
+  assert.equal(build([f(1,trigger+';'),f(2,'ALTER TRIGGER trg ON public.jobs RENAME TO new_trg;')]).triggerLineage.explicitOrderComparable,false);
+  assert.equal(build([f(1,trigger+';'),f(2,'ALTER TRIGGER trg ON public.jobs RENAME TO new_trg;')]).triggerLineage.triggers[0].latestExplicitDeclaration,null);
   assert.equal(build([f(1,decl('public.f','p integer')),f(2,decl('public.f','p int4'))]).routines.length,1);
   assert.equal(build([a,f(2,decl('public.f','p uuid default coalesce(null,null)'))]).routines.length,1);
   const rec={type:'blob',mode:'100644',bytes:a.code.length,blobSha:a.blob};
