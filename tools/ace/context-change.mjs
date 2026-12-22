@@ -129,6 +129,62 @@ export function compareNavigationAtRevisions({baseSha,headSha,catalog,diffEntrie
   }
 }
 
+// The lineage is head-only static evidence, never a resolved RPC signature or live DB state.
+function relevantSqlLineage(catalog, diffByPath, selected) {
+  const sqlPath = p => /^supabase\/migrations\/(?:rollback\/)?[^/]+\.sql$/.test(p);
+  const changed = new Set([...diffByPath].filter(([p,s])=>sqlPath(p)&&s!=='D').map(([p])=>p));
+  const deleted = [...diffByPath].filter(([p,s])=>sqlPath(p)&&s==='D').length;
+  const rpcNames = new Set([...selected.values()].map(x=>x.entry.id).filter(x=>x.startsWith('rpc:')).map(x=>x.slice(4)));
+  if (!changed.size && !deleted && !rpcNames.size) return null;
+  const sidecar=catalog.sqlLineage;
+  const result={status:'unavailable',scope:'explicit-top-level-only',databaseState:'not-verified',changedMigrationCount:changed.size,
+    deletedMigrationCountRequiringBase:deleted,selectedRpcNameCount:rpcNames.size,opaqueStatementCount:null,
+    unsupportedStatementCount:null,unmatchedRpcNameCount:rpcNames.size,rows:[]};
+  if(!sidecar || sidecar.scope!=='explicit-top-level-only' || sidecar.databaseState!=='not-verified' ||
+      typeof sidecar.explicitOrderComparable!=='boolean'|| !Array.isArray(sidecar.routines)||!Array.isArray(sidecar.rollback)||
+      !Array.isArray(sidecar.opaqueStatements)||!Array.isArray(sidecar.issues))return result;
+  result.status=sidecar.explicitOrderComparable?'explicit-order-only':'order-incomparable';
+  result.opaqueStatementCount=sidecar.opaqueStatements.length;
+  result.unsupportedStatementCount=sidecar.issues.length;
+  const validEvidence=e=>e&&typeof e.path==='string'&&sqlPath(e.path)&&SHA_RE.test(e.blob||'')&&Number.isSafeInteger(e.line)&&e.line>0
+    &&['definition','modifier','drop'].includes(e.kind);
+  const ids=new Set(),counts=new Map(),matched=new Set();
+  for(const g of sidecar.routines){
+    if(!g||typeof g.identity!=='string'||typeof g.name!=='string'||typeof g.schema!=='string'||!Array.isArray(g.signature)||
+       g.signature.some(t=>typeof t!=='string')||g.identity!==g.schema+'.'+g.name+'('+g.signature.join(',')+')'||ids.has(g.identity)||
+       !Array.isArray(g.history)||!g.history.length||g.history.some(e=>!validEvidence(e)||e.path.includes('/rollback/'))||
+       (g.latestExplicitDefinition!==null&&(!sidecar.explicitOrderComparable||g.latestExplicitDefinition.kind!=='definition'||
+       !g.history.some(e=>isDeepStrictEqual(e,g.latestExplicitDefinition))))){
+      result.status='invalid-evidence';result.rows=[];return result;
+    }
+    ids.add(g.identity);counts.set(g.name,(counts.get(g.name)||0)+1);
+  }
+  if(sidecar.rollback.some(e=>!validEvidence(e)||!e.path.includes('/rollback/')||typeof e.identity!=='string')){
+    result.status='invalid-evidence';return result;
+  }
+  for(const g of sidecar.routines){
+    const rb=sidecar.rollback.filter(r=>r.identity===g.identity);
+    const changedEvidence=[...new Set([...g.history,...rb].filter(e=>changed.has(e.path)).map(e=>e.path))].sort();
+    const nameCandidate=rpcNames.has(g.name);
+    if(!nameCandidate&&!changedEvidence.length)continue;
+    if(nameCandidate)matched.add(g.name);
+    result.rows.push({identity:g.identity,changedEvidence,
+      rpcNameMatch:nameCandidate?(counts.get(g.name)>1?'ambiguous-bare-name-candidates':'bare-name-candidate'):null,
+      latestExplicitDefinition:g.latestExplicitDefinition,history:g.history,rollback:rb});
+  }
+  // A rollback-only identity can still be changed; don't treat it as an active routine.
+  for(const rb of sidecar.rollback){
+    if(ids.has(rb.identity)||!changed.has(rb.path))continue;
+    let row=result.rows.find(x=>x.identity===rb.identity);
+    if(!row){row={identity:rb.identity,changedEvidence:[],rpcNameMatch:null,latestExplicitDefinition:null,history:[],rollback:[]};result.rows.push(row);}
+    if(!row.changedEvidence.includes(rb.path))row.changedEvidence.push(rb.path);
+    row.rollback.push(rb);
+  }
+  result.unmatchedRpcNameCount=rpcNames.size-matched.size;
+  result.rows.sort((a,b)=>Number(b.changedEvidence.length>0)-Number(a.changedEvidence.length>0)||a.identity.localeCompare(b.identity));
+  return result;
+}
+
 export function planChange({ baseSha, headSha, diffEntries, catalog, budget, module: targetModule = null, contractComparison = null }) {
   validateV8Catalog(catalog);
   if (!Number.isSafeInteger(budget) || budget < 1024 || budget > 1048576) {
@@ -362,7 +418,9 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
     rule: r.rule,
     status: r.status,
     evidence: r.evidence.map(ev => ({ path: ev.path, line: ev.line,
-      ...(r.rule === 'R14 native-entry' || r.rule === 'R15 pwa-entry' ? { blob: ev.blob, role: ev.role } : {}),
+      ...(r.rule === 'R14 native-entry' || r.rule === 'R15 pwa-entry' ? { blob: ev.blob, role: ev.role } :
+          r.rule === 'R7 data' && (r.from.startsWith('bucket:') || r.to.startsWith('bucket:')) && SHA_RE.test(ev.blob || '')
+            ? { blob: ev.blob, ...(typeof ev.role === 'string' ? {role:ev.role} : {}) } : {}),
     })),
   });
 
@@ -376,6 +434,8 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
 
   const lossRows = contractComparison?.status === 'comparable' ? contractComparison.contracts : [];
   const selectedLossRows = [];
+  const lineage = relevantSqlLineage(catalog,diffByPath,selected);
+  const selectedLineageRows = [];
   const buildManifest = (items, rels, omittedList, status, extra = {}) => {
     const wmsUnverified = catalog.wms.verificationStatus === 'unverified';
     const unresolvedCount = catalog.coverage?.unresolved?.count ?? catalog.unresolved.length;
@@ -426,10 +486,18 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
         omittedEvidenceCount: lossRows.length - selectedLossRows.length,
         evidence: [...selectedLossRows],
       },
+      ...(lineage ? {sqlLineage:{
+        status:lineage.status,scope:lineage.scope,databaseState:lineage.databaseState,
+        changedMigrationCount:lineage.changedMigrationCount,deletedMigrationCountRequiringBase:lineage.deletedMigrationCountRequiringBase,
+        selectedRpcNameCount:lineage.selectedRpcNameCount,unmatchedRpcNameCount:lineage.unmatchedRpcNameCount,
+        opaqueStatementCount:lineage.opaqueStatementCount,unsupportedStatementCount:lineage.unsupportedStatementCount,
+        relevantRoutineCount:lineage.rows.length,omittedEvidenceCount:lineage.rows.length-selectedLineageRows.length,
+        evidence:[...selectedLineageRows],
+      }} : {}),
       items,
       relations: rels,
       omitted: omittedList,
-      degraded: contractComparison?.status === 'incomparable' || lossRows.length > selectedLossRows.length || omittedList.length > 0 || (status === 'candidate-only' && rels.length < allRelevantRels.filter(r => {
+      degraded: Boolean(lineage&&(lineage.status!=='explicit-order-only'||lineage.deletedMigrationCountRequiringBase>0||lineage.unmatchedRpcNameCount>0||lineage.rows.length>selectedLineageRows.length)) || contractComparison?.status === 'incomparable' || lossRows.length > selectedLossRows.length || omittedList.length > 0 || (status === 'candidate-only' && rels.length < allRelevantRels.filter(r => {
         const ids = new Set(items.map(i => i.id));
         return ids.has(r.from) && ids.has(r.to);
       }).length),
@@ -476,6 +544,12 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
     selectedLossRows.push(row);
     const probe = buildManifest(tier1Items, baseMandatory.relations, optionalRecords.map(r => r.entry.id), 'candidate-only');
     if (probe.bytes > budget) selectedLossRows.pop();
+  }
+  // Pack relevant lineage before other optional graph context; counts survive tight budgets.
+  for (const row of lineage?.rows || []) {
+    selectedLineageRows.push(row);
+    const probe = buildManifest(tier1Items, baseMandatory.relations, optionalRecords.map(r => r.entry.id), 'candidate-only');
+    if (probe.bytes > budget) selectedLineageRows.pop();
   }
   const chosenItems = [...tier1Items];
   const chosenIds = new Set(tier1IdSet);
@@ -818,6 +892,77 @@ function selfTest() {
     assert.ok(constrained.exitCode===2 || constrained.manifest.bytes<=constrained.manifest.budget);
     assert.equal(Buffer.byteLength(webChanged.serialized,'utf8'),webChanged.manifest.bytes);
     assert.equal(webChanged.manifest.coverage.complete,false);
+  }
+
+  // SQL lineage and Storage evidence: preserve proof without claiming a bound RPC signature.
+  {
+    const m1='supabase/migrations/20260101000000_a.sql',m2='supabase/migrations/20260102000000_b.sql';
+    const rb='supabase/migrations/rollback/20260102000000_r.sql';
+    const route='app/api/example/route.ts',helper='lib/regulatory-documents.ts',other='lib/other.ts';
+    const handler='api:GET /api/example',rpc='rpc:f',bucket='bucket:regulatory-documents';
+    const entry=(id,path,kind,module='shared')=>({id,path,kind,module,status:'mapped',operationId:id});
+    const old={kind:'definition',path:m1,blob:'1'.repeat(40),line:10,replace:true,trigger:false};
+    const latest={...old,path:m2,blob:'2'.repeat(40),line:20};
+    const privateDef={...latest,line:3};
+    const rollback={...old,path:rb,blob:'3'.repeat(40),identity:'public.f(uuid)'};
+    const g=(schema,name,signature,history)=>({schema,name,signature,identity:schema+'.'+name+'('+signature.join(',')+')',history,latestExplicitDefinition:history.at(-1)});
+    const sqlLineage={scope:'explicit-top-level-only',databaseState:'not-verified',explicitOrderComparable:true,
+      routines:[g('public','f',['uuid'],[old,latest]),g('private','f',['uuid'],[privateDef]),g('public','other',['text'],[{...old,path:'supabase/migrations/20260103000000_c.sql'}])],
+      rollback:[rollback],opaqueStatements:[{path:m1,line:1,blob:old.blob}],issues:[]};
+    const proof=[{path:route,line:25,blob:'4'.repeat(40)},{path:helper,line:5,blob:'5'.repeat(40),role:'bucket-constant'},
+      {path:helper,line:94,blob:'5'.repeat(40),role:'helper-return'},{path:m1,line:1,blob:old.blob}];
+    const rpcRelation={from:handler,to:rpc,kind:'data',rule:'R7 data',status:'partial',evidence:[{path:route,line:4,blob:'4'.repeat(40)}]};
+    const bucketRelation={from:handler,to:bucket,kind:'data',rule:'R7 data',status:'mapped',evidence:proof};
+    const catalog={...validShell,entries:[entry(handler,route,'handler'),entry(rpc,m1,'data'),entry(bucket,m1,'data'),entry('code:'+other,other,'code')],
+      relations:[rpcRelation,bucketRelation],sqlLineage};
+    const run=(diffEntries,budget=65536,cat=catalog)=>planChange({baseSha,headSha,diffEntries,budget,catalog:cat});
+    const full=run([{path:route,status:'M'}]);
+    const l=full.manifest.sqlLineage;
+    assert.equal(full.exitCode,0);
+    assert.equal(l.status,'explicit-order-only');
+    assert.equal(l.databaseState,'not-verified');
+    assert.equal(l.relevantRoutineCount,2);
+    assert.equal(l.opaqueStatementCount,1);
+    assert.equal(l.omittedEvidenceCount,0);
+    assert.ok(l.evidence.every(x=>x.rpcNameMatch==='ambiguous-bare-name-candidates'));
+    assert.equal(l.evidence.find(x=>x.identity==='public.f(uuid)').latestExplicitDefinition.blob,latest.blob);
+    assert.deepEqual(l.evidence.find(x=>x.identity==='public.f(uuid)').rollback,[rollback]);
+    assert.deepEqual(full.manifest.relations.find(x=>x.to===bucket).evidence,proof);
+    assert.equal(full.manifest.relations.find(x=>x.to===rpc).status,'partial');
+    assert.ok(!l.evidence.some(x=>x.identity==='public.other(text)'));
+    assert.equal(run([{path:other,status:'M'}]).manifest.sqlLineage,undefined);
+    const sql=run([{path:m2,status:'M'}]).manifest.sqlLineage;
+    assert.equal(sql.relevantRoutineCount,2);
+    assert.ok(sql.evidence.every(x=>x.changedEvidence.includes(m2)));
+    const roll=run([{path:rb,status:'M'}]).manifest.sqlLineage;
+    assert.equal(roll.relevantRoutineCount,1);
+    assert.equal(roll.evidence[0].identity,'public.f(uuid)');
+    assert.deepEqual(roll.evidence[0].changedEvidence,[rb]);
+    const deleted=run([{path:m2,status:'D'}]).manifest;
+    assert.equal(deleted.sqlLineage.deletedMigrationCountRequiringBase,1);
+    assert.equal(deleted.degraded,true);
+    const invalid=run([{path:route,status:'M'}],65536,{...catalog,sqlLineage:{...sqlLineage,routines:[{...sqlLineage.routines[0],history:[{...old,blob:'bad'}]}]}}).manifest;
+    assert.equal(invalid.sqlLineage.status,'invalid-evidence');
+    assert.equal(invalid.sqlLineage.evidence.length,0);
+    assert.equal(invalid.degraded,true);
+    const unmatched=run([{path:route,status:'M'}],65536,{...catalog,sqlLineage:{...sqlLineage,routines:[]}}).manifest;
+    assert.equal(unmatched.sqlLineage.unmatchedRpcNameCount,1);
+    assert.equal(unmatched.degraded,true);
+    const noSidecar=run([{path:route,status:'M'}],65536,{...catalog,sqlLineage:undefined}).manifest;
+    assert.equal(noSidecar.sqlLineage.status,'unavailable');
+    const orderUnknown=run([{path:route,status:'M'}],65536,{...catalog,sqlLineage:{...sqlLineage,explicitOrderComparable:false,
+      routines:sqlLineage.routines.map(g=>({...g,latestExplicitDefinition:null}))}}).manifest;
+    assert.equal(orderUnknown.sqlLineage.status,'order-incomparable');
+    assert.ok(orderUnknown.sqlLineage.evidence.every(x=>x.latestExplicitDefinition===null));
+    const floor=run([{path:route,status:'M'}],1024);
+    assert.equal(floor.exitCode,2);
+    const tight=run([{path:route,status:'M'}],floor.manifest.minimumBytes);
+    assert.equal(tight.exitCode,0);
+    assert.equal(tight.manifest.sqlLineage.relevantRoutineCount,2);
+    assert.equal(tight.manifest.sqlLineage.omittedEvidenceCount,2);
+    assert.equal(tight.manifest.degraded,true);
+    assert.ok(tight.manifest.bytes<=tight.manifest.budget);
+    assert.equal(Buffer.byteLength(tight.serialized,'utf8'),tight.manifest.bytes);
   }
 
   // A deleted or modified navigation proof must not silently disappear from the plan.
