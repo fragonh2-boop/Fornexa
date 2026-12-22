@@ -484,6 +484,11 @@ function selfTest() {
   assert.ok(byRelRule('R6 server-action').some(r => r.status === 'mapped' && r.to === 'action:app/dashboard/tickets/actions.ts#createTicket'), 'R6 action');
   assert.ok(byRelRule('R10 nav').some(r => r.kind === 'nav' && r.to === 'api:GET /api/cmr/session/[cmr]'), 'R10 nav');
   assert.ok(byRelRule('R11 browser-get').some(r => r.kind === 'browser-get' && r.status === 'mapped' && r.to === 'api:GET /api/cmr/[cmr]/qr'), 'R11 browser-get');
+  const observed=catalog.httpCallsiteLedger.observations;
+  assert.ok(observed.some(r=>r.kind==='wrapper-fetch-variant'&&r.status==='mapped'&&r.targetIds.includes('api:POST /api/docks')&&r.wrapperEvidence?.blob?.length===40));
+  assert.ok(observed.some(r=>r.kind==='wrapper-fetch-variant'&&r.status==='partial'&&r.targetIds.includes('api:PATCH /api/docks/dyn')&&r.hops>1));
+  assert.ok(observed.some(r=>r.kind==='browser-get-variant'&&r.status==='mapped'&&r.targetIds.includes('api:GET /api/cmr/[cmr]/qr')));
+  assert.equal(catalog.httpCallsiteLedger.coverageComplete,false);
   assert.ok(byRelRule('R12 gate').some(r => r.kind === 'gate' && r.to === 'api:GET /api/telematics/health'), 'R12 proxy gate');
   assert.ok(byRelRule('R12 gate').some(r => r.kind === 'gate' && r.to === 'page:/login'), 'R12 next redirect gate');
 
@@ -1386,6 +1391,9 @@ function selfTest() {
   assert.ok(advCat.negatives.sample.some(n => n.rule === 'N6' && n.reason === 'unexported-http-method' && n.via === 'wrapper' && n.method === 'DELETE' && n.targetPath === '/api/only-post'));
   assert.ok(advCat.negatives.sample.some(n => n.rule === 'N6' && n.reason === 'unexported-http-method' && n.via === 'form' && n.method === 'PUT' && n.targetPath === '/api/only-post'));
   assert.ok(advCat.negatives.sample.some(n => n.rule === 'N6' && n.reason === 'unexported-http-method' && n.via === 'form-post' && n.method === 'POST' && n.targetPath === '/api/only-get'));
+  const observedAdv=advCat.httpCallsiteLedger.observations;
+  assert.ok(observedAdv.some(r=>r.kind==='wrapper-fetch-variant'&&r.reason==='unexported-http-method'&&r.targetPath==='/api/only-post'&&r.targetIds.length===0));
+  assert.ok(observedAdv.some(r=>r.kind==='form-method-diagnostic'&&r.reason==='unexported-http-method'&&r.method==='PUT'&&r.targetIds.length===0));
 
   // 12. ACE-V8-QR-CIERRE-1300: strict R11 <img src> chain proofs, ambiguous mixed/unknown/external rejection,
   // broken lexical chain isolation, proxy-redirect R12 gate, and local readFileSync wrapper R8 tests.
