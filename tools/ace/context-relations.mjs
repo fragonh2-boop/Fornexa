@@ -2532,6 +2532,25 @@ function exprCarriesUrlProvenance(
 }
 
 // Static outbound PostgREST RPC reference; never an internal HTTP handler or a bound SQL signature.
+// An immutable lexical HTTP(S) URL constant is external, not an unresolved internal target.
+function externalFetchConstant(expr,ast,binder) {
+  const id=unwrapTypeExpr(expr);
+  if(!id||!ts.isIdentifier(id))return null;
+  const rec=binder.resolveRef(id);
+  if(rec?.kind!=='const'||rec.reassigned||rec.urlMutated||!rec.initExpr)return null;
+  const val=unwrapTypeExpr(rec.initExpr);
+  if(!val||!(ts.isStringLiteral(val)||ts.isNoSubstitutionTemplateLiteral(val))||!/^https?:\/\//i.test(val.text))return null;
+  try {
+    const parsed=new URL(val.text);
+    if(!['http:','https:'].includes(parsed.protocol)||!parsed.hostname||parsed.username||parsed.password)return null;
+  } catch {return null;}
+  return {line:lineAt(ast,rec.initExpr)};
+}
+function explicitWrapperPathVariant(v) {
+  return !v.isExternal&&typeof v.staticPath==='string'&&v.staticPath.startsWith('/')&&
+    (v.usedEnvBase===true||(typeof v.raw==='string'&&v.raw.startsWith('/')&&!v.raw.startsWith('//')));
+}
+
 function extractDirectSupabaseRestRpc(call, ast, binder) {
   const expr=call.expression;
   if (!ts.isIdentifier(expr)||expr.text!=='fetch'||binder.resolveRef(expr)||call.questionDotToken||call.arguments.length!==2) return null;
@@ -3182,8 +3201,12 @@ function extractTsFileFacts(filePath, source, tsPathsSet) {
         const methodInfo = getMethodVariantsFromFetchInit(arg1, ast, binder);
         const rpc = graphInfo.parseDiagnostics === 0 ? extractDirectSupabaseRestRpc(node, ast, binder) : null;
         if (rpc) dataOps.push({kind:'rpc',name:rpc.name,line:callLine,owner:scopeName||'__module__',restRpc:rpc});
-        const variants = extractRouteVariants(arg0, scopeRouteLookup, scannerImportedMap, ast);
-        if (variants.length > 0) {
+        const extConstant=externalFetchConstant(arg0,ast,binder);
+        const variants = extConstant?[]:extractRouteVariants(arg0, scopeRouteLookup, scannerImportedMap, ast);
+        if (extConstant) {
+          negativeCandidates.push({rule:'N2',reason:'external-fetch-url',path:filePath,line:callLine,
+            externalOriginLine:extConstant.line,sample:'external-http-constant'});
+        } else if (variants.length > 0) {
           for (const v of variants) {
             if (v.isExternal) {
               negativeCandidates.push({
@@ -3318,7 +3341,7 @@ function extractTsFileFacts(filePath, source, tsPathsSet) {
           const arg0 = node.arguments[0];
           const variants = extractRouteVariants(arg0, scopeRouteLookup, scannerImportedMap, ast);
           for (const v of variants) {
-            if (!v.isExternal && v.staticPath && v.staticPath.startsWith('/')) {
+            if (explicitWrapperPathVariant(v)) {
               wrapperCalls.push({
                 callee,
                 calleeSpec: calleeRec.spec,
@@ -5442,6 +5465,7 @@ export function relate(entries, analysesInput, { nativeNavigation = null, pwa = 
         if (['dynamic-endpoint','external-fetch-url'].includes(neg.reason)) httpObservations.push({sourceScope:observationScope,
           path:p,blob:facts.blob,line:neg.line,kind:'fetch-url-observation',status:neg.reason==='external-fetch-url'?'external-not-internal':'unresolved',
           reason:neg.reason,sourceIds:[],targetIds:[],
+          ...(Number.isSafeInteger(neg.externalOriginLine)&&neg.externalOriginLine>0?{externalOriginLine:neg.externalOriginLine}:{}),
         });
         if (neg.rule === 'N5' && neg.identifier) {
           const imp = resolveImportedSymbolInfo(analysesObj, tsPathsSet, p, neg.identifier);
@@ -7452,6 +7476,26 @@ function runSelfTests() {
     assert.ok(!catalog.entries.some(e=>e.id==='table:transport-evidence'));
     assert.equal(catalog.summary.data.tables, 1);
     assert.equal(catalog.summary.data.buckets, 1);
+  }
+
+  // Literal external URL constants are not unresolved internal endpoints; bare strings are not wrapper URLs.
+  {
+    const source='lib/external-data.ts',other='lib/local-helper.ts';
+    const build=(code)=>buildSyntheticCatalog({[source]:code,[other]:'export function handle(x:any){return x;}'});
+    const rows=c=>c.httpCallsiteLedger.observations.filter(r=>r.path===source);
+    const ext=rows(build('const URL_SOURCE="https://example.invalid/data.json";\nexport async function read(){return fetch(URL_SOURCE);}'));
+    assert.equal(ext.length,1);
+    assert.equal(ext[0].status,'external-not-internal');
+    assert.equal(ext[0].externalOriginLine,1);
+    assert.equal(ext[0].line,2);
+    const changed=rows(build('let URL_SOURCE="https://example.invalid/data.json";\nexport async function read(){return fetch(URL_SOURCE);}'));
+    assert.ok(!changed.some(r=>r.externalOriginLine));
+    const shadow=rows(build('const URL_SOURCE="https://example.invalid/data.json";\nexport async function read(unused:string,URL_SOURCE:string){return fetch(URL_SOURCE);}'));
+    assert.ok(shadow.some(r=>r.reason==='dynamic-endpoint'));
+    assert.ok(!shadow.some(r=>r.externalOriginLine));
+    const candidates=rows(build('import {handle} from "@/lib/local-helper";\nexport function run(){handle("page");handle("tests/example.ts");handle("/api/example");}'));
+    assert.equal(candidates.filter(r=>r.kind==='wrapper-candidate').length,1);
+    assert.equal(candidates.find(r=>r.kind==='wrapper-candidate').targetPath,'/api/example');
   }
 
   // Ledger of observed variants: ties and method mismatches are not resolved callers.
