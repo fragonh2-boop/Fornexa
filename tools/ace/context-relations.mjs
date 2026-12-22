@@ -44,7 +44,7 @@ const PSQL_PRECOND_LINE_2 = 'sudo apt-get update && sudo apt-get install -y post
 const PSQL_PRECOND_LINE_3 = 'fi';
 
 export const RULES_CATALOG = Object.freeze({
-  positive: Object.freeze(['R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'R7', 'R8', 'R9', 'R10', 'R11', 'R12', 'R13', 'R14', 'R15', 'R16', 'R17', 'R18']),
+  positive: Object.freeze(['R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'R7', 'R8', 'R9', 'R10', 'R11', 'R12', 'R13', 'R14', 'R15', 'R16', 'R17', 'R18', 'R19']),
   negative: Object.freeze(['N1', 'N2', 'N3', 'N4', 'N5', 'N6']),
 });
 
@@ -459,6 +459,7 @@ function isEligibleSourcePath(filePath) {
   if (/^tests\/[^/]+\.test\.ts$/.test(filePath) || /^tests\/(?:helpers|fixtures)\/.*\.(ts|tsx|mjs|js)$/.test(filePath)) return true;
   if (/^scripts\/.*\.(ts|tsx|mjs|js|py)$/.test(filePath)) return true;
   if (/^supabase\/migrations\/[^/]+\.sql$/.test(filePath)) return true;
+  if (/^supabase\/bootstrap\/(?:git-only-sql\/)?[^/]+\.sql$/.test(filePath)) return true;
   if (/^app\/.*\.css$/.test(filePath)) return true;
   return false;
 }
@@ -2770,7 +2771,7 @@ function extractTsFileFacts(filePath, source, tsPathsSet) {
   const wrapperCalls = [];
   const externalContracts = [];
   const dataOps = [];
-  const columnObservations=[],columnParameterCandidates=[],columnParameterCalls=[];
+  const columnObservations=[],columnParameterCandidates=[],columnParameterCalls=[],columnObjectProviders=[];
   const bucketImports = [];
   const telemetryRpcCalls = [];
   const actionUses = [];
@@ -2830,9 +2831,16 @@ function extractTsFileFacts(filePath, source, tsPathsSet) {
   }
   function parameterOrigin(recv){
     if(!ts.isIdentifier(recv))return null;
-    const p=binder.resolveRef(recv),fn=p?.kind==='param'&&!p.reassigned&&!p.propMutated&&!p.storageMutated?topLevelNamedFunction(p.fnNode):null;
+    const r=binder.resolveRef(recv);
+    let p=r,propertyKey=null,destructureLine=null;
+    if(r?.kind==='const-destructured'&&!r.reassigned&&!r.propMutated&&!r.storageMutated&&r.propKey==='db'&&r.sourceInit&&ts.isIdentifier(r.sourceInit)&&
+      ts.isObjectBindingPattern(r.declNode.name)&&r.declNode.name.elements.every(e=>ts.isIdentifier(e.name)&&!e.dotDotDotToken&&!e.initializer)){
+      p=binder.resolveRef(r.sourceInit);propertyKey='db';destructureLine=r.line;
+    }
+    const fn=p?.kind==='param'&&!p.reassigned&&!p.propMutated&&!p.storageMutated?topLevelNamedFunction(p.fnNode):null;
     if(!fn||!Number.isSafeInteger(p.paramIndex)||p.paramIndex<0)return null;
-    return {parameter:{functionName:fn.name,functionLine:fn.line,exported:fn.exported,index:p.paramIndex,line:p.line}};
+    return {parameter:{functionName:fn.name,functionLine:fn.line,exported:fn.exported,index:p.paramIndex,line:p.line,
+      ...(propertyKey?{propertyKey,destructureLine}:{})}};
   }
   function columnCallTarget(node){
     if(!ts.isIdentifier(node.expression))return null;
@@ -2851,6 +2859,54 @@ function extractTsFileFacts(filePath, source, tsPathsSet) {
     if(matching.length!==1)return null;
     return {targetPath:matching[0],targetName:rec.importedName,calleeImportLine:rec.line};
   }
+  // Explicit factory-bearing object result: every non-null return must be the same fresh literal object.
+  function collectColumnObjectProviders(){
+    if(graphInfo.parseDiagnostics!==0||filePath.startsWith('tests/')||filePath.startsWith('scripts/'))return;
+    for(const node of ast.statements){
+      const fn=topLevelNamedFunction(node);if(!fn)continue;
+      const returns=[];
+      const visit=n=>{if(n!==node.body&&(ts.isFunctionDeclaration(n)||ts.isFunctionExpression(n)||ts.isArrowFunction(n)||ts.isMethodDeclaration(n)))return;
+        if(ts.isReturnStatement(n))returns.push(n);ts.forEachChild(n,visit);};
+      visit(node.body);
+      const objects=[];
+      let unsupported=false;
+      for(const ret of returns){
+        let e=ret.expression;if(!e){unsupported=true;break;}
+        if(e.kind===ts.SyntaxKind.NullKeyword)continue;
+        if(ts.isConditionalExpression(e)){
+          if(e.whenTrue.kind===ts.SyntaxKind.NullKeyword)e=e.whenFalse;
+          else if(e.whenFalse.kind===ts.SyntaxKind.NullKeyword)e=e.whenTrue;
+          else{unsupported=true;break;}
+        }
+        if(!ts.isObjectLiteralExpression(e)){unsupported=true;break;}
+        objects.push({e,line:lineAt(ast,ret)});
+      }
+      if(unsupported||objects.length!==1)continue;
+      const {e,line}=objects[0];
+      if(e.properties.some(p=>!ts.isShorthandPropertyAssignment(p)&&!ts.isPropertyAssignment(p)))continue;
+      const keys=e.properties.map(p=>ts.isIdentifier(p.name)||ts.isStringLiteral(p.name)?p.name.text:null);
+      if(keys.some(k=>!k)||new Set(keys).size!==keys.length)continue;
+      const idx=keys.indexOf('db');if(idx<0)continue;
+      const prop=e.properties[idx];
+      const origin=directClientOrigin(ts.isShorthandPropertyAssignment(prop)?prop.name:prop.initializer);
+      if(!origin)continue;
+      columnObjectProviders.push({...origin,functionName:fn.name,functionLine:fn.line,exported:fn.exported,propertyKey:'db',returnLine:line});
+    }
+  }
+  function objectProviderOrigin(arg){
+    if(!ts.isIdentifier(arg))return null;
+    const r=binder.resolveRef(arg);let init=r?.kind==='const'&&!r.reassigned&&!r.propMutated&&!r.storageMutated?r.initExpr:null;
+    if(!init)return null;
+    if(ts.isConditionalExpression(init)){
+      if(init.whenTrue.kind===ts.SyntaxKind.NullKeyword)init=init.whenFalse;
+      else if(init.whenFalse.kind===ts.SyntaxKind.NullKeyword)init=init.whenTrue;
+      else return null;
+    }
+    if(!ts.isAwaitExpression(init)||!ts.isCallExpression(init.expression))return null;
+    const call=init.expression,target=columnCallTarget(call);if(!target)return null;
+    return {providerPath:target.targetPath,providerName:target.targetName,providerLocalFunctionLine:target.localFunctionLine,
+      providerImportLine:target.calleeImportLine,providerCallLine:lineAt(ast,call.expression),objectBindingLine:r.line};
+  }
   function collectColumnParameterCalls(node){
     if(graphInfo.parseDiagnostics!==0||filePath.startsWith('tests/')||filePath.startsWith('scripts/'))return;
     if(node.questionDotToken)return;
@@ -2858,7 +2914,11 @@ function extractTsFileFacts(filePath, source, tsPathsSet) {
     for(const [argumentIndex,arg] of [...node.arguments].entries()){
       const origin=directClientOrigin(arg),forwarded=origin?null:parameterOrigin(arg);
       if(origin)columnParameterCalls.push({...target,...origin,argumentIndex,line:lineAt(ast,node.expression)});
-      else if(forwarded)columnParameterCalls.push({...target,sourceParameter:forwarded.parameter,argumentIndex,line:lineAt(ast,node.expression)});
+      else if(forwarded&&!forwarded.parameter.propertyKey)columnParameterCalls.push({...target,sourceParameter:forwarded.parameter,argumentIndex,line:lineAt(ast,node.expression)});
+      else {
+        const objectProvider=objectProviderOrigin(arg);
+        if(objectProvider)columnParameterCalls.push({...target,objectProvider,argumentIndex,line:lineAt(ast,node.expression)});
+      }
     }
   }
   function directAdminRoot(call){
@@ -2970,6 +3030,51 @@ function extractTsFileFacts(filePath, source, tsPathsSet) {
           ...(columns?{columns,columnLiteralLine}:{reason})});
       }
     }
+  }
+
+  // Static bootstrap runner file references, separate from standard migration history and execution.
+  function bootstrapRunnerRefs(){
+    if(filePath!=='scripts/supabase/bootstrap-empty-db.mjs'||graphInfo.parseDiagnostics!==0)return [];
+    const imported=(n,spec,name)=>{
+      const r=n&&ts.isIdentifier(n)?binder.resolveRef(n):null;
+      return r?.kind==='import'&&!r.reassigned&&r.spec===spec&&r.importedName===name&&ts.isImportSpecifier(r.declNode)&&!r.declNode.isTypeOnly&&!r.declNode.parent.parent.isTypeOnly;
+    };
+    const callOf=(n,spec,name,len)=>n&&ts.isCallExpression(n)&&!n.questionDotToken&&n.arguments.length===len&&imported(n.expression,spec,name);
+    const decl=name=>{
+      const all=ast.statements.flatMap(s=>ts.isVariableStatement(s)&&(s.declarationList.flags&ts.NodeFlags.Const)?[...s.declarationList.declarations]:[])
+        .filter(d=>ts.isIdentifier(d.name)&&d.name.text===name);
+      if(all.length!==1)return null;const r=binder.getDecl(all[0]);
+      return r?.kind==='const'&&!r.reassigned&&!r.propMutated?r:null;
+    };
+    const same=(node,rec)=>rec&&ts.isIdentifier(node)&&binder.resolveRef(node)===rec;
+    const str=(node,s)=>node&&ts.isStringLiteral(node)&&node.text===s;
+    const here=decl('__dirname'),root=decl('REPO_ROOT'),boot=decl('BOOTSTRAP_DIR'),gitOnly=decl('GIT_ONLY_DIR');
+    const d=here?.initExpr,url=callOf(d,'node:path','dirname',1)?d.arguments[0]:null,meta=callOf(url,'node:url','fileURLToPath',1)?url.arguments[0]:null;
+    if(!meta||!ts.isPropertyAccessExpression(meta)||meta.name.text!=='url'||!ts.isMetaProperty(meta.expression)||meta.expression.keywordToken!==ts.SyntaxKind.ImportKeyword)return [];
+    const pathBinding=(r,from,literal)=>callOf(r?.initExpr,'node:path','resolve',2)&&same(r.initExpr.arguments[0],from)&&str(r.initExpr.arguments[1],literal);
+    if(!pathBinding(root,here,'../..')||!pathBinding(boot,root,'supabase/bootstrap')||!pathBinding(gitOnly,boot,'git-only-sql'))return [];
+    const helpers=ast.statements.filter(s=>ts.isFunctionDeclaration(s)&&s.name?.text==='runPsqlFile');
+    if(helpers.length!==1||!helpers[0].body||helpers[0].parameters.length!==4||helpers[0].body.statements.length!==1)return [];
+    const fn=helpers[0],st=fn.body.statements[0],exec=ts.isExpressionStatement(st)?st.expression:null;
+    if(!callOf(exec,'node:child_process','execFileSync',3)||!ts.isArrayLiteralExpression(exec.arguments[1]))return [];
+    const args=exec.arguments[1].elements,fp=args.findIndex(a=>str(a,'-f'));
+    const ref=fp>=0&&args[fp+1]&&ts.isIdentifier(args[fp+1])?binder.resolveRef(args[fp+1]):null;
+    if(ref?.kind!=='param'||ref.fnNode!==fn||ref.paramIndex!==2)return [];
+    const output=[];
+    const visit=n=>{
+      if(ts.isCallExpression(n)&&ts.isIdentifier(n.expression)&&n.arguments.length===4){
+        const r=binder.resolveRef(n.expression),file=n.arguments[2];
+        if(r?.kind==='fn'&&r.fnNode===fn&&!r.reassigned&&callOf(file,'node:path','resolve',2)&&ts.isStringLiteral(file.arguments[1])){
+          const name=file.arguments[1].text,dir=same(file.arguments[0],boot)?'supabase/bootstrap':same(file.arguments[0],gitOnly)?'supabase/bootstrap/git-only-sql':null;
+          if(dir&&/^[a-zA-Z0-9_-]+\.sql$/.test(name)){
+            const lines=[here.line,root.line,boot.line,...(dir.endsWith('git-only-sql')?[gitOnly.line]:[]),lineAt(ast,fn),lineAt(ast,n)];
+            output.push({path:dir+'/'+name,line:lineAt(ast,n),evidenceLines:lines});
+          }
+        }
+      }
+      ts.forEachChild(n,visit);
+    };visit(ast);
+    return output;
   }
 
   function adminFactoryProof(){
@@ -3317,6 +3422,7 @@ function extractTsFileFacts(filePath, source, tsPathsSet) {
   for (const h of handlersExported) {
     if (!handlerMap.has(h.method)) handlerMap.set(h.method, h);
   }
+  collectColumnObjectProviders();
   const sortedHandlersExported = [...handlerMap.values()].sort((a, b) => a.method.localeCompare(b.method));
 
   const actionMap = new Map();
@@ -3881,7 +3987,9 @@ function extractTsFileFacts(filePath, source, tsPathsSet) {
     columnObservations,
     columnParameterCandidates,
     columnParameterCalls,
+    columnObjectProviders,
     adminFactoryProof:adminFactoryProof(),
+    bootstrapRunnerRefs:bootstrapRunnerRefs(),
     bucketImports,
     telemetryRpcCalls,
     telemetryDispatch:filePath==='lib/platform-telemetry.ts'&&graphInfo.parseDiagnostics===0?extractTelemetryDispatch(ast,binder):null,
@@ -5087,6 +5195,7 @@ export function analyzeFileFacts(filePath, blobSha, source, tsPathsSet) {
     return { path: filePath, blob: blobSha, ...extractMarkdownDocMentions(filePath, source) };
   }
   if (filePath.endsWith('.sql')) {
+    if(/^supabase\/bootstrap\/(?:git-only-sql\/)?[^/]+\.sql$/.test(filePath))return {path:filePath,blob:blobSha,kind:'bootstrap-sql',origin:filePath.includes('/git-only-sql/')?'git-only-bootstrap':'empty-db-bootstrap'};
     return { path: filePath, blob: blobSha, ...extractSqlFileFacts(filePath, source) };
   }
   if (filePath.endsWith('.css')) {
@@ -5517,7 +5626,7 @@ function collectEntriesFromAnalyses(eligible, analyses) {
         blob: fileBlob,
         pattern: p,
       }));
-    } else if (p.startsWith('scripts/')) {
+    } else if (p.startsWith('scripts/') || facts.kind==='bootstrap-sql') {
       entries.push(buildEntryRecord({
         id: `script:${p}`,
         kind: 'script',
@@ -6760,6 +6869,28 @@ export function relate(entries, analysesInput, { nativeNavigation = null, pwa = 
     }
   }
 
+  // R19: bootstrap declarations are explicit Git evidence, never standard-migration definitions.
+  const bootstrapTables=sqlLineage?.columnLineage?.bootstrapTables||[];
+  for(const d of bootstrapTables){
+    const from=idx.byId.get('table:'+d.name),to=idx.byId.get('script:'+d.path);
+    if(!from||!to||analysesObj[d.path]?.kind!=='bootstrap-sql'||to.blob!==d.blob||
+      !Number.isSafeInteger(d.line)||d.line<1||!/^public\.[a-z_][a-z0-9_]*$/.test(d.tableIdentity))continue;
+    addRelation({from:from.id,to:to.id,kind:'sql-bootstrap',rule:'R19 sql-bootstrap',status:'partial',
+      via:'bootstrap-table-declaration',tableIdentity:d.tableIdentity,origin:d.origin,
+      evidence:[{path:d.path,blob:d.blob,line:d.line,role:'bootstrap-table-declaration'}]});
+  }
+  for(const [path,facts] of Object.entries(analysesObj)){
+    const from=idx.byId.get('script:'+path);
+    for(const d of facts.bootstrapRunnerRefs||[]){
+      const to=idx.byId.get('script:'+d.path);
+      if(!from||!to||analysesObj[d.path]?.kind!=='bootstrap-sql'||from.blob!==facts.blob||
+        !Array.isArray(d.evidenceLines)||d.evidenceLines.some(line=>!Number.isSafeInteger(line)||line<1))continue;
+      addRelation({from:from.id,to:to.id,kind:'sql-bootstrap',rule:'R19 sql-bootstrap',status:'mapped',
+        via:'declared-bootstrap-runner-file',origin:analysesObj[d.path].origin,
+        evidence:d.evidenceLines.map(line=>({path,blob:facts.blob,line,role:'bootstrap-runner-source'}))});
+    }
+  }
+
   const incomingByTo = new Map();
   const outgoingByFrom = new Map();
   for (const e of entries) {
@@ -6857,7 +6988,7 @@ export function relate(entries, analysesInput, { nativeNavigation = null, pwa = 
         reason = 'multiple-sql-definitions';
       } else if (codeRefs.length > 0 && polDefs.length === 0) {
         status = 'partial';
-        reason = 'missing-sql-definition';
+        reason = out.some(r=>r.rule==='R19 sql-bootstrap'&&r.via==='bootstrap-table-declaration')?'bootstrap-only-definition':'missing-sql-definition';
       } else if (inc.some(r=>r.rule==='R17 sql-trigger'&&r.status==='mapped')||out.some(r=>r.rule==='R17 sql-trigger'&&r.status==='mapped')) {
         status='partial';
         reason='sql-trigger-declaration-only-no-code-caller';
@@ -7453,9 +7584,25 @@ export function buildCatalogFromTree({ sha, treeSha = null, rawLsTree = null, tr
   }
   // Resolve only actual literal call sites passing a verified direct client into a named top-level function.
   // This credits the query shape once per evidenced client kind, not all potential runtime calls.
-  const callsByTarget=new Map(),forwardingCalls=[];
+  const callsByTarget=new Map(),forwardingCalls=[],objectCallsByTarget=new Map();
   for(const [path,facts] of effective){
     for(const call of facts.columnParameterCalls||[]){
+      if(call.objectProvider){
+        const p=call.objectProvider,providerFacts=effective.get(p.providerPath);
+        const providers=(providerFacts?.columnObjectProviders||[]).filter(f=>f.functionName===p.providerName&&f.propertyKey==='db'&&
+          (p.providerPath===path&&p.providerLocalFunctionLine===f.functionLine||f.exported&&p.providerImportLine&&p.providerLocalFunctionLine===undefined));
+        if(providers.length!==1||!/^[a-f0-9]{40}$/.test(facts.blob||'')||!/^[a-f0-9]{40}$/.test(providerFacts.blob||''))continue;
+        const provider=providers[0],factory=factoryEvidenceByKind[provider.clientKind];
+        if(!factory||factory.path!==provider.factoryPath||
+          ![call.line,p.providerCallLine,p.objectBindingLine,provider.functionLine,provider.returnLine,provider.clientBindingLine,provider.factoryImportLine].every(n=>Number.isSafeInteger(n)&&n>0))continue;
+        const key=JSON.stringify([call.targetPath,call.targetName,call.argumentIndex,'db']);
+        if(!objectCallsByTarget.has(key))objectCallsByTarget.set(key,[]);
+        objectCallsByTarget.get(key).push({...call,path,blob:facts.blob,clientKind:provider.clientKind,factoryPath:provider.factoryPath,providerEvidence:{
+          path:p.providerPath,blob:providerFacts.blob,functionLine:provider.functionLine,returnLine:provider.returnLine,propertyKey:'db',
+          clientBindingLine:provider.clientBindingLine,factoryImportLine:provider.factoryImportLine,providerCallLine:p.providerCallLine,objectBindingLine:p.objectBindingLine,
+          ...(p.providerImportLine?{providerImportLine:p.providerImportLine}:{})}});
+        continue;
+      }
       if(call.sourceParameter){
         if(/^[a-f0-9]{40}$/.test(facts.blob||'')&&[call.line,call.sourceParameter.line,call.sourceParameter.functionLine].every(n=>Number.isSafeInteger(n)&&n>0))
           forwardingCalls.push({...call,path,blob:facts.blob});
@@ -7486,18 +7633,19 @@ export function buildCatalogFromTree({ sha, treeSha = null, rawLsTree = null, tr
     for(const candidate of facts.columnParameterCandidates||[]){
       parameterCandidateCount++;
       const p=candidate.parameter;
-      const candidates=callsByTarget.get(JSON.stringify([path,p.functionName,p.index]))||[];
+      const candidates=p.propertyKey?(objectCallsByTarget.get(JSON.stringify([path,p.functionName,p.index,p.propertyKey]))||[]):(callsByTarget.get(JSON.stringify([path,p.functionName,p.index]))||[]);
       const matches=candidates.filter(c=>c.path===path&&c.localFunctionLine===p.functionLine||p.exported&&c.calleeImportLine&&c.localFunctionLine===undefined);
       if(!matches.length||!/^[a-f0-9]{40}$/.test(facts.blob||'')||![candidate.line,candidate.fromLine,p.line].every(n=>Number.isSafeInteger(n)&&n>0)){unprovenParameterObservationCount++;continue;}
       for(const kind of [...new Set(matches.map(c=>c.clientKind))].sort()){
         const evidence=matches.filter(c=>c.clientKind===kind).map(c=>{
+          if(c.providerEvidence)return {path:c.path,blob:c.blob,line:c.line,argumentIndex:c.argumentIndex,objectProvider:c.providerEvidence,...(c.calleeImportLine?{calleeImportLine:c.calleeImportLine}:{})};
           const root=c.rootProof??c;
           return {path:root.path,blob:root.blob,line:root.line,argumentIndex:root.argumentIndex,clientBindingLine:root.clientBindingLine,factoryImportLine:root.factoryImportLine,
             ...(root.calleeImportLine?{calleeImportLine:root.calleeImportLine}:{}),...(c.forwarding?{forwarding:c.forwarding}:{})};
         });
         const {parameter,...row}=candidate;
-        columnRows.push({path,blob:facts.blob,origin:'proven-parameter-call',clientKind:kind,factoryPath:factoryEvidenceByKind[kind].path,
-          parameterLine:p.line,functionLine:p.functionLine,callEvidence:evidence,...row});
+        columnRows.push({path,blob:facts.blob,origin:p.propertyKey?'proven-object-parameter-call':'proven-parameter-call',clientKind:kind,factoryPath:factoryEvidenceByKind[kind].path,
+          parameterLine:p.line,functionLine:p.functionLine,...(p.propertyKey?{propertyKey:p.propertyKey,destructureLine:p.destructureLine}:{}),callEvidence:evidence,...row});
       }
     }
   }
@@ -7513,7 +7661,7 @@ export function buildCatalogFromTree({ sha, treeSha = null, rawLsTree = null, tr
   for(const row of columnRows){
     if(row.status!=='literal-columns')continue;
     for(const column of row.columns){
-      const base={path:row.path,blob:row.blob,line:row.line,fromLine:row.fromLine,table:row.table,column,operation:row.operation,clientKind:row.clientKind,origin:row.origin,tableLiteralLine:row.tableLiteralLine,...(row.origin==='proven-parameter-call'?{parameterLine:row.parameterLine,functionLine:row.functionLine,callEvidence:row.callEvidence}:{clientBindingLine:row.clientBindingLine,factoryImportLine:row.factoryImportLine}),...(row.columnLiteralLine?{columnLiteralLine:row.columnLiteralLine}:{}),...(row.tupleEvidence?{tupleEvidence:row.tupleEvidence}:{})};
+      const base={path:row.path,blob:row.blob,line:row.line,fromLine:row.fromLine,table:row.table,column,operation:row.operation,clientKind:row.clientKind,origin:row.origin,tableLiteralLine:row.tableLiteralLine,...(['proven-parameter-call','proven-object-parameter-call'].includes(row.origin)?{parameterLine:row.parameterLine,functionLine:row.functionLine,...(row.propertyKey?{propertyKey:row.propertyKey,destructureLine:row.destructureLine}:{}),callEvidence:row.callEvidence}:{clientBindingLine:row.clientBindingLine,factoryImportLine:row.factoryImportLine}),...(row.columnLiteralLine?{columnLiteralLine:row.columnLiteralLine}:{}),...(row.tupleEvidence?{tupleEvidence:row.tupleEvidence}:{})};
       const emit=(status,reason,tableIdentity=null,definition=null)=>columnLinks.push({...base,status,...(reason?{reason}:{}),
         ...(tableIdentity?{tableIdentity}:{}),...(definition?{definition:{path:definition.path,blob:definition.blob,line:definition.line,origin:definition.origin}}:{})});
       if(!ddl?.explicitOrderComparable||ddl.databaseState!=='not-verified'){emit('unresolved','migration-column-lineage-unavailable');continue;}
@@ -7597,6 +7745,20 @@ function buildSyntheticCatalog(files) {
 
 function runSelfTests() {
   selfTestSqlLineage(assert);
+  {
+    const boot='supabase/bootstrap/git-only-sql/example.sql',runner='scripts/supabase/bootstrap-empty-db.mjs',route='app/api/example/route.ts';
+    const code='import {execFileSync} from "node:child_process";import {dirname,resolve} from "node:path";import {fileURLToPath} from "node:url";const __dirname=dirname(fileURLToPath(import.meta.url));const REPO_ROOT=resolve(__dirname,"../..");const BOOTSTRAP_DIR=resolve(REPO_ROOT,"supabase/bootstrap");const GIT_ONLY_DIR=resolve(BOOTSTRAP_DIR,"git-only-sql");function runPsqlFile(psqlBin,cleanDbUrl,filePath,cleanEnv){execFileSync(psqlBin,["-f",filePath],{});}function main(){runPsqlFile(a,b,resolve(GIT_ONLY_DIR,"example.sql"),c);}';
+    const files={[boot]:'CREATE TABLE public.jobs (id uuid);',[runner]:code,[route]:'export async function GET(){return db.from("jobs").select("id");}'};
+    const c=buildSyntheticCatalog(files),rows=c.relations.filter(r=>r.rule==='R19 sql-bootstrap');
+    assert.equal(rows.length,2);
+    assert.ok(rows.some(r=>r.from==='table:jobs'&&r.to==='script:'+boot&&r.status==='partial'));
+    assert.ok(rows.some(r=>r.from==='script:'+runner&&r.to==='script:'+boot&&r.status==='mapped'));
+    assert.equal(c.entries.find(e=>e.id==='table:jobs').reason,'bootstrap-only-definition');
+    assert.equal(c.sqlLineage.activeMigrations,0);
+    assert.ok(!c.relations.some(r=>r.rule==='R7 data'&&r.to==='policy:'+boot));
+    assert.equal(buildSyntheticCatalog({...files,[runner]:code.replace('"../.."','".."')}).relations.filter(r=>r.rule==='R19 sql-bootstrap').length,1);
+    assert.equal(buildSyntheticCatalog({...files,[runner]:code.replace('["-f",filePath]','["-f",cleanDbUrl]')}).relations.filter(r=>r.rule==='R19 sql-bootstrap').length,1);
+  }
   {
     const route='app/api/example/route.ts',paths=new Set([route,'lib/supabase-admin.ts']);
     const setup='import { createSupabaseAdmin } from "@/lib/supabase-admin";\nconst db=createSupabaseAdmin();\n';
@@ -7694,6 +7856,15 @@ function runSelfTests() {
     assert.equal(buildSyntheticCatalog({...testFiles,[route]:tuple.replace('specs.map','const alias=specs; specs.map')}).columnUseLedger.observationCount,0);
     assert.equal(buildSyntheticCatalog({...testFiles,[route]:tuple.replace('"jobs","id, name"','dynamicTable,"id, name"')}).columnUseLedger.observationCount,0);
     assert.equal(buildSyntheticCatalog({...testFiles,[route]:tuple.replace('db.from(table)','other.from(table)')}).columnUseLedger.observationCount,0);
+    const provider='import { createSupabaseAdmin } from "@/lib/supabase-admin"; export async function resolve(){const db=createSupabaseAdmin(); return cond?{db,access:x}:null;} export async function load(context){const {db,access}=context; db.from("jobs").select("id");}';
+    const consume='import {resolve,load} from "@/lib/provider"; async function f(){const ctx=cond?await resolve():null; if(ctx)await load(ctx);}';
+    const obj=buildSyntheticCatalog({...testFiles,[route]:consume,'lib/provider.ts':provider});
+    assert.equal(obj.columnUseLedger.observationCount,1);
+    const o=obj.columnUseLedger.observations[0];assert.equal(o.origin,'proven-object-parameter-call');assert.equal(o.callEvidence[0].objectProvider.path,'lib/provider.ts');
+    assert.equal(obj.columnLinkLedger.byStatus['unique-migration-declaration'],1);
+    assert.equal(buildSyntheticCatalog({...testFiles,[route]:consume,'lib/provider.ts':provider.replace('return cond?{db,access:x}:null','return cond?{db,access:x}:{db:fake}')}).columnUseLedger.observationCount,0);
+    assert.equal(buildSyntheticCatalog({...testFiles,[route]:consume.replace('if(ctx)','ctx.db=fake; if(ctx)'),'lib/provider.ts':provider}).columnUseLedger.observationCount,0);
+    assert.equal(buildSyntheticCatalog({...testFiles,[route]:consume,'lib/provider.ts':provider.replace('const {db,access}=context','context.db=fake; const {db,access}=context')}).columnUseLedger.observationCount,0);
   }
   {
     const file='supabase/migrations/20260101000000_fk.sql',more='supabase/migrations/20260102000000_next.sql';
