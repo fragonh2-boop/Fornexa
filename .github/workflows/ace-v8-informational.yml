@@ -60,3 +60,70 @@ jobs:
             console.log('  - `' + id + '`: ' + reason);
           }
           JS
+      - name: Compare navigation contracts against the verified PR base
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          MERGE: ${{ github.sha }}
+          GIT_NO_LAZY_FETCH: '1'
+        run: |
+          set -euo pipefail
+          unavailable() {
+            echo "::warning::ACE navigation comparison unavailable ($1)."
+            printf '\n### ACE v8: comparación de navegación\n- No comparable (%s). No se puede concluir que no haya pérdidas.\n' "$1" >> "$GITHUB_STEP_SUMMARY"
+          }
+          if [[ ! "$BASE" =~ ^[0-9a-f]{40}$ || ! "$MERGE" =~ ^[0-9a-f]{40}$ ]] ||
+             [[ "$(git rev-parse HEAD)" != "$MERGE" ]] ||
+             ! git cat-file -e "$BASE^{commit}"; then
+            unavailable 'snapshot-unavailable'
+            exit 0
+          fi
+          result="$RUNNER_TEMP/ace-v8-navigation-comparison.json"
+          # The verified merge commit and its direct base are already in the depth-2 checkout.
+          # Compare the same tree as the diagnostic catalog, with no extra fetch or credentials.
+          rc=0
+          timeout 180s node tools/ace/context-change.mjs "$BASE" "$MERGE" "$RUNNER_TEMP/ace-v8-catalog.json" 65536 --compare-navigation > "$result" || rc=$?
+          if [[ "$rc" != 0 && "$rc" != 2 ]]; then
+            unavailable "comparison-exit-$rc"
+            exit 0
+          fi
+          if ! node - "$result" "$BASE" "$MERGE" "$rc" >> "$GITHUB_STEP_SUMMARY" <<'JS'
+          const assert = require('node:assert/strict');
+          const fs = require('node:fs');
+          const [path, base, merge, rc] = process.argv.slice(2);
+          const m = JSON.parse(fs.readFileSync(path, 'utf8'));
+          assert.equal(m.formatVersion, 8);
+          assert.equal(m.baseSha, base);
+          assert.equal(m.headSha, merge);
+          assert.equal(m.sha, merge);
+          assert.equal(m.budget, 65536);
+          const c = m.contractComparison;
+          assert.ok(['comparable', 'incomparable'].includes(c.status));
+          assert.ok(Number.isSafeInteger(c.lostConfirmationCount) && c.lostConfirmationCount >= 0);
+          assert.ok(Number.isSafeInteger(c.omittedEvidenceCount) && c.omittedEvidenceCount >= 0 && c.omittedEvidenceCount <= c.lostConfirmationCount);
+          assert.ok(Array.isArray(c.evidence) && c.evidence.length + c.omittedEvidenceCount === c.lostConfirmationCount);
+          const lines = ['', '### ACE v8: comparación de navegación', '- Base: `' + base + '`', '- Árbol probado: `' + merge + '`'];
+          if (c.status === 'incomparable') {
+            assert.equal(c.lostConfirmationCount, 0);
+            const reason = /^[a-z-]+$/.test(c.reason ?? '') ? c.reason : 'no verificado';
+            lines.push('- No comparable (' + reason + '). No se puede concluir que no haya pérdidas.');
+            process.stderr.write('::warning::ACE navigation snapshots are incomparable.\n');
+          } else {
+            assert.match(c.rulesDigest, /^[a-f0-9]{16}$/);
+            lines.push('- Pérdidas de confirmación estática: ' + c.lostConfirmationCount,
+              '- Evidencias omitidas por presupuesto: ' + c.omittedEvidenceCount);
+            if (c.lostConfirmationCount > 0) process.stderr.write('::warning::ACE navigation lost static confirmation; review the summary.\n');
+            const safe = v => typeof v === 'string' && /^[A-Za-z0-9 ._:/\[\]()-]+$/.test(v) ? v : '[identificador omitido]';
+            for (const e of c.evidence) {
+              lines.push('  - `' + safe(e.rule) + '`: `' + safe(e.from) + '` → `' + safe(e.to) + '`');
+            }
+          }
+          if (rc === '2') {
+            lines.push('- Presupuesto insuficiente para el manifiesto completo.');
+            process.stderr.write('::warning::ACE navigation manifest budget insufficient.\n');
+          }
+          lines.push('- Informativo: solo navegación QR/PWA; no certifica cobertura total ni fallos en ejecución.');
+          console.log(lines.join('\n'));
+          JS
+          then
+            unavailable 'invalid-comparison-output'
+          fi
