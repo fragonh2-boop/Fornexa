@@ -99,6 +99,24 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
   const inScopeIds = new Set(
     catalog.entries.filter(e => isInModuleScope(e, targetModule)).map(e => e.id),
   );
+  // Cross-module entry contracts are reviewed only when this diff touches their
+  // endpoints or exact evidence. Never pull the neighboring module's whole graph.
+  const normalScope = new Set(inScopeIds);
+  const contractEdges = new Set(catalog.relations.filter(r => {
+    const allowed = r.status === 'mapped' && (
+      (r.rule === 'R14 native-entry' && r.kind === 'native-navigation')
+      || (r.rule === 'R15 pwa-entry' && ['manifest-reference','pwa-start-navigation'].includes(r.kind))
+    );
+    const ends = [byId.get(r.from),byId.get(r.to)];
+    if (!allowed || ends.some(e => !e || e.area === 'demo' || e.kind === 'demo')
+        || !ends.some(e=>normalScope.has(e.id))) return false;
+    return [...ends.map(e=>e.path),...r.evidence.map(e=>e.path)].some(p=>diffByPath.has(p)&&diffByPath.get(p)!=='D');
+  }));
+  for (const r of contractEdges) {
+    inScopeIds.add(r.from);
+    inScopeIds.add(r.to);
+  }
+  const eligibleEdge = r => (normalScope.has(r.from)&&normalScope.has(r.to)) || contractEdges.has(r);
 
   // Track reasons and earliest tier for each selected entry id.
   const selected = new Map(); // id -> { entry, tier, priorityOrder, reasons: [] }
@@ -123,7 +141,7 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
   const outRels = new Map();
   const inRels = new Map();
   for (const r of catalog.relations) {
-    if (!inScopeIds.has(r.from) || !inScopeIds.has(r.to)) continue;
+    if (!eligibleEdge(r)) continue;
     if (!outRels.has(r.from)) outRels.set(r.from, []);
     outRels.get(r.from).push(r);
     if (!inRels.has(r.to)) inRels.set(r.to, []);
@@ -166,6 +184,12 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
       if (!selected.has(r.from) && addSelection(r.from, 'hop1', 2, `hop1 incoming (${r.rule}) to ${srcLabel}`)) {
         tier2Ids.add(r.from);
       }
+    }
+  }
+
+  for (const r of contractEdges) {
+    for (const id of [r.from,r.to]) {
+      if (!selected.has(id) && addSelection(id, 'hop1', 2, `changed contract evidence (${r.rule})`)) tier2Ids.add(id);
     }
   }
 
@@ -274,7 +298,9 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
     kind: r.kind,
     rule: r.rule,
     status: r.status,
-    evidence: r.evidence.map(ev => ({ path: ev.path, line: ev.line })),
+    evidence: r.evidence.map(ev => ({ path: ev.path, line: ev.line,
+      ...(r.rule === 'R14 native-entry' || r.rule === 'R15 pwa-entry' ? { blob: ev.blob, role: ev.role } : {}),
+    })),
   });
 
   const tier1Items = orderedRecords.filter(r => r.priorityOrder === 1).map(formatEntry);
@@ -282,7 +308,7 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
 
   const tier1IdSet = new Set(tier1Items.map(i => i.id));
   const allRelevantRels = catalog.relations
-    .filter(r => selected.has(r.from) && selected.has(r.to) && inScopeIds.has(r.from) && inScopeIds.has(r.to))
+    .filter(r => selected.has(r.from) && selected.has(r.to) && eligibleEdge(r))
     .map(formatRelation);
 
   const buildManifest = (items, rels, omittedList, status, extra = {}) => {
@@ -647,6 +673,72 @@ function selfTest() {
   assert.equal(diagRun.manifest.coverage.partialCount, 1);
   assert.match(diagRun.manifest.warning, /UNVERIFIED WMS/);
   assert.match(diagRun.manifest.manualChecks.join('\n'), /UNVERIFIED in diagnostic catalog/);
+
+  // Preserve the bounded cross-module web/mobile contract and its evidence.
+  {
+    const web = 'code:app/dashboard/viajes/[id]/MobileAccessPanel.tsx';
+    const native = 'mobile:mobile-driver/RootApp.tsx';
+    const config = 'config:mobile-driver/app.json';
+    const trip = 'mobile:mobile-driver/TripApp.tsx';
+    const other = 'code:lib/wms.ts';
+    const unrelated = 'code:lib/tms-local.ts';
+    const manifestId = 'config:public/manifest.webmanifest';
+    const layout = 'code:app/layout.tsx';
+    const page = 'page:/';
+    const entry = (id,path,module,kind) => ({id,path,module,kind,status:'mapped',operationId:id});
+    const entries = [
+      entry(web,'app/dashboard/viajes/[id]/MobileAccessPanel.tsx','tms','code'),
+      entry(native,'mobile-driver/RootApp.tsx','mobile','mobile'),
+      entry(config,'mobile-driver/app.json','mobile','config'),
+      entry(trip,'mobile-driver/TripApp.tsx','mobile','mobile'),
+      entry(other,'lib/wms.ts','wms','code'),
+      entry(unrelated,'lib/tms-local.ts','tms','code'),
+      entry(manifestId,'public/manifest.webmanifest','shared','config'),
+      entry(layout,'app/layout.tsx','shared','code'),
+      entry(page,'app/page.tsx','shared','page'),
+    ];
+    const evidence = [{path:entries[0].path,line:20,blob:'1'.repeat(40),role:'qr'},
+      {path:entries[1].path,line:10,blob:'2'.repeat(40),role:'listen'},
+      {path:entries[2].path,line:9,blob:'3'.repeat(40),role:'scheme'}];
+    const qr = {from:web,to:native,kind:'native-navigation',rule:'R14 native-entry',status:'mapped',evidence};
+    const pwa = {from:manifestId,to:page,kind:'pwa-start-navigation',rule:'R15 pwa-entry',status:'mapped',
+      evidence:[{path:entries[6].path,line:5,blob:'4'.repeat(40),role:'start-url'}]};
+    const link = {from:layout,to:manifestId,kind:'manifest-reference',rule:'R15 pwa-entry',status:'mapped',
+      evidence:[{path:entries[7].path,line:5,blob:'5'.repeat(40),role:'metadata'}]};
+    const normal = {from:native,to:trip,kind:'import',rule:'R1 import',status:'mapped',evidence:[{path:entries[1].path,line:1}]};
+    const tmsEdge = {from:web,to:unrelated,kind:'import',rule:'R1 import',status:'mapped',evidence:[{path:entries[0].path,line:1}]};
+    const catalog = {...validShell,entries,relations:[qr,normal,tmsEdge,pwa,link]};
+    const run = (path,module='tms',status='M',budget=65536,rels=catalog.relations) =>
+      planChange({baseSha,headSha,diffEntries:[{path,status}],catalog:{...catalog,relations:rels},module,budget});
+    const ids = result => new Set(result.manifest.items.map(x=>x.id));
+    const hasQr = result => result.manifest.relations.some(x=>x.rule==='R14 native-entry');
+    const configOnly = run(entries[2].path);
+    assert.ok(hasQr(configOnly));
+    assert.ok(ids(configOnly).has(web) && ids(configOnly).has(native));
+    assert.ok(!ids(configOnly).has(trip));
+    assert.ok(!ids(configOnly).has(other));
+    assert.deepEqual(configOnly.manifest.relations.find(x=>x.rule==='R14 native-entry').evidence,evidence);
+    const webChanged = run(entries[0].path);
+    assert.ok(hasQr(webChanged));
+    assert.ok(ids(webChanged).has(web) && ids(webChanged).has(native));
+    assert.ok(!ids(webChanged).has(trip));
+    const mobileChanged = run(entries[1].path,'mobile');
+    assert.ok(hasQr(mobileChanged));
+    assert.ok(ids(mobileChanged).has(web) && ids(mobileChanged).has(native));
+    assert.ok(ids(mobileChanged).has(trip));
+    assert.ok(!ids(mobileChanged).has(unrelated));
+    assert.ok(!hasQr(run(entries[5].path)));
+    assert.ok(!hasQr(run(entries[2].path,'wms')));
+    assert.ok(!hasQr(run(entries[2].path,'tms','D')));
+    assert.ok(!hasQr(run(entries[2].path,'tms','M',65536,[{...qr,status:'partial'}])));
+    const pwaChanged = run(entries[6].path,'mobile');
+    assert.equal(pwaChanged.manifest.relations.filter(r=>r.rule==='R15 pwa-entry').length,2);
+    assert.ok(!hasQr(pwaChanged));
+    const constrained = run(entries[0].path,'tms','M',Math.max(2048,webChanged.manifest.bytes-400));
+    assert.ok(constrained.exitCode===2 || constrained.manifest.bytes<=constrained.manifest.budget);
+    assert.equal(Buffer.byteLength(webChanged.serialized,'utf8'),webChanged.manifest.bytes);
+    assert.equal(webChanged.manifest.coverage.complete,false);
+  }
 
   console.log('context-change self-test: PASS');
 }
