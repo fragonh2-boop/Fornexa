@@ -2582,6 +2582,89 @@ function extractDirectSupabaseRestRpc(call, ast, binder) {
   ]};
 }
 
+// Narrow proof of this exported dispatcher, not a general dynamic URL resolver.
+function extractTelemetryDispatch(ast,binder) {
+  const functions=name=>ast.statements.filter(st=>ts.isFunctionDeclaration(st)&&st.name?.text===name);
+  const hits=functions('callTelemetryRpc'),envHits=functions('env');
+  if(hits.length!==1||envHits.length!==1)return null;
+  const fn=hits[0],env=envHits[0];
+  if(!hasExportModifier(fn)||binder.getDecl(fn)?.reassigned||!fn.body||fn.parameters.length!==2||!ts.isIdentifier(fn.parameters[0].name)||
+      !env.body||env.parameters.length!==0||env.body.statements.length!==3)return null;
+  const directDecl=st=>ts.isVariableStatement(st)&&(st.declarationList.flags&ts.NodeFlags.Const)&&st.declarationList.declarations.length===1
+    ? st.declarationList.declarations[0]:null;
+  const declarations=fn.body.statements.map(directDecl).filter(Boolean);
+  const fetchHits=declarations.flatMap(decl=>{
+    const init=unwrapTypeExpr(decl.initializer);
+    if(!init||!ts.isAwaitExpression(init))return [];
+    const call=unwrapTypeExpr(init.expression);
+    return call&&ts.isCallExpression(call)&&ts.isIdentifier(call.expression)&&call.expression.text==='fetch'&&!binder.resolveRef(call.expression)?[call]:[];
+  });
+  if(fetchHits.length!==1)return null;
+  const call=fetchHits[0];
+  if(call.questionDotToken||call.arguments.length!==2)return null;
+  const url=unwrapTypeExpr(call.arguments[0]),init=unwrapTypeExpr(call.arguments[1]);
+  if(!url||!ts.isTemplateExpression(url)||url.head.text!==''||url.templateSpans.length!==2||!init||!ts.isObjectLiteralExpression(init))return null;
+  const [first,second]=url.templateSpans,base=unwrapTypeExpr(first.expression),lookup=unwrapTypeExpr(second.expression);
+  if(first.literal.text!=='/rest/v1/rpc/'||second.literal.text!==''||!base||!ts.isIdentifier(base)||
+      !lookup||!ts.isElementAccessExpression(lookup)||lookup.questionDotToken||!ts.isIdentifier(lookup.expression)||!ts.isIdentifier(lookup.argumentExpression))return null;
+  const keyRec=binder.resolveRef(lookup.argumentExpression),mapRec=binder.resolveRef(lookup.expression),baseRec=binder.resolveRef(base);
+  if(keyRec?.kind!=='param'||keyRec.fnNode!==fn||keyRec.paramIndex!==0||keyRec.reassigned||
+      mapRec?.kind!=='const'||mapRec.reassigned||mapRec.propMutated||mapRec.urlMutated||!mapRec.initExpr||
+      baseRec?.kind!=='const-destructured'||baseRec.propKey!=='url'||baseRec.reassigned||!baseRec.sourceInit)return null;
+  const map=unwrapTypeExpr(mapRec.initExpr);
+  if(!map||!ts.isObjectLiteralExpression(map)||mapRec.declNode.parent.parent.parent!==ast)return null;
+  // Do not infer a dispatch table if it can escape or is used for any other runtime purpose.
+  let extraMapUse=false;
+  const browse=node=>{
+    if(ts.isIdentifier(node)&&binder.resolveRef(node)===mapRec&&node!==lookup.expression&&
+        !(ts.isTypeQueryNode(node.parent)&&node.parent.exprName===node))extraMapUse=true;
+    ts.forEachChild(node,browse);
+  };
+  browse(ast);
+  if(extraMapUse)return null;
+  const values=[],seen=new Set(),names=new Set();
+  for(const prop of map.properties){
+    if(!ts.isPropertyAssignment(prop)||!(ts.isIdentifier(prop.name)||ts.isStringLiteral(prop.name))||
+        !ts.isStringLiteral(prop.initializer)||!/^[a-z_][a-z0-9_]*$/.test(prop.name.text)||
+        !/^[a-z_][a-z0-9_]*$/.test(prop.initializer.text)||prop.name.text==='__proto__'||seen.has(prop.name.text)||names.has(prop.initializer.text))return null;
+    seen.add(prop.name.text);names.add(prop.initializer.text);
+    values.push({key:prop.name.text,name:prop.initializer.text,line:lineAt(ast,prop)});
+  }
+  if(!values.length)return null;
+  const pattern=baseRec.declNode.name;
+  if(!ts.isObjectBindingPattern(pattern)||pattern.elements.length!==2||pattern.elements.some(e=>!ts.isBindingElement(e)||e.dotDotDotToken||e.initializer||
+      e.propertyName||!ts.isIdentifier(e.name))||!pattern.elements.some(e=>e.name.text==='url')||!pattern.elements.some(e=>e.name.text==='key'))return null;
+  const envCall=unwrapTypeExpr(baseRec.sourceInit);
+  if(!envCall||!ts.isCallExpression(envCall)||envCall.arguments.length!==0||envCall.questionDotToken||!ts.isIdentifier(envCall.expression))return null;
+  const envRec=binder.resolveRef(envCall.expression);
+  if(envRec?.kind!=='fn'||envRec.fnNode!==env||envRec.reassigned)return null;
+  const [urlStmt,keyStmt,ret]=env.body.statements,originDecl=directDecl(urlStmt),keyDecl=directDecl(keyStmt);
+  if(!originDecl||!keyDecl||!ts.isIdentifier(originDecl.name)||!ts.isIdentifier(keyDecl.name)||
+      !ts.isReturnStatement(ret)||!ret.expression||!ts.isObjectLiteralExpression(ret.expression)||ret.expression.properties.length!==2)return null;
+  if(ret.expression.properties.some(p=>!ts.isShorthandPropertyAssignment(p)||p.objectAssignmentInitializer))return null;
+  const shorthand=ret.expression.properties.find(p=>p.name.text==='url'),keyShort=ret.expression.properties.find(p=>p.name.text==='key');
+  if(!shorthand||!keyShort||binder.resolveRef(shorthand.name)?.declNode!==originDecl||binder.resolveRef(shorthand.name)?.reassigned||
+      binder.resolveRef(keyShort.name)?.declNode!==keyDecl||binder.resolveRef(keyShort.name)?.reassigned)return null;
+  const origin=unwrapTypeExpr(originDecl.initializer);
+  const envOrigin=node=>{
+    const cur=unwrapTypeExpr(node);
+    if(!cur||!ts.isPropertyAccessExpression(cur)||cur.questionDotToken||!['NEXT_PUBLIC_SUPABASE_URL','SUPABASE_URL'].includes(cur.name.text))return false;
+    const e=cur.expression;
+    return ts.isPropertyAccessExpression(e)&&!e.questionDotToken&&e.name.text==='env'&&ts.isIdentifier(e.expression)&&e.expression.text==='process'&&!binder.resolveRef(e.expression);
+  };
+  if(!envOrigin(origin)&&!(origin&&ts.isBinaryExpression(origin)&&origin.operatorToken.kind===ts.SyntaxKind.QuestionQuestionToken&&envOrigin(origin.left)&&envOrigin(origin.right)))return null;
+  const props=new Map();
+  for(const prop of init.properties){
+    if(!ts.isPropertyAssignment(prop)||!(ts.isIdentifier(prop.name)||ts.isStringLiteral(prop.name))||prop.name.text==='__proto__'||props.has(prop.name.text))return null;
+    props.set(prop.name.text,prop.initializer);
+  }
+  const method=unwrapTypeExpr(props.get('method'));
+  if(!method||!ts.isStringLiteral(method)||method.text!=='POST')return null;
+  return {entries:values,evidence:[{role:'supabase-origin',line:lineAt(ast,originDecl)},
+    {role:'rpc-dispatch-export',line:lineAt(ast,fn)},{role:'rpc-dispatch-fetch',line:lineAt(ast,call)},
+    {role:'rpc-method',line:lineAt(ast,method)}]};
+}
+
 function extractTsFileFacts(filePath, source, tsPathsSet) {
   const ast = ts.createSourceFile(filePath, source, ts.ScriptTarget.Latest, true);
   const binder = buildLexicalBinder(ast);
@@ -2607,6 +2690,7 @@ function extractTsFileFacts(filePath, source, tsPathsSet) {
   const externalContracts = [];
   const dataOps = [];
   const bucketImports = [];
+  const telemetryRpcCalls = [];
   const actionUses = [];
   const navEvents = [];
   const browserGets = [];
@@ -3224,6 +3308,12 @@ function extractTsFileFacts(filePath, source, tsPathsSet) {
       if (ts.isIdentifier(node.expression)) {
         const calleeRec = binder.resolveRef(node.expression);
         if (calleeRec?.kind === 'import') {
+          if(graphInfo.parseDiagnostics===0&&!calleeRec.reassigned&&!node.questionDotToken&&
+              calleeRec.spec==='@/lib/platform-telemetry'&&calleeRec.importedName==='callTelemetryRpc'&&
+              ts.isImportSpecifier(calleeRec.declNode)&&!calleeRec.declNode.isTypeOnly&&!calleeRec.declNode.parent.parent.isTypeOnly&&
+              node.arguments.length===2&&ts.isStringLiteral(node.arguments[0])){
+            telemetryRpcCalls.push({key:node.arguments[0].text,line:callLine,importLine:calleeRec.line,owner:scopeName||'__module__'});
+          }
           const callee = node.expression.text;
           const arg0 = node.arguments[0];
           const variants = extractRouteVariants(arg0, scopeRouteLookup, scannerImportedMap, ast);
@@ -3499,6 +3589,8 @@ function extractTsFileFacts(filePath, source, tsPathsSet) {
     qrEmitterExports,
     dataOps,
     bucketImports,
+    telemetryRpcCalls,
+    telemetryDispatch:filePath==='lib/platform-telemetry.ts'&&graphInfo.parseDiagnostics===0?extractTelemetryDispatch(ast,binder):null,
     exportedBucketLiterals: graphInfo.parseDiagnostics === 0 ? ast.statements.flatMap(stmt =>
       ts.isVariableStatement(stmt) && (stmt.declarationList.flags & ts.NodeFlags.Const) && hasExportModifier(stmt)
         ? stmt.declarationList.declarations.flatMap(decl => {
@@ -4854,6 +4946,37 @@ export function resolveBucketImports(analyses, sourcePaths) {
   return resolved;
 }
 
+// Enrich literal imported telemetry calls only using fresh cross-file proof.
+export function resolveTelemetryRpcDispatch(analyses, sourcePaths) {
+  const resolved=new Map(analyses),helper='lib/platform-telemetry.ts';
+  const base='lib/platform-telemetry',extensions=['.ts','.tsx','.js','.jsx','.mjs','.mts','.cts','.cjs','.d.ts'];
+  const candidates=[base,...extensions.map(e=>base+e),...extensions.map(e=>base+'/index'+e)].filter(p=>sourcePaths.has(p));
+  if(candidates.length!==1||candidates[0]!==helper)return resolved;
+  const facts=analyses.get(helper),proof=facts?.telemetryDispatch;
+  if(!proof||!/^[a-f0-9]{40}$/.test(facts.blob||'')||!Array.isArray(proof.entries)||
+      !Array.isArray(proof.evidence)||!proof.evidence.length||proof.evidence.some(e=>!Number.isSafeInteger(e.line)||e.line<1))return resolved;
+  const entries=new Map();
+  for(const entry of proof.entries){
+    if(!/^[a-z_][a-z0-9_]*$/.test(entry.key)||entry.key==='__proto__'||!/^[a-z_][a-z0-9_]*$/.test(entry.name)||!Number.isSafeInteger(entry.line)||entry.line<1||entries.has(entry.key))return resolved;
+    entries.set(entry.key,entry);
+  }
+  for(const [path,f] of analyses){
+    if(path.startsWith('mobile-driver/')||!sourcePaths.has(path))continue;
+    for(const use of f.telemetryRpcCalls||[]){
+      const entry=entries.get(use.key);
+      if(!entry||!Number.isSafeInteger(use.line)||use.line<1||!Number.isSafeInteger(use.importLine)||use.importLine<1||!/^[a-f0-9]{40}$/.test(f.blob||''))continue;
+      const current=resolved.get(path);
+      resolved.set(path,{...current,dataOps:[...(current.dataOps||[]),{
+        kind:'rpc',name:entry.name,line:use.line,owner:use.owner,restRpc:{via:'supabase-rest-rpc-dispatch',dispatchKey:use.key,
+          sourceEvidence:[{role:'rpc-dispatch-import',line:use.importLine}]},
+        relationEvidence:[{path:helper,blob:facts.blob,line:entry.line,role:'rpc-dispatch-map'},
+          ...proof.evidence.map(e=>({...e,path:helper,blob:facts.blob}))],
+      }]});
+    }
+  }
+  return resolved;
+}
+
 function collectEntriesFromAnalyses(eligible, analyses) {
   const entries = [];
   const dataItems = new Map();
@@ -5085,7 +5208,7 @@ function collectEntriesFromAnalyses(eligible, analyses) {
 export function catalogEntries(treeInput, readBlob, options = {}) {
   const treeMap = normalizeTreeMap(treeInput);
   const { eligible, analyses } = computeFileAnalyses(treeMap, readBlob, options);
-  const effective = addRegulatoryDownload(resolveBucketImports(analyses, new Set(treeMap.keys())), treeMap, readBlob);
+  const effective = addRegulatoryDownload(resolveTelemetryRpcDispatch(resolveBucketImports(analyses, new Set(treeMap.keys())),new Set(treeMap.keys())), treeMap, readBlob);
   return collectEntriesFromAnalyses(eligible, effective);
 }
 
@@ -5758,7 +5881,9 @@ export function relate(entries, analysesInput, { nativeNavigation = null, pwa = 
             kind: 'data',
             rule: 'R7 data',
             status,
-            ...(op.restRpc ? {via:'supabase-rest-rpc',namedArguments:op.restRpc.namedArguments} : {}),
+            ...(op.restRpc ? {via:op.restRpc.via||'supabase-rest-rpc',
+              ...(Array.isArray(op.restRpc.namedArguments)?{namedArguments:op.restRpc.namedArguments}:{}),
+              ...(typeof op.restRpc.dispatchKey==='string'?{dispatchKey:op.restRpc.dispatchKey}:{})} : {}),
             evidence: [
               { path: p, line: op.line, blob: facts.blob },
               ...(op.restRpc?.sourceEvidence || []).map(e=>({...e,path:p,blob:facts.blob})),
@@ -6762,7 +6887,7 @@ function pickNegativeSample(negatives, limit = 20) {
 export function buildCatalogFromTree({ sha, treeSha = null, rawLsTree = null, treeMap: suppliedTreeMap = null, readBlob, analyzeBlob = null, wmsPhase = null, wmsMode = 'strict' }) {
   const treeMap = suppliedTreeMap ? normalizeTreeMap(suppliedTreeMap) : parseGitTree(rawLsTree);
   const { eligible, analyses, skipped } = computeFileAnalyses(treeMap, readBlob, { analyzeBlob });
-  const effective = addRegulatoryDownload(resolveBucketImports(analyses, new Set(treeMap.keys())), treeMap, readBlob);
+  const effective = addRegulatoryDownload(resolveTelemetryRpcDispatch(resolveBucketImports(analyses, new Set(treeMap.keys())),new Set(treeMap.keys())), treeMap, readBlob);
   const rawEntries = collectEntriesFromAnalyses(eligible, effective);
   const qrInputs = qrSourcePaths.map(path => [path, treeMap.get(path)]);
   const nativeNavigation = qrInputs.every(([, obj]) => obj?.type === 'blob'
@@ -7280,6 +7405,49 @@ function runSelfTests() {
     assert.ok(!catalog.entries.some(e=>e.id==='table:transport-evidence'));
     assert.equal(catalog.summary.data.tables, 1);
     assert.equal(catalog.summary.data.buckets, 1);
+  }
+
+  // Finite telemetry dispatcher: imported literal keys resolve to data candidates, not HTTP callers.
+  {
+    const helper='lib/platform-telemetry.ts',route='app/api/example/route.ts',migration='supabase/migrations/20260101000000_telemetry.sql';
+    const defs=['page','auth','request','read'].map(k=>'CREATE FUNCTION public.telemetry_'+k+'(p_payload jsonb) RETURNS text AS $$ SELECT null; $$ LANGUAGE sql;').join('\n');
+    const source=[
+      'const TELEMETRY_RPC={page:"telemetry_page",auth:"telemetry_auth",request:"telemetry_request",read:"telemetry_read"} as const;',
+      'type TelemetryKind=keyof typeof TELEMETRY_RPC;',
+      'function env(){const url=process.env.NEXT_PUBLIC_SUPABASE_URL ?? process.env.SUPABASE_URL;const key=process.env.SUPABASE_SECRET_KEY;return {url,key};}',
+      'export async function callTelemetryRpc(kind:TelemetryKind,payload:any){const {url,key}=env();',
+      'if(!url||!key)return null;',
+      'const response=await fetch(\x60\x24{url}/rest/v1/rpc/\x24{TELEMETRY_RPC[kind]}\x60,{method:"POST",body:JSON.stringify(payload)});return response;}'
+    ].join('\n');
+    const caller='import {callTelemetryRpc as dispatch} from "@/lib/platform-telemetry";\nexport async function POST(){await dispatch("page",{});await dispatch("auth",{});return Response.json({});}';
+    const build=(h=source,r=caller,extra={})=>buildSyntheticCatalog({[helper]:h,[route]:r,[migration]:defs,...extra});
+    const edges=c=>c.relations.filter(r=>r.via==='supabase-rest-rpc-dispatch');
+    const positive=edges(build());
+    assert.equal(positive.length,2);
+    assert.deepEqual(positive.map(r=>r.to).sort(),['rpc:telemetry_auth','rpc:telemetry_page']);
+    assert.ok(positive.every(r=>r.status==='partial'&&r.from==='api:POST /api/example'));
+    assert.ok(positive.every(r=>r.evidence.some(e=>e.path===helper&&e.role==='rpc-dispatch-map'&&/^[a-f0-9]{40}$/.test(e.blob))));
+    assert.deepEqual(positive.map(r=>r.dispatchKey).sort(),['auth','page']);
+    assert.ok(positive.every(r=>r.namedArguments===undefined));
+    const changed=edges(build(source.replace('telemetry_auth','telemetry_auth_changed')));
+    assert.ok(changed.some(r=>r.to==='rpc:telemetry_auth_changed'));
+    for(const h of [
+      source.replace('SUPABASE_URL;','OTHER_URL;'),
+      source.replace('method:"POST"','method:"GET"'),
+      source.replace('method:"POST"','method:"POST",...opts'),
+      source.replace('TELEMETRY_RPC[kind]','TELEMETRY_RPC["auth"]'),
+      source.replace('page:"telemetry_page"','__proto__:"telemetry_page"'),
+      'const outside=()=>TELEMETRY_RPC;\n'+source,
+      source+'\nTELEMETRY_RPC.auth="other";',
+      source.replace('return {url,key};','return {url:other,key};'),
+      source.replace('return {url,key};','return {url,["url"]:other};'),
+      source.replace('const {url,key}=env();','const {url=other,key}=env();'),
+      source.replace('const {url,key}=env();','const {url,key}=other();'),
+    ]) assert.deepEqual(edges(build(h)),[]);
+    assert.deepEqual(edges(build(source,caller.replace('as dispatch','as shadow').replace('await dispatch','await local'))),[]);
+    assert.deepEqual(edges(build(source,caller.replace('import {','import type {'))),[]);
+    assert.deepEqual(edges(build(source,caller.replace('"page",{}','key,{}').replace('"auth",{}','key,{}'))),[]);
+    assert.deepEqual(edges(build(source,caller,{'lib/platform-telemetry.jsx':source})),[]);
   }
 
   // A Supabase REST RPC request is a data relation, not an internal HTTP consumer.
