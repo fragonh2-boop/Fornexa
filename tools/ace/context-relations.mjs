@@ -1,6 +1,6 @@
 import { identifyPwa } from './context-pwa-probe.mjs';
 import { addRegulatoryDownload } from './context-storage-helper-probe.mjs';
-import { columnDeclarationCandidates, lineageFromTree, selfTestSqlLineage } from './context-sql-lineage-probe.mjs';
+import { columnDeclarationCandidates, explicitColumnShapeEvidence, lineageFromTree, selfTestSqlLineage } from './context-sql-lineage-probe.mjs';
 import { identify, qrSourcePaths } from './context-qr-probe.mjs';
 // ACE v8: deterministic per-SHA architecture catalog and relation engine (pure, git-free).
 import assert from 'node:assert/strict';
@@ -7933,11 +7933,11 @@ export function buildCatalogFromTree({ sha, treeSha = null, rawLsTree = null, tr
     if(row.status!=='literal-columns')continue;
     for(const column of row.columns){
       const base={path:row.path,blob:row.blob,line:row.line,fromLine:row.fromLine,table:row.table,column,operation:row.operation,clientKind:row.clientKind,origin:row.origin,tableLiteralLine:row.tableLiteralLine,...(['proven-parameter-call','proven-object-parameter-call'].includes(row.origin)?{parameterLine:row.parameterLine,functionLine:row.functionLine,...(row.propertyKey?{propertyKey:row.propertyKey,destructureLine:row.destructureLine}:{}),callEvidence:row.callEvidence}:{clientBindingLine:row.clientBindingLine,factoryImportLine:row.factoryImportLine}),...(row.columnLiteralLine?{columnLiteralLine:row.columnLiteralLine}:{}),...(row.tupleEvidence?{tupleEvidence:row.tupleEvidence}:{})};
-      const emit=(status,reason,tableIdentity=null,definition=null)=>{
+      const emit=(status,reason,tableIdentity=null,definition=null,shapeEvidence=null)=>{
         const candidateEvidence=status==='unresolved'?columnDeclarationCandidates(ddl,row.table,column):[];
         columnLinks.push({...base,status,...(reason?{reason}:{}),
           ...(tableIdentity?{tableIdentity}:{}),...(definition?{definition:{path:definition.path,blob:definition.blob,line:definition.line,origin:definition.origin}}:{}),
-          ...(candidateEvidence.length?{candidateEvidence}:{} )});
+          ...(shapeEvidence?{shapeEvidence}:{}),...(candidateEvidence.length?{candidateEvidence}:{})});
       };
       if(!ddl?.explicitOrderComparable||ddl.databaseState!=='not-verified'){emit('unresolved','migration-column-lineage-unavailable');continue;}
       const tables=sqlLineage.foreignKeyLineage?.tableDeclarations?.filter(t=>t.name===row.table)||[];
@@ -7947,20 +7947,23 @@ export function buildCatalogFromTree({ sha, treeSha = null, rawLsTree = null, tr
         if(tables[0].schema!=='public'){emit('unresolved','nonpublic-schema-not-proven',identity);continue;}
         const matches=ddl.columns.filter(c=>c.tableIdentity===identity&&c.column===column);
         if(matches.length!==1||!matches[0].latestExplicitDeclaration){emit('unresolved',matches[0]?.reason||'no-explicit-migration-column',identity);continue;}
-        emit('unique-migration-declaration',null,identity,matches[0].latestExplicitDeclaration);continue;
+        emit('unique-migration-declaration',null,identity,matches[0].latestExplicitDeclaration,matches[0].shapeEvidence);continue;
       }
       // A Git-only/bootstrap declaration is additional static evidence, never standard migration/application proof.
       const bt=ddl.bootstrapTables.filter(t=>t.name===row.table);
       if(bt.length!==1||bt[0].tableIdentity!=='public.'+row.table||ddl.bootstrapIssues.length){emit('unresolved',bt.length>1?'ambiguous-bootstrap-table-declaration':'no-unique-table-declaration');continue;}
-      const matches=ddl.bootstrap.filter(c=>c.tableIdentity===bt[0].tableIdentity&&c.column===column);
-      if(matches.length!==1||matches[0].kind!=='declare'){emit('unresolved','no-unique-bootstrap-column',bt[0].tableIdentity);continue;}
-      emit('bootstrap-only-declaration',null,bt[0].tableIdentity,matches[0]);
+      const matches=ddl.bootstrap.filter(c=>c.tableIdentity===bt[0].tableIdentity&&c.column===column),declares=matches.filter(c=>c.kind==='declare');
+      if(declares.length!==1||matches.some(c=>c.kind==='drop')){emit('unresolved','no-unique-bootstrap-column',bt[0].tableIdentity);continue;}
+      // Bootstrap sequence is separate, never a proof of live schema or migration application.
+      const shape=ddl.shapeIssues?.some(e=>e.origin?.endsWith('bootstrap'))?null:explicitColumnShapeEvidence(matches.slice(matches.indexOf(declares[0])));
+      emit('bootstrap-only-declaration',null,bt[0].tableIdentity,declares[0],shape);
     }
   }
   const linkCounts=Object.create(null),linkReasons=Object.create(null);
   for(const r of columnLinks){linkCounts[r.status]=(linkCounts[r.status]||0)+1;if(r.reason)linkReasons[r.reason]=(linkReasons[r.reason]||0)+1;}
   const columnLinkLedger={scope:'proven-client-static-column-to-explicit-ddl-candidates',databaseState:'not-verified',coverageComplete:false,
-    referenceCount:columnLinks.length,byStatus:Object.fromEntries(Object.entries(linkCounts)),unresolvedByReason:Object.fromEntries(Object.entries(linkReasons)),links:columnLinks};
+    referenceCount:columnLinks.length,shapeOrderComparable:ddl?.shapeOrderComparable===true,shapeEvidenceCount:columnLinks.filter(r=>r.shapeEvidence).length,
+    byStatus:Object.fromEntries(Object.entries(linkCounts)),unresolvedByReason:Object.fromEntries(Object.entries(linkReasons)),links:columnLinks};
   return {
     formatVersion: CATALOG_FORMAT_VERSION,
     sha,
@@ -8115,6 +8118,15 @@ function runSelfTests() {
     assert.equal(linked.links.find(r=>r.table==='legacy').definition.origin,'git-only-bootstrap');
     assert.equal(linked.links.find(r=>r.column==='missing').reason,'no-explicit-migration-column');
     assert.equal(linked.databaseState,'not-verified');
+    assert.equal(linked.shapeEvidenceCount,3);assert.equal(linked.shapeOrderComparable,true);
+    const altered=buildSyntheticCatalog({...testFiles,[migration]:testFiles[migration]+' ALTER TABLE public.jobs ALTER COLUMN id SET DEFAULT gen_random_uuid();'}).columnLinkLedger;
+    const beforeId=linked.links.find(r=>r.table==='jobs'&&r.column==='id'),afterId=altered.links.find(r=>r.table==='jobs'&&r.column==='id');
+    assert.equal(afterId.status,'unique-migration-declaration');assert.equal(afterId.shapeEvidence.witnesses.length,2);
+    assert.notEqual(afterId.shapeEvidence.signature,beforeId.shapeEvidence.signature);
+    assert.equal(afterId.shapeEvidence.witnesses[1].action,'set-default');assert.equal(altered.referenceCount,linked.referenceCount);
+    const bootAltered=buildSyntheticCatalog({...testFiles,[boot]:testFiles[boot]+' ALTER TABLE public.legacy ALTER COLUMN id SET DEFAULT gen_random_uuid();'}).columnLinkLedger;
+    assert.equal(bootAltered.links.find(r=>r.table==='legacy').status,'bootstrap-only-declaration');
+    assert.equal(bootAltered.links.find(r=>r.table==='legacy').shapeEvidence.witnesses.length,2);
     // CI compares a Git catalogue rebuilt in memory with its serialized JSON. Keep plain-object parity.
     assert.deepEqual(linked,JSON.parse(JSON.stringify(linked)));
     const ambiguous=buildSyntheticCatalog({...testFiles,[migration]:testFiles[migration]+' CREATE TABLE jobs (id uuid);'}).columnLinkLedger;

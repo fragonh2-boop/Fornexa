@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
+import { createHash } from 'node:crypto';
 import { buildGitCatalog, computeAnalyzerRulesDigest } from './context-catalog.mjs';
 import { plan as v7BudgetPlan } from './context-budget.mjs';
 import { CATALOG_FORMAT_VERSION, TOOL_VERSION } from './context-relations.mjs';
@@ -378,7 +379,7 @@ function readColumnLedger(catalog) {
         !ident(r.operation)||!linkStatuses.has(r.status))return {invalid:true};
     if(r.candidateEvidence!==undefined){
       if(r.status!=='unresolved'||!Array.isArray(r.candidateEvidence)||!r.candidateEvidence.length||
-        r.candidateEvidence.some(e=>!validPoint(e)||!Number.isSafeInteger(e.clauseIndex)||e.clauseIndex<0||
+        r.candidateEvidence.some(e=>!validPoint(e)||!Number.isSafeInteger(e.clauseIndex)||e.clauseIndex<0||e.definitionDigest!==undefined&&!/^[a-f0-9]{64}$/.test(e.definitionDigest)||e.conditional!==undefined&&typeof e.conditional!=='boolean'||
           !['create-table','add-column','rename-column'].includes(e.form)||
           !['standard-migration','empty-db-bootstrap','git-only-bootstrap'].includes(e.origin)||
           (e.origin==='standard-migration'?!/^supabase\/migrations\/(?:\d{8}|\d{14})_[^/]+\.sql$/.test(e.path):
@@ -388,11 +389,23 @@ function readColumnLedger(catalog) {
             e.qualification!=='qualified'||!(/^[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*$/.test(e.tableIdentity||''))||e.tableIdentity.split('.')[1]!==r.table))||
         new Set(r.candidateEvidence.map(e=>JSON.stringify([e.path,e.blob,e.line,e.clauseIndex,e.tableIdentity]))).size!==r.candidateEvidence.length)return {invalid:true};
     }
+    if(r.shapeEvidence!==undefined){
+      const shape=r.shapeEvidence,ws=shape?.witnesses;
+      if(r.status==='unresolved'||!shape||shape.scope!=='explicit-column-shape-ddl'||shape.databaseState!=='not-verified'||
+        !/^[a-f0-9]{64}$/.test(shape.signature||'')||!Array.isArray(ws)||!ws.length||ws[0]?.kind!=='declare'||
+        ws.some((e,i)=>!validPoint(e)||!/^[a-f0-9]{64}$/.test(e.definitionDigest||'')||e.conditional!==undefined&&typeof e.conditional!=='boolean'||
+          !['standard-migration','empty-db-bootstrap','git-only-bootstrap'].includes(e.origin)||
+          (i===0?!['create-table','add-column'].includes(e.form):e.kind!=='shape-mutation'||e.form!=='alter-column'||
+            !['set-default','drop-default','set-not-null','drop-not-null','change-type'].includes(e.action)))||
+        ws[0].path!==r.definition?.path||ws[0].blob!==r.definition?.blob||ws[0].line!==r.definition?.line||ws[0].origin!==r.definition?.origin||
+        createHash('sha256').update(JSON.stringify(ws.map(e=>[e.kind,e.form,e.origin,e.conditional??null,e.action??null,e.definitionDigest])),'utf8').digest('hex')!==shape.signature)return {invalid:true};
+    }
     if(r.status==='unresolved'){if(typeof r.reason!=='string'||r.definition)return {invalid:true};}
     else if(!validPoint(r.definition)||!/^public\.[a-z_][a-z0-9_]*$/.test(r.tableIdentity||'')||
       r.status==='unique-migration-declaration'&&r.definition.origin!=='standard-migration'||
       r.status==='bootstrap-only-declaration'&&!['git-only-bootstrap','empty-db-bootstrap'].includes(r.definition.origin))return {invalid:true};
   }
+  if(x.shapeEvidenceCount!==undefined&&(typeof x.shapeOrderComparable!=='boolean'||x.shapeEvidenceCount!==x.links.filter(r=>r.shapeEvidence).length))return {invalid:true};
   if(u.status==='factory-unverified'&&u.withheldCount>0)return {invalid:true};
   const validFactory=kind=>{
     const f=u.factoryEvidenceByKind?.[kind],path=kind==='admin'?'lib/supabase-admin.ts':kind==='ssr'?'lib/supabase/server.ts':null;
@@ -409,7 +422,7 @@ function readColumnLedger(catalog) {
   }
   for(const r of x.links){const k=key(r,r.column),n=counts.get(k)||0;if(!n)return {invalid:true};if(n===1)counts.delete(k);else counts.set(k,n-1);}
   if(counts.size)return {invalid:true};
-  return {links:x.links,observations:u.observations};
+  return {links:x.links,observations:u.observations,shapeOrderComparable:x.shapeOrderComparable};
 }
 function scopedColumn(catalog,row,module){
   if(!module)return true;
@@ -417,12 +430,12 @@ function scopedColumn(catalog,row,module){
 }
 function compactColumnRef(r){
   return {column:r.column,status:r.status,...(r.reason?{reason:r.reason}:{}),...(r.tableIdentity?{tableIdentity:r.tableIdentity}:{}),
-    ...(r.definition?{definition:r.definition}:{}),...(r.candidateEvidence?{candidateEvidence:r.candidateEvidence}:{})};
+    ...(r.definition?{definition:r.definition}:{}),...(r.candidateEvidence?{candidateEvidence:r.candidateEvidence}:{}),...(r.shapeEvidence?{shapeEvidence:r.shapeEvidence}:{})};
 }
 function relevantColumnEvidence(catalog,diffByPath,targetModule){
   const read=readColumnLedger(catalog);if(!read)return null;
   if(read.invalid)return {status:'invalid-evidence',referenceCount:0,standardCount:0,bootstrapCount:0,unresolvedCount:0,diagnosticCount:0,rows:[]};
-  const affected=r=>(diffByPath.has(r.path)||r.definition&&diffByPath.has(r.definition.path)||(r.candidateEvidence||[]).some(e=>diffByPath.has(e.path))||(r.callEvidence||[]).some(c=>diffByPath.has(c.path)||c.objectProvider&&diffByPath.has(c.objectProvider.path)||(c.forwarding||[]).some(f=>diffByPath.has(f.path))))&&scopedColumn(catalog,r,targetModule);
+  const affected=r=>(diffByPath.has(r.path)||r.definition&&diffByPath.has(r.definition.path)||(r.candidateEvidence||[]).some(e=>diffByPath.has(e.path))||(r.shapeEvidence?.witnesses||[]).some(e=>diffByPath.has(e.path))||(r.callEvidence||[]).some(c=>diffByPath.has(c.path)||c.objectProvider&&diffByPath.has(c.objectProvider.path)||(c.forwarding||[]).some(f=>diffByPath.has(f.path))))&&scopedColumn(catalog,r,targetModule);
   const links=read.links.filter(affected),diagnostics=read.observations.filter(r=>r.status==='diagnostic-only'&&affected(r));
   if(!links.length&&!diagnostics.length)return null;
   const groups=new Map();
@@ -441,6 +454,8 @@ function compareColumnEvidence(base,head,diffEntries,targetModule=null) {
   const b=readColumnLedger(base),h=readColumnLedger(head);if(!b&&!h)return null;
   const fail=reason=>({status:'incomparable',reason,contracts:[]});
   if(!b||!h||b.invalid||h.invalid)return fail('invalid-or-unavailable-column-ledger');
+  const shapeComparisonStatus=b.shapeOrderComparable===undefined&&h.shapeOrderComparable===undefined?'not-available':
+    b.shapeOrderComparable===true&&h.shapeOrderComparable===true?'comparable':'incomparable';
   const group=rows=>{
     const groups=new Map();
     for(const r of rows){
@@ -455,7 +470,7 @@ function compareColumnEvidence(base,head,diffEntries,targetModule=null) {
   for(const key of new Set([...bGroups.keys(),...hGroups.keys()])){
     const before=bGroups.get(key)||[],after=hGroups.get(key)||[],r=before[0]??after[0];
     if(!scopedColumn(before.length?base:head,r,targetModule))continue;
-    const changedEvidence=[...new Set([...before,...after].flatMap(x=>[x.path,...(x.definition?[x.definition.path]:[]),...(x.candidateEvidence||[]).map(e=>e.path),...(x.callEvidence||[]).flatMap(c=>[c.path,...(c.objectProvider?[c.objectProvider.path]:[]),...(c.forwarding||[]).map(f=>f.path)])]))].filter(p=>diff.has(p)).sort();
+    const changedEvidence=[...new Set([...before,...after].flatMap(x=>[x.path,...(x.definition?[x.definition.path]:[]),...(x.candidateEvidence||[]).map(e=>e.path),...(x.shapeEvidence?.witnesses||[]).map(e=>e.path),...(x.callEvidence||[]).flatMap(c=>[c.path,...(c.objectProvider?[c.objectProvider.path]:[]),...(c.forwarding||[]).map(f=>f.path)])]))].filter(p=>diff.has(p)).sort();
     if(!changedEvidence.length)continue;
     const lostReferences=Math.max(0,before.length-after.length),lostMigration=Math.max(0,count(before,'unique-migration-declaration')-count(after,'unique-migration-declaration')),
       lostBootstrap=Math.max(0,count(before,'bootstrap-only-declaration')-count(after,'bootstrap-only-declaration')),
@@ -477,11 +492,19 @@ function compareColumnEvidence(base,head,diffEntries,targetModule=null) {
     const beforeCandidates=candidateCounts(before),afterCandidates=candidateCounts(after);
     const lostAmbiguousCandidateWitnesses=after.some(x=>x.status==='unresolved')?
       [...beforeCandidates].reduce((n,[k,v])=>n+Math.max(0,v-(afterCandidates.get(k)||0)),0):0;
-    if(!lostReferences&&!lostMigration&&!lostBootstrap&&!newUnresolved&&!lostParameterProofVariants&&!lostAmbiguousCandidateWitnesses)continue;
+    const oldShapes=new Set(before.flatMap(r=>r.shapeEvidence?[r.shapeEvidence.signature]:[])),newShapes=new Set(after.flatMap(r=>r.shapeEvidence?[r.shapeEvidence.signature]:[]));
+    const changedShapeEvidence=shapeComparisonStatus==='comparable'&&oldShapes.size&&newShapes.size&&
+      (oldShapes.size!==newShapes.size||[...oldShapes].some(x=>!newShapes.has(x)))?1:0;
+    const lostShapeEvidence=shapeComparisonStatus==='comparable'?Math.max(0,before.filter(r=>r.shapeEvidence).length-after.filter(r=>r.shapeEvidence).length):0;
+    const candidateShapes=arr=>new Set(arr.filter(x=>x.status==='unresolved').flatMap(x=>(x.candidateEvidence||[]).filter(e=>e.definitionDigest).map(e=>JSON.stringify([e.tableIdentity,e.origin,e.qualification,e.form,e.definitionDigest,e.conditional??null]))));
+    const oldCandidateShapes=candidateShapes(before),newCandidateShapes=candidateShapes(after);
+    const changedAmbiguousCandidateShapes=after.some(x=>x.status==='unresolved')&&oldCandidateShapes.size&&newCandidateShapes.size&&
+      (oldCandidateShapes.size!==newCandidateShapes.size||[...oldCandidateShapes].some(x=>!newCandidateShapes.has(x)))?1:0;
+    if(!lostReferences&&!lostMigration&&!lostBootstrap&&!newUnresolved&&!lostParameterProofVariants&&!changedShapeEvidence&&!lostShapeEvidence&&!lostAmbiguousCandidateWitnesses&&!changedAmbiguousCandidateShapes)continue;
     const evidence=arr=>arr.map(x=>({path:x.path,blob:x.blob,line:x.line,fromLine:x.fromLine,tableLiteralLine:x.tableLiteralLine,origin:x.origin,
       ...(['proven-parameter-call','proven-object-parameter-call'].includes(x.origin)?{parameterLine:x.parameterLine,functionLine:x.functionLine,...(x.propertyKey?{propertyKey:x.propertyKey,destructureLine:x.destructureLine}:{}),callEvidence:x.callEvidence}:{clientBindingLine:x.clientBindingLine,factoryImportLine:x.factoryImportLine}),
       ...(x.columnLiteralLine?{columnLiteralLine:x.columnLiteralLine}:{}),...(x.tupleEvidence?{tupleEvidence:x.tupleEvidence}:{}),clientKind:x.clientKind,...compactColumnRef(x)})).sort((a,b)=>a.line-b.line);
-    rows.push({path:r.path,table:r.table,column:r.column,operation:r.operation,clientKind:r.clientKind,origin:r.origin,lostReferences,lostMigration,lostBootstrap,newUnresolved,lostParameterProofVariants,lostAmbiguousCandidateWitnesses,
+    rows.push({path:r.path,table:r.table,column:r.column,operation:r.operation,clientKind:r.clientKind,origin:r.origin,lostReferences,lostMigration,lostBootstrap,newUnresolved,lostParameterProofVariants,lostAmbiguousCandidateWitnesses,changedAmbiguousCandidateShapes,changedShapeEvidence,lostShapeEvidence,
       changedEvidence,baseEvidence:evidence(before),headEvidence:evidence(after)});
   }
   rows.sort((a,b)=>a.path.localeCompare(b.path)||a.table.localeCompare(b.table)||a.column.localeCompare(b.column)||a.operation.localeCompare(b.operation));
@@ -536,7 +559,7 @@ function compareAccessGuardEvidence(base,head,diffEntries,targetModule=null){
       changedEvidence,baseEvidence:compact(old),headEvidence:compact(next)});
   }
   rows.sort((a,b)=>a.id.localeCompare(b.id));
-  return {status:'comparable',reason:null,contracts:rows};
+  return {status:'comparable',reason:null,shapeComparisonStatus,contracts:rows};
 }
 
 function compareBootstrapEvidence(base,head,diffEntries,targetModule=null) {
@@ -1009,7 +1032,11 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
         lostReferences:columnComparisonRows.reduce((n,r)=>n+r.lostReferences,0),lostMigration:columnComparisonRows.reduce((n,r)=>n+r.lostMigration,0),
         lostBootstrap:columnComparisonRows.reduce((n,r)=>n+r.lostBootstrap,0),newUnresolved:columnComparisonRows.reduce((n,r)=>n+r.newUnresolved,0),
         lostParameterProofVariants:columnComparisonRows.reduce((n,r)=>n+r.lostParameterProofVariants,0),
+        shapeComparisonStatus:columnComparison.shapeComparisonStatus??'not-available',
+        changedShapeEvidence:columnComparisonRows.reduce((n,r)=>n+(r.changedShapeEvidence??0),0),
+        lostShapeEvidence:columnComparisonRows.reduce((n,r)=>n+(r.lostShapeEvidence??0),0),
         lostAmbiguousCandidateWitnesses:columnComparisonRows.reduce((n,r)=>n+(r.lostAmbiguousCandidateWitnesses??0),0),
+        changedAmbiguousCandidateShapes:columnComparisonRows.reduce((n,r)=>n+(r.changedAmbiguousCandidateShapes??0),0),
         omittedEvidenceCount:columnComparisonRows.length-selectedColumnComparisonRows.length,evidence:selectedColumnComparisonRows,
       }}:{}),
       ...(sqlDeclarationComparison?{sqlDeclarationComparison:{
@@ -1047,7 +1074,7 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
       items,
       relations: rels,
       omitted: omittedList,
-      degraded: Boolean(accessGuardComparison&&(accessGuardComparison.status!=='comparable'||accessGuardRows.length>selectedAccessGuardRows.length)) || Boolean(bootstrapComparison&&(bootstrapComparison.status!=='comparable'||bootstrapRows.length>selectedBootstrapRows.length)) || Boolean(columnEvidence&&(columnEvidence.status!=='static-candidates-only'||columnEvidence.referenceCount>selectedColumnRows.reduce((n,r)=>n+r.columns.length,0))) || Boolean(columnComparison&&(columnComparison.status!=='comparable'||columnComparisonRows.length>selectedColumnComparisonRows.length)) || Boolean(sqlDeclarationComparison&&(sqlDeclarationComparison.status!=='comparable'||sqlDeclEvidenceRows.length>selectedSqlDeclRows.length)) || Boolean(harnessComparison&&(harnessComparison.status!=='comparable'||harnessRows.length>selectedHarnessRows.length)) || Boolean(httpComparison&&(httpComparison.status==='incomparable'||httpRows.length>selectedHttpRows.length)) || Boolean(dataComparison&&(dataComparison.status!=='comparable'||dataComparison.sqlStatus==='incomparable'||dataRows.length>selectedDataRows.length)) || Boolean(lineage&&(lineage.status!=='explicit-order-only'||lineage.deletedMigrationCountRequiringBase>0||lineage.unmatchedRpcNameCount>0||lineage.rows.length>selectedLineageRows.length)) || contractComparison?.status === 'incomparable' || lossRows.length > selectedLossRows.length || omittedList.length > 0 || (status === 'candidate-only' && rels.length < allRelevantRels.filter(r => {
+      degraded: Boolean(accessGuardComparison&&(accessGuardComparison.status!=='comparable'||accessGuardRows.length>selectedAccessGuardRows.length)) || Boolean(bootstrapComparison&&(bootstrapComparison.status!=='comparable'||bootstrapRows.length>selectedBootstrapRows.length)) || Boolean(columnEvidence&&(columnEvidence.status!=='static-candidates-only'||columnEvidence.referenceCount>selectedColumnRows.reduce((n,r)=>n+r.columns.length,0))) || Boolean(columnComparison&&(columnComparison.status!=='comparable'||columnComparison.shapeComparisonStatus==='incomparable'||columnComparisonRows.length>selectedColumnComparisonRows.length)) || Boolean(sqlDeclarationComparison&&(sqlDeclarationComparison.status!=='comparable'||sqlDeclEvidenceRows.length>selectedSqlDeclRows.length)) || Boolean(harnessComparison&&(harnessComparison.status!=='comparable'||harnessRows.length>selectedHarnessRows.length)) || Boolean(httpComparison&&(httpComparison.status==='incomparable'||httpRows.length>selectedHttpRows.length)) || Boolean(dataComparison&&(dataComparison.status!=='comparable'||dataComparison.sqlStatus==='incomparable'||dataRows.length>selectedDataRows.length)) || Boolean(lineage&&(lineage.status!=='explicit-order-only'||lineage.deletedMigrationCountRequiringBase>0||lineage.unmatchedRpcNameCount>0||lineage.rows.length>selectedLineageRows.length)) || contractComparison?.status === 'incomparable' || lossRows.length > selectedLossRows.length || omittedList.length > 0 || (status === 'candidate-only' && rels.length < allRelevantRels.filter(r => {
         const ids = new Set(items.map(i => i.id));
         return ids.has(r.from) && ids.has(r.to);
       }).length),
@@ -1941,6 +1968,26 @@ function selfTest() {
     assert.equal(compareColumnEvidence(ambBase,make(headSha,[{...amb,candidateEvidence:[{...candidate,line:15},candidate2]}]),ambDiff).contracts.length,0);
     assert.equal(compareColumnEvidence(ambBase,make(headSha,[ref]),ambDiff).contracts.length,0);
     assert.equal(compareColumnEvidence(ambBase,make(headSha,[{...amb,candidateEvidence:[{...candidate,blob:'bad'}]}]),ambDiff).status,'incomparable');
+    const shapedAmb={...amb,candidateEvidence:[{...candidate,definitionDigest:'1'.repeat(64),conditional:true},{...candidate2,definitionDigest:'2'.repeat(64)}]};
+    const ambShapeChange=compareColumnEvidence(make(baseSha,[shapedAmb]),make(headSha,[{...shapedAmb,candidateEvidence:[{...shapedAmb.candidateEvidence[0],definitionDigest:'3'.repeat(64)},shapedAmb.candidateEvidence[1]]}]),ambDiff);
+    assert.equal(ambShapeChange.contracts.length,1);assert.equal(ambShapeChange.contracts[0].changedAmbiguousCandidateShapes,1);
+    assert.equal(ambShapeChange.contracts[0].lostAmbiguousCandidateWitnesses,0);
+    const mutation='supabase/migrations/20260102000000_jobs_shape.sql';
+    const makeShape=ws=>({scope:'explicit-column-shape-ddl',databaseState:'not-verified',signature:createHash('sha256').update(JSON.stringify(ws.map(e=>[e.kind,e.form,e.origin,e.conditional??null,e.action??null,e.definitionDigest])),'utf8').digest('hex'),witnesses:ws});
+    const declaration={...ref.definition,kind:'declare',form:'create-table',conditional:false,definitionDigest:'1'.repeat(64)};
+    const alteration={path:mutation,blob:'4'.repeat(40),line:10,origin:'standard-migration',kind:'shape-mutation',form:'alter-column',action:'drop-not-null',definitionDigest:'2'.repeat(64)};
+    const oldShape={...ref,shapeEvidence:makeShape([declaration])},newShape={...ref,shapeEvidence:makeShape([declaration,alteration])};
+    const shaped=(sha,rs,comparable=true)=>{const c=make(sha,rs);c.columnLinkLedger.shapeOrderComparable=comparable;c.columnLinkLedger.shapeEvidenceCount=rs.filter(r=>r.shapeEvidence).length;return c;};
+    const shapeBase=shaped(baseSha,[oldShape]),shapeHead=shaped(headSha,[newShape]),shapeDiff=[{path:mutation,status:'A'}];
+    const shapeChange=compareColumnEvidence(shapeBase,shapeHead,shapeDiff);
+    assert.equal(shapeChange.shapeComparisonStatus,'comparable');assert.equal(shapeChange.contracts.length,1);
+    assert.equal(shapeChange.contracts[0].changedShapeEvidence,1);assert.equal(shapeChange.contracts[0].lostMigration,0);
+    const shapePlan=planChange({catalog:shapeHead,baseSha,headSha,diffEntries:shapeDiff,budget:65536,contractComparison:{status:'comparable',contracts:[],columnComparison:shapeChange}});
+    assert.equal(shapePlan.manifest.columnComparison.changedShapeEvidence,1);
+    assert.equal(shapePlan.manifest.columnEvidence.evidence[0].columns[0].shapeEvidence.witnesses[1].path,mutation);
+    assert.equal(compareColumnEvidence(shapeHead,shaped(headSha,[{...newShape,shapeEvidence:makeShape([declaration,{...alteration,line:22}])}]),shapeDiff).contracts.length,0);
+    assert.equal(compareColumnEvidence(shapeBase,shaped(headSha,[{...oldShape,shapeEvidence:{...oldShape.shapeEvidence,signature:'3'.repeat(64)}}]),diff).status,'incomparable');
+    assert.equal(compareColumnEvidence(shapeBase,shaped(headSha,[ref],false),diff).shapeComparisonStatus,'incomparable');
     assert.equal(compareColumnEvidence(base,make(headSha,[{...ref,blob:'bad'}]),diff).status,'incomparable');
     const cc={status:'comparable',contracts:[],columnComparison:compare};
     const run=budget=>planChange({catalog:head,baseSha,headSha,diffEntries:diff,budget,contractComparison:cc});
