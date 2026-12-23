@@ -118,7 +118,7 @@ function compareDataEvidence(base,head,diffEntries,targetModule=null) {
   const selected=r=>{
     return r.rule==='R7 data'&&r.kind==='data'&&(
       (r.status==='mapped'&&(r.from.startsWith('bucket:')||r.to.startsWith('bucket:')))
-      ||(['mapped','partial'].includes(r.status)&&['supabase-rest-rpc','supabase-rest-rpc-dispatch'].includes(r.via))
+      ||(['mapped','partial'].includes(r.status)&&['supabase-rest-rpc','supabase-rest-rpc-dispatch','finite-table-list','finite-table-tuple','finite-table-local-call'].includes(r.via))
     );
   };
   const key=r=>JSON.stringify([r.from,r.to,r.rule,r.via??null,r.dispatchKey??null,
@@ -633,7 +633,7 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
       (r.rule === 'R14 native-entry' && r.kind === 'native-navigation')
       || (r.rule === 'R15 pwa-entry' && ['manifest-reference','pwa-start-navigation'].includes(r.kind))
       || (r.rule === 'R17 sql-trigger' && r.kind==='sql-trigger')
-    ) || ['mapped','partial'].includes(r.status)&&((r.rule==='R18 sql-fk'&&r.kind==='sql-foreign-key')||(r.rule==='R19 sql-bootstrap'&&r.kind==='sql-bootstrap'));
+    ) || ['mapped','partial'].includes(r.status)&&((r.rule==='R18 sql-fk'&&r.kind==='sql-foreign-key')||(r.rule==='R19 sql-bootstrap'&&r.kind==='sql-bootstrap')||(r.rule==='R7 data'&&r.kind==='data'&&['finite-table-list','finite-table-tuple','finite-table-local-call'].includes(r.via)));
     const ends = [byId.get(r.from),byId.get(r.to)];
     if (!allowed || ends.some(e => !e || e.area === 'demo' || e.kind === 'demo')
         || !ends.some(e=>normalScope.has(e.id))) return false;
@@ -829,6 +829,9 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
       ? {via:r.via,namedArguments:r.namedArguments} : {}),
     ...(r.rule==='R7 data'&&r.via==='supabase-rest-rpc-dispatch'&&typeof r.dispatchKey==='string'
       ? {via:r.via,dispatchKey:r.dispatchKey} : {}),
+    ...(r.rule==='R7 data'&&['finite-table-list','finite-table-tuple','finite-table-local-call'].includes(r.via)?{via:r.via}:{}),
+    ...(r.rule==='R10 nav'&&['redirect','permanentRedirect'].includes(r.via)?{via:r.via}:{}),
+    ...(r.rule==='R3 wrapper'&&r.kind==='call'?{method:r.method,hops:r.hops,...(r.conditionalMethod?{conditionalMethod:true}:{})}:{}),
     ...(r.rule==='R16 test-harness'&&r.kind==='test-harness'&&typeof r.via==='string'?{via:r.via}:{}),
     ...(r.rule==='R17 sql-trigger'&&r.kind==='sql-trigger'?{via:r.via,triggerIdentity:r.triggerIdentity,tableIdentity:r.tableIdentity,
       routineIdentity:r.routineIdentity,events:r.events,timing:r.timing,level:r.level,conditionPresent:r.conditionPresent}:{}),
@@ -838,7 +841,7 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
     ...(r.rule==='R19 sql-bootstrap'&&r.kind==='sql-bootstrap'?{via:r.via,origin:r.origin,...(r.tableIdentity?{tableIdentity:r.tableIdentity}:{})}:{}),
     evidence: r.evidence.map(ev => ({ path: ev.path, line: ev.line,
       ...(r.rule === 'R14 native-entry' || r.rule === 'R15 pwa-entry' ? { blob: ev.blob, role: ev.role } :
-          (r.rule === 'R16 test-harness' && r.kind === 'test-harness' || r.rule === 'R17 sql-trigger' && r.kind==='sql-trigger' || r.rule==='R18 sql-fk' && r.kind==='sql-foreign-key' || r.rule==='R19 sql-bootstrap'&&r.kind==='sql-bootstrap' || r.rule === 'R7 data' && (r.from.startsWith('bucket:') || r.to.startsWith('bucket:') || ['supabase-rest-rpc','supabase-rest-rpc-dispatch'].includes(r.via))) && SHA_RE.test(ev.blob || '')
+          (r.rule==='R10 nav'&&['redirect','permanentRedirect'].includes(r.via)||r.rule==='R3 wrapper'&&r.kind==='call'||r.rule === 'R16 test-harness' && r.kind === 'test-harness' || r.rule === 'R17 sql-trigger' && r.kind==='sql-trigger' || r.rule==='R18 sql-fk' && r.kind==='sql-foreign-key' || r.rule==='R19 sql-bootstrap'&&r.kind==='sql-bootstrap' || r.rule === 'R7 data' && (r.from.startsWith('bucket:') || r.to.startsWith('bucket:') || ['supabase-rest-rpc','supabase-rest-rpc-dispatch','finite-table-list','finite-table-tuple','finite-table-local-call'].includes(r.via))) && SHA_RE.test(ev.blob || '')
             ? { blob: ev.blob, ...(typeof ev.role === 'string' ? {role:ev.role} : {}) } : {}),
     })),
   });
@@ -1628,6 +1631,16 @@ function selfTest() {
     assert.ok(loss.baseEvidence.some(x=>x.path===lib&&x.role==='bucket-constant'));
     assert.equal(result.contracts.find(r=>r.to===rpc).lostMappedCount,0);
     assert.equal(result.contracts.find(r=>r.to===rpc).lostCandidateCount,1);
+    const table='table:jobs',factory='lib/supabase-admin.ts';
+    const finite={from:api,to:table,kind:'data',rule:'R7 data',status:'mapped',via:'finite-table-local-call',evidence:[ev(route,20),ev(route,10,'3'.repeat(40),'finite-table-literal'),ev(factory,9,'4'.repeat(40),'factory-return')]};
+    const finiteEntries=[...entries,entry(table,m1,'data','wms')];
+    const finiteBase={...base,entries:finiteEntries,relations:[finite]},finiteHead={...head,entries:finiteEntries,relations:[]};
+    const finiteLoss=run(finiteBase,finiteHead,[{path:factory,status:'M'}],'regulatory');
+    assert.equal(finiteLoss.contracts.length,1);assert.equal(finiteLoss.contracts[0].lostMappedCount,1);
+    assert.deepEqual(finiteLoss.contracts[0].changedEvidence,[factory]);
+    const finitePlan=planChange({catalog:finiteBase,baseSha:'c'.repeat(40),headSha:baseSha,diffEntries:[{path:route,status:'M'}],module:'regulatory',budget:65536});
+    const edge=finitePlan.manifest.relations.find(r=>r.via==='finite-table-local-call');
+    assert.ok(edge&&edge.evidence.some(e=>e.blob==='4'.repeat(40)&&e.role==='factory-return'));
     assert.equal(result.sqlStatus,'explicit-order-only');
     assert.equal(result.sqlChanges.length,1);
     assert.equal(result.sqlChanges[0].status,'latest-explicit-evidence-changed');

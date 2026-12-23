@@ -59,6 +59,9 @@ jobs:
             storage:r7.filter(r => r.from.startsWith('bucket:') || r.to.startsWith('bucket:')).length,
             restRpc:r7.filter(r => r.via === 'supabase-rest-rpc').length,
             telemetryRpc:r7.filter(r => r.via === 'supabase-rest-rpc-dispatch').length,
+            finiteTableList:r7.filter(r=>r.via==='finite-table-list').length,
+            finiteTableTuple:r7.filter(r=>r.via==='finite-table-tuple').length,
+            finiteTableLocalCall:r7.filter(r=>r.via==='finite-table-local-call').length,
             sqlDeclarations:sql?.declarationCount ?? null,sqlIdentities:sqlCount,
             sqlVersioned:versioned,sqlOpaque:sql?.opaqueStatements?.length ?? null,
             sqlExplicitOrderComparable:sql?.explicitOrderComparable ?? null};
