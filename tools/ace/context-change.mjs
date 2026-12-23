@@ -11,7 +11,7 @@ import { compareExplicitRlsInventory } from './context-sql-lineage-probe.mjs';
 import { buildGitCatalog, computeAnalyzerRulesDigest } from './context-catalog.mjs';
 import { ALIAS_FIXTURE_CONFIG } from './context-alias-provenance.mjs';
 import { plan as v7BudgetPlan } from './context-budget.mjs';
-import { CATALOG_FORMAT_VERSION, TOOL_VERSION } from './context-relations.mjs';
+import { CATALOG_FORMAT_VERSION, TOOL_VERSION, isKnownNonFetchPathKind } from './context-relations.mjs';
 import { nativeRootAlternative } from './context-qr-probe.mjs';
 
 const SHA_RE = /^[a-f0-9]{40}$/;
@@ -198,9 +198,7 @@ function compareHttpLedger(base,head,diffEntries,targetModule=null) {
       (!r.wrapperEvidence||validEv(r.wrapperEvidence))&&
       (!r.wrapperChainEvidence||(Array.isArray(r.wrapperChainEvidence)&&r.wrapperChainEvidence.length>0&&r.wrapperChainEvidence.every(e=>validEv(e)&&e.role==='wrapper-forward'&&(e.importLine===undefined||Number.isSafeInteger(e.importLine)&&e.importLine>0))))&&
       (!r.importEvidence||(validEv(r.importEvidence)&&r.importEvidence.path===r.path&&r.importEvidence.blob===r.blob))&&
-      (r.status!=='known-non-fetch'||(r.kind==='framework-path-variant'&&r.targetIds.length===0&&validEv(r.importEvidence)&&
-        ((r.reason==='next-navigation-path'&&['redirect','permanentRedirect'].includes(r.declaredOperation))||
-         (r.reason==='next-cache-invalidation'&&r.declaredOperation==='revalidatePath')))));
+      (r.status!=='known-non-fetch'||(r.targetIds.length===0&&validEv(r.importEvidence)&&isKnownNonFetchPathKind(r))));
   if(!good(b)||!good(h)){out.status='incomparable';out.reason='invalid-or-incompatible-http-ledger';return out;}
   const affected=new Set(diffEntries.map(x=>x.path)),bidx=new Map(base.entries.map(e=>[e.id,e])),hidx=new Map(head.entries.map(e=>[e.id,e]));
   const sourceScope=(r,idx)=>{
@@ -1841,6 +1839,11 @@ function selfTest() {
     assert.equal(compareHttpLedger(make([row]),make([]),[{path:'other.ts',status:'M'}]).losses.length,0);
     assert.equal(compareHttpLedger(make([row]),make([]),diff,'mobile').losses.length,0);
     assert.equal(compareHttpLedger(make([]),make([non]),diff).newUnresolved.length,0);
+    const filePath={...non,kind:'builtin-file-path-variant',status:'known-non-fetch',reason:'node-fs-file-path',declaredModule:'node:fs',declaredOperation:'readFileSync',importEvidence:{path:source,line:1,blob:non.blob}};
+    const classified=compareHttpLedger(make([non]),make([filePath]),diff);
+    assert.equal(classified.status,'comparable');assert.equal(classified.losses.length,0);assert.equal(classified.newUnresolved.length,0);
+    assert.equal(compareHttpLedger(make([non]),make([{...filePath,declaredModule:'fake'}]),diff).status,'incomparable');
+    assert.equal(compareHttpLedger(make([row]),make([filePath]),diff).losses.length,1);
     assert.equal(compareHttpLedger(base,{...head,httpCallsiteLedger:{...head.httpCallsiteLedger,invalidObservationCount:1}},diff).status,'incomparable');
     assert.equal(compareHttpLedger(base,{...head,httpCallsiteLedger:undefined},diff).status,'not-available');
     const compare=compareNavigationAtRevisions({baseSha,headSha,catalog:head,diffEntries:diff,build:({sha})=>sha===baseSha?base:head,digest:()=> '3'.repeat(16)});

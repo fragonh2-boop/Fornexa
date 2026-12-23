@@ -2612,15 +2612,23 @@ function externalFetchConstant(expr,ast,binder) {
   } catch {return null;}
   return {line:lineAt(ast,rec.initExpr)};
 }
-// A proven framework path operation is not an unproven fetch wrapper. Preserve
-// the observation and its import witness; navigation remains separate from HTTP.
-function frameworkPathImport(rec,call,parseDiagnostics) {
+// Proven framework and built-in file path operations are not fetch wrappers.
+// Preserve observations and import witnesses, without creating HTTP edges.
+const NODE_FS_PATH_OPERATIONS = new Set(['existsSync','unlinkSync','readFileSync','writeFileSync']);
+export function isKnownNonFetchPathKind(row) {
+  return (row.kind==='framework-path-variant'&&((row.reason==='next-navigation-path'&&['redirect','permanentRedirect'].includes(row.declaredOperation))||
+    (row.reason==='next-cache-invalidation'&&row.declaredOperation==='revalidatePath')))||
+    (row.kind==='builtin-file-path-variant'&&row.reason==='node-fs-file-path'&&row.declaredModule==='node:fs'&&NODE_FS_PATH_OPERATIONS.has(row.declaredOperation));
+}
+function knownNonFetchPathImport(rec,call,parseDiagnostics) {
   if(parseDiagnostics!==0||call.questionDotToken||rec?.kind!=='import'||rec.reassigned||
     !ts.isImportSpecifier(rec.declNode)||rec.declNode.isTypeOnly||rec.declNode.parent.parent.isTypeOnly)return null;
   if(rec.spec==='next/navigation'&&['redirect','permanentRedirect'].includes(rec.importedName))
     return {reason:'next-navigation-path',operation:rec.importedName,importLine:rec.line};
   if(rec.spec==='next/cache'&&rec.importedName==='revalidatePath')
     return {reason:'next-cache-invalidation',operation:rec.importedName,importLine:rec.line};
+  if(rec.spec==='node:fs'&&NODE_FS_PATH_OPERATIONS.has(rec.importedName))
+    return {kind:'builtin-file-path-variant',reason:'node-fs-file-path',module:'node:fs',operation:rec.importedName,importLine:rec.line};
   return null;
 }
 function explicitWrapperPathVariant(v) {
@@ -3871,7 +3879,7 @@ function extractTsFileFacts(filePath, source, tsPathsSet) {
             telemetryRpcCalls.push({key:node.arguments[0].text,line:callLine,importLine:calleeRec.line,owner:scopeName||'__module__'});
           }
           const callee = node.expression.text;
-          const nonFetch=frameworkPathImport(calleeRec,node,graphInfo.parseDiagnostics);
+          const nonFetch=knownNonFetchPathImport(calleeRec,node,graphInfo.parseDiagnostics);
           const arg0 = node.arguments[0];
           const variants = extractRouteVariants(arg0, scopeRouteLookup, scannerImportedMap, ast);
           for (const v of variants) {
@@ -3960,7 +3968,7 @@ function extractTsFileFacts(filePath, source, tsPathsSet) {
       }
 
       const frameworkPath=ts.isIdentifier(node.expression)?
-        frameworkPathImport(binder.resolveRef(node.expression),node,graphInfo.parseDiagnostics):null;
+        knownNonFetchPathImport(binder.resolveRef(node.expression),node,graphInfo.parseDiagnostics):null;
       const isRedirectCall=frameworkPath?.reason==='next-navigation-path';
       const isRouterCall = ts.isPropertyAccessExpression(node.expression) &&
         ts.isIdentifier(node.expression.name) &&
@@ -6080,9 +6088,7 @@ export function summarizeHttpObservations(rows) {
   const valid=rows.filter(r=>validEvidence(r)&&(!r.wrapperEvidence||validEvidence(r.wrapperEvidence))&&
     (!r.wrapperChainEvidence||(Array.isArray(r.wrapperChainEvidence)&&r.wrapperChainEvidence.length>0&&r.wrapperChainEvidence.every(e=>validEvidence(e)&&e.role==='wrapper-forward'&&(e.importLine===undefined||Number.isSafeInteger(e.importLine)&&e.importLine>0))))&&
     (!r.importEvidence||(validEvidence(r.importEvidence)&&r.importEvidence.path===r.path&&r.importEvidence.blob===r.blob))&&
-    (r.status!=='known-non-fetch'||(r.kind==='framework-path-variant'&&r.targetIds?.length===0&&validEvidence(r.importEvidence)&&
-      ((r.reason==='next-navigation-path'&&['redirect','permanentRedirect'].includes(r.declaredOperation))||
-       (r.reason==='next-cache-invalidation'&&r.declaredOperation==='revalidatePath'))))&&
+    (r.status!=='known-non-fetch'||(r.targetIds?.length===0&&validEvidence(r.importEvidence)&&isKnownNonFetchPathKind(r)))&&
     (!r.evidenceLines||(Array.isArray(r.evidenceLines)&&r.evidenceLines.every(line=>Number.isSafeInteger(line)&&line>0))));
   valid.sort((a,b)=>a.path.localeCompare(b.path)||a.line-b.line||JSON.stringify(a).localeCompare(JSON.stringify(b)));
   const byStatus={},byReason={},byScope={},byKind={};
@@ -6519,8 +6525,8 @@ export function relate(entries, analysesInput, { nativeNavigation = null, pwa = 
         const row={sourceScope:observationScope,path:p,blob:facts.blob,line:wc.line,kind:'wrapper-candidate',targetPath:wc.route,
           sourceIds:[...fromIds].sort(),targetIds:[],...(wc.bindingProven?{importEvidence:{path:p,blob:facts.blob,line:wc.calleeImportLine}}:{})};
         if(wc.nonFetch){
-          httpObservations.push({...row,kind:'framework-path-variant',status:'known-non-fetch',reason:wc.nonFetch.reason,
-            declaredOperation:wc.nonFetch.operation,importEvidence:{path:p,blob:facts.blob,line:wc.nonFetch.importLine}});
+          httpObservations.push({...row,kind:wc.nonFetch.kind??'framework-path-variant',status:'known-non-fetch',reason:wc.nonFetch.reason,
+            declaredOperation:wc.nonFetch.operation,...(wc.nonFetch.module?{declaredModule:wc.nonFetch.module}:{}),importEvidence:{path:p,blob:facts.blob,line:wc.nonFetch.importLine}});
           continue;
         }
         if (!fromIds.length) {httpObservations.push({...row,status:'unproven-wrapper',reason:'missing-source-entry'});continue;}
@@ -8870,6 +8876,33 @@ function runSelfTests() {
     assert.deepEqual(nav.find(r=>r.to==='api:GET /api/example').evidence.map(e=>e.line),[6,1]);
     const invalid=summarizeHttpObservations([{...known[0],importEvidence:{...known[0].importEvidence,blob:'0'.repeat(40)}}]);
     assert.equal(invalid.invalidObservationCount,1);
+  }
+
+  // Built-in file paths, even when they resemble API paths, are not HTTP.
+  {
+    const source='lib/fs-path-proof.ts',target='app/api/example/route.ts',other='lib/fake-fs.ts';
+    const c=buildSyntheticCatalog({
+      [target]:'export async function GET(){return Response.json({});}',
+      [other]:'export function readFileSync(path:string){return fetch(path);}',
+      [source]:[
+        'import {existsSync as exists, unlinkSync as remove, readFileSync as read, writeFileSync as write, statSync as unknown, readFileSync as altered} from "node:fs";',
+        'import type {readFileSync as typeOnly} from "node:fs";',
+        'import {readFileSync as fake} from "@/lib/fake-fs";',
+        'export function run(){exists("/api/example");remove("/api/example");read("/api/example","utf8");write("/api/example","data");',
+        'unknown("/api/example");read?.("/api/example");typeOnly("/api/example");altered=fake;altered("/api/example");return fake("/api/example");}',
+        'export function shadow(read:any){read("/api/example");}',
+      ].join('\n'),
+    });
+    const rows=c.httpCallsiteLedger.observations.filter(r=>r.path===source);
+    const known=rows.filter(r=>r.status==='known-non-fetch');
+    assert.deepEqual(known.map(r=>r.declaredOperation).sort(),['existsSync','readFileSync','unlinkSync','writeFileSync']);
+    assert.ok(known.every(r=>r.kind==='builtin-file-path-variant'&&r.declaredModule==='node:fs'&&r.reason==='node-fs-file-path'&&r.targetIds.length===0&&r.importEvidence.line===1&&r.importEvidence.blob===r.blob));
+    assert.equal(c.httpCallsiteLedger.invalidObservationCount,0);
+    assert.ok(rows.some(r=>r.status==='mapped'&&r.kind==='wrapper-fetch-variant'&&r.targetIds.includes('api:GET /api/example')));
+    assert.ok(rows.some(r=>r.status==='unproven-wrapper'&&r.reason==='wrapper-binding-unproven'));
+    for(const bad of [{...known[0],declaredModule:'fake-fs'},{...known[0],declaredOperation:'statSync'},{...known[0],targetIds:['api:GET /api/example']},{...known[0],importEvidence:undefined}])assert.equal(summarizeHttpObservations([bad]).invalidObservationCount,1);
+    const broken=buildSyntheticCatalog({[source]:'import {readFileSync as read} from "node:fs"; read("/api/example"); const = ;'});
+    assert.equal(broken.httpCallsiteLedger.observations.filter(r=>r.status==='known-non-fetch').length,0);
   }
 
   // Ledger of observed variants: ties and method mismatches are not resolved callers.
