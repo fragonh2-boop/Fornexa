@@ -23,6 +23,13 @@ export const memorandumCommitCoverage = 691;
 
 export const memorandumPending: MemorandumPending[] = [
   {
+    area: "Técnico",
+    title: "Autenticación — destinos internos de retorno",
+    summary: "Candidatura para unificar la validación del retorno de autenticación con la comprobación de destinos internos ya existente. Se conservan el intercambio de sesión, las cookies, la recuperación y el primer acceso. Pendiente de validación e integración.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
     area: "Funcional",
     title: "CMR — coherencia de los campos obligatorios",
     summary: "Candidatura para que la pantalla y el servidor apliquen la misma comprobación de campos obligatorios: los espacios en blanco no completan un campo. Se mantienen los requisitos de expedición, cliente y ADR y los controles de emisión; no se añaden reglas de negocio ni cambios de datos. Pendiente de validación e integración.",
