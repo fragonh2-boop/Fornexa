@@ -3727,6 +3727,9 @@ function extractTsFileFacts(filePath, source, tsPathsSet) {
                 calleeSpec: calleeRec.spec,
                 calleeImportedName: calleeRec.importedName,
                 ...(nonFetch?{nonFetch}:{}),
+                calleeImportLine:calleeRec.line,
+                bindingProven:graphInfo.parseDiagnostics===0&&!calleeRec.reassigned&&!node.questionDotToken&&
+                  ts.isImportSpecifier(calleeRec.declNode)&&!calleeRec.declNode.isTypeOnly&&!calleeRec.declNode.parent.parent.isTypeOnly,
                 route: v.staticPath,
                 segments: v.segments,
                 line: callLine,
@@ -4037,6 +4040,7 @@ function analyzeWrapperFunction(name, fnNode, fnLine, ast, wrappers, binder = nu
   if (!ts.isIdentifier(p0)) return;
   const p0Name = p0.text;
   const p0Decl = binder ? binder.getDecl(fnNode.parameters[0]) : null;
+  if(!p0Decl||p0Decl.reassigned||p0Decl.urlMutated||p0Decl.propMutated)return;
   const directFetches = [];
   const delegates = [];
   function walk(node) {
@@ -4047,14 +4051,20 @@ function analyzeWrapperFunction(name, fnNode, fnLine, ast, wrappers, binder = nu
         p0Decl ? binder.resolveRef(a0) === p0Decl : a0.text === p0Name
       );
       if (sameParam0) {
-        if (ts.isIdentifier(node.expression) && node.expression.text === 'fetch' && (!binder || !binder.resolveRef(node.expression))) {
+        if (ts.isIdentifier(node.expression) && node.expression.text === 'fetch' && !node.questionDotToken&&!binder.resolveRef(node.expression)) {
           const m = getMethodVariantsFromFetchInit(node.arguments[1], ast, binder);
           directFetches.push({ line: lineAt(ast, node), methods: m.methods, methodLiteral: m.literal, conditionalMethod: Boolean(m.conditional) });
-        } else if (ts.isIdentifier(node.expression) && node.expression.text !== name) {
-          const dRec = binder ? binder.resolveRef(node.expression) : null;
-          if (!binder || dRec?.kind === 'fn' || dRec?.kind === 'import' || (dRec?.kind === 'const' && !dRec.reassigned)) {
-            delegates.push({ callee: node.expression.text, line: lineAt(ast, node) });
-          }
+        } else {
+          const dRec=ts.isIdentifier(node.expression)?binder.resolveRef(node.expression):null;
+          const line=lineAt(ast,node);
+          if(!node.questionDotToken&&dRec&&!dRec.reassigned&&dRec.kind==='import'&&ts.isImportSpecifier(dRec.declNode)&&
+            !dRec.declNode.isTypeOnly&&!dRec.declNode.parent.parent.isTypeOnly){
+            delegates.push({kind:'named-import',callee:dRec.importedName,spec:dRec.spec,importLine:dRec.line,line});
+          } else if(!node.questionDotToken&&dRec&&!dRec.reassigned&&
+            ((dRec.kind==='fn'&&dRec.declNode.parent===ast&&hasExportModifier(dRec.declNode))||
+             (dRec.kind==='const'&&dRec.declNode.parent.parent.parent===ast&&hasExportModifier(dRec.declNode.parent.parent)))){
+            delegates.push({kind:'same-module-export',callee:dRec.name,line});
+          } else delegates.push({kind:'unproven',line});
         }
       }
     }
@@ -5839,39 +5849,46 @@ function resolveImportBySpecAndName(analysesObj, tsPathsSet, fromPath, spec, imp
   return { spec, importedName, targetPath, targetFacts: analysesObj[targetPath] ?? null };
 }
 
-function resolveWrapperChain(analysesObj, tsPathsSet, startPath, startFnName, depth = 1, visited = new Set()) {
-  if (depth > 4) return null;
-  const key = `${startPath}#${startFnName}`;
-  if (visited.has(key)) return null;
-  visited.add(key);
-  const facts = analysesObj[startPath];
-  if (!facts?.wrappers) return null;
-  const w = facts.wrappers.find(item => item.name === startFnName);
-  if (!w) return null;
-  if (w.directFetches.length > 0) {
-    return {
-      depth,
-      directFetch: w.directFetches[0],
-      wrapperPath: startPath,
-      wrapperBlob: facts.blob,
-    };
-  }
-  for (const del of w.delegates) {
-    const sameFile = resolveWrapperChain(analysesObj, tsPathsSet, startPath, del.callee, depth + 1, visited);
-    if (sameFile) return sameFile;
-    const imp = resolveImportedSymbolInfo(analysesObj, tsPathsSet, startPath, del.callee);
-    if (imp) {
-      const next = resolveWrapperChain(analysesObj, tsPathsSet, imp.targetPath, imp.importedName, depth + 1, visited);
-      if (next) return next;
+// Return all proven first-argument fetch sinks. A missing branch or cycle cannot
+// silently select the first reachable sink or promote an ambiguous wrapper.
+function resolveWrapperChain(analysesObj,tsPathsSet,startPath,startFnName,depth=1,visited=new Set(),work={remaining:256}){
+  const fail=()=>({chains:[],incomplete:true});
+  if(depth>4)return fail();
+  const key=`${startPath}#${startFnName}`;
+  if(visited.has(key))return fail();
+  const seen=new Set(visited);seen.add(key);
+  const facts=analysesObj[startPath],matches=facts?.wrappers?.filter(w=>w.name===startFnName)||[];
+  if(matches.length!==1)return fail();
+  const w=matches[0];
+  const maxSinks=128;
+  const chains=w.directFetches.slice(0,maxSinks).map(d=>({depth,directFetch:d,wrapperPath:startPath,wrapperBlob:facts.blob,trail:[]}));
+  let incomplete=w.directFetches.length>maxSinks;
+  for(const del of w.delegates){
+    // Bound branch expansion as well as result count; unresolved branches
+    // must not make a large static wrapper graph unbounded.
+    if(work.remaining<=0||chains.length>=maxSinks){incomplete=true;break;}
+    work.remaining--;
+    let targetPath=null,targetName=del.callee;
+    if(del.kind==='same-module-export')targetPath=startPath;
+    else if(del.kind==='named-import'){
+      const imp=resolveImportBySpecAndName(analysesObj,tsPathsSet,startPath,del.spec,del.callee);
+      if(imp)targetPath=imp.targetPath;
     }
+    if(!targetPath){incomplete=true;continue;}
+    const next=resolveWrapperChain(analysesObj,tsPathsSet,targetPath,targetName,depth+1,seen,work);
+    incomplete ||= next.incomplete;
+    const witness={path:startPath,line:del.line,blob:facts.blob,role:'wrapper-forward',
+      ...(del.importLine?{importLine:del.importLine}:{})};
+    for(const c of next.chains){if(chains.length>=maxSinks){incomplete=true;break;}chains.push({...c,trail:[witness,...c.trail]});}
   }
-  return null;
+  return {chains,incomplete:incomplete||chains.length===0};
 }
 
 // These are variant observations, not the count of distinct runtime requests.
 export function summarizeHttpObservations(rows) {
   const validEvidence=r=>r&&typeof r.path==='string'&&/^[a-f0-9]{40}$/.test(r.blob||'')&&Number.isSafeInteger(r.line)&&r.line>0;
   const valid=rows.filter(r=>validEvidence(r)&&(!r.wrapperEvidence||validEvidence(r.wrapperEvidence))&&
+    (!r.wrapperChainEvidence||(Array.isArray(r.wrapperChainEvidence)&&r.wrapperChainEvidence.length>0&&r.wrapperChainEvidence.every(e=>validEvidence(e)&&e.role==='wrapper-forward'&&(e.importLine===undefined||Number.isSafeInteger(e.importLine)&&e.importLine>0))))&&
     (!r.importEvidence||(validEvidence(r.importEvidence)&&r.importEvidence.path===r.path&&r.importEvidence.blob===r.blob))&&
     (r.status!=='known-non-fetch'||(r.kind==='framework-path-variant'&&r.targetIds?.length===0&&validEvidence(r.importEvidence)&&
       ((r.reason==='next-navigation-path'&&['redirect','permanentRedirect'].includes(r.declaredOperation))||
@@ -6310,28 +6327,31 @@ export function relate(entries, analysesInput, { nativeNavigation = null, pwa = 
       for (const wc of facts.wrapperCalls || []) {
         const fromIds = getSourceIdsForOwner(wc.owner);
         const row={sourceScope:observationScope,path:p,blob:facts.blob,line:wc.line,kind:'wrapper-candidate',targetPath:wc.route,
-          sourceIds:[...fromIds].sort(),targetIds:[]};
+          sourceIds:[...fromIds].sort(),targetIds:[],...(wc.bindingProven?{importEvidence:{path:p,blob:facts.blob,line:wc.calleeImportLine}}:{})};
         if(wc.nonFetch){
           httpObservations.push({...row,kind:'framework-path-variant',status:'known-non-fetch',reason:wc.nonFetch.reason,
             declaredOperation:wc.nonFetch.operation,importEvidence:{path:p,blob:facts.blob,line:wc.nonFetch.importLine}});
           continue;
         }
         if (!fromIds.length) {httpObservations.push({...row,status:'unproven-wrapper',reason:'missing-source-entry'});continue;}
+        if(!wc.bindingProven){httpObservations.push({...row,status:'unproven-wrapper',reason:'wrapper-binding-unproven'});continue;}
         const imp = wc.calleeSpec
           ? resolveImportBySpecAndName(analysesObj, tsPathsSet, p, wc.calleeSpec, wc.calleeImportedName)
           : resolveImportedSymbolInfo(analysesObj, tsPathsSet, p, wc.callee);
         if (!imp) {httpObservations.push({...row,status:'unproven-wrapper',reason:'wrapper-import-unresolved'});continue;}
-        const chain = resolveWrapperChain(analysesObj, tsPathsSet, imp.targetPath, imp.importedName);
-        if (!chain) {httpObservations.push({...row,status:'unproven-wrapper',reason:'wrapper-chain-unproven'});continue;}
+        const chainResult=resolveWrapperChain(analysesObj,tsPathsSet,imp.targetPath,imp.importedName);
+        if(!chainResult.chains.length){httpObservations.push({...row,status:'unproven-wrapper',reason:'wrapper-chain-unproven'});continue;}
+        if(chainResult.incomplete)httpObservations.push({...row,status:'unproven-wrapper',reason:'wrapper-chain-incomplete'});
+        for(const chain of chainResult.chains){
         const dfMethods = chain.directFetch.methods || (chain.directFetch.method ? [chain.directFetch.method] : ['DYNAMIC']);
         for (const mName of dfMethods) {
           const resolved = resolveHandlerTargets(wc.segments, mName, chain.directFetch.methodLiteral);
-          const observedStatus=resolved.handlers.length?(chain.depth===1&&resolved.status==='mapped'?'mapped':'partial'):'unresolved';
+          const observedStatus=resolved.handlers.length?(chain.depth===1&&!chainResult.incomplete&&resolved.status==='mapped'?'mapped':'partial'):'unresolved';
           httpObservations.push({...row,kind:'wrapper-fetch-variant',method:mName,methodLiteral:chain.directFetch.methodLiteral,
             conditionalMethod:Boolean(chain.directFetch.conditionalMethod),status:observedStatus,
-            reason:observedStatus==='partial'&&resolved.status==='mapped'?'multi-hop-wrapper-partial':resolved.reason,
+            reason:observedStatus==='partial'&&resolved.status==='mapped'?(chainResult.incomplete?'wrapper-chain-incomplete':'multi-hop-wrapper-partial'):resolved.reason,
             targetIds:resolved.handlers.map(h=>h.id).sort(),candidatePatterns:resolved.patterns,exportedMethods:[...new Set(resolved.exportedMethods)].sort(),
-            wrapperEvidence:{path:chain.wrapperPath,line:chain.directFetch.line,blob:chain.wrapperBlob},hops:chain.depth});
+            wrapperEvidence:{path:chain.wrapperPath,line:chain.directFetch.line,blob:chain.wrapperBlob},...(chain.trail.length?{wrapperChainEvidence:chain.trail}:{}),hops:chain.depth});
           if (resolved.methodMismatch) {
             negatives.push({
               rule: 'N6',
@@ -6347,7 +6367,7 @@ export function relate(entries, analysesInput, { nativeNavigation = null, pwa = 
             continue;
           }
           if (!resolved.handlers.length) continue;
-          const status = chain.depth === 1 && resolved.status === 'mapped' ? 'mapped' : 'partial';
+          const status = chain.depth === 1 && !chainResult.incomplete && resolved.status === 'mapped' ? 'mapped' : 'partial';
           for (const fromId of fromIds) {
             for (const handler of resolved.handlers) {
               addRelation({
@@ -6361,11 +6381,14 @@ export function relate(entries, analysesInput, { nativeNavigation = null, pwa = 
                 status,
                 evidence: [
                   { path: p, line: wc.line, blob: facts.blob },
+                  { path:p,line:wc.calleeImportLine,blob:facts.blob,role:'wrapper-call-import' },
+                  ...chain.trail.flatMap(e=>[e,...(e.importLine?[{path:e.path,blob:e.blob,line:e.importLine,role:'wrapper-forward-import'}]:[])]),
                   { path: chain.wrapperPath, line: chain.directFetch.line, blob: chain.wrapperBlob },
                 ],
               });
             }
           }
+        }
         }
       }
 
@@ -8457,6 +8480,46 @@ function runSelfTests() {
     const candidates=rows(build('import {handle} from "@/lib/local-helper";\nexport function run(){handle("page");handle("tests/example.ts");handle("/api/example");}'));
     assert.equal(candidates.filter(r=>r.kind==='wrapper-candidate').length,1);
     assert.equal(candidates.find(r=>r.kind==='wrapper-candidate').targetPath,'/api/example');
+  }
+
+  // All direct sinks and independently forwarded branches must survive wrapper resolution.
+  {
+    const source='app/wrappers/page.tsx',target='app/api/example/route.ts',wrapper='lib/wrappers.ts',second='lib/second.ts';
+    const build=(helper,caller='useBoth("/api/example");')=>buildSyntheticCatalog({
+      [target]:'export async function GET(){return Response.json({});} export async function POST(){return Response.json({});}',
+      [source]:'import {useBoth} from "@/lib/wrappers"; export default function Page(){'+caller+'return null;}',
+      [wrapper]:helper,[second]:'export async function forward(path:string){return fetch(path,{method:"POST"});}'
+    });
+    const direct=build('export async function useBoth(path:string){await fetch(path);return fetch(path,{method:"POST"});}');
+    const proved=c=>c.httpCallsiteLedger.observations.filter(r=>r.path===source&&r.kind==='wrapper-fetch-variant');
+    assert.deepEqual(proved(direct).map(r=>r.method).sort(),['GET','POST']);
+    assert.ok(proved(direct).every(r=>r.status==='mapped'));
+    assert.equal(direct.relations.filter(r=>r.from==='page:/wrappers'&&r.rule==='R3 wrapper').length,2);
+    const multi=build('import {forward as second} from "./second"; export async function useBoth(path:string){await fetch(path);return second(path);}');
+    assert.deepEqual(proved(multi).map(r=>r.method).sort(),['GET','POST']);
+    const forwarded=proved(multi).find(r=>r.method==='POST');
+    assert.equal(forwarded.status,'partial');assert.equal(forwarded.hops,2);
+    assert.equal(forwarded.wrapperChainEvidence[0].path,wrapper);
+    assert.equal(forwarded.wrapperEvidence.path,second);
+    const unknown=build('export async function useBoth(path:string){await fetch(path);return unknownForward(path);}');
+    assert.equal(proved(unknown)[0].status,'partial');
+    assert.ok(unknown.httpCallsiteLedger.observations.some(r=>r.path===source&&r.reason==='wrapper-chain-incomplete'));
+    const reassigned=build('export async function useBoth(path:string){path="/api/other";return fetch(path);}');
+    assert.equal(proved(reassigned).length,0);
+    const shadowed=build('import {forward} from "./second"; export async function useBoth(path:string){function forward(x:string){return x;}return forward(path);}');
+    assert.equal(proved(shadowed).length,0);
+    const cyclic=build('export function useBoth(path:string){return again(path);} export function again(path:string){return useBoth(path);}');
+    assert.equal(proved(cyclic).length,0);
+    const large=build('export async function useBoth(path:string){'+Array.from({length:129},()=> 'await fetch(path);').join('\n')+'}');
+    assert.equal(proved(large).length,128);assert.ok(proved(large).every(r=>r.status==='partial'));
+    assert.ok(large.httpCallsiteLedger.observations.some(r=>r.path===source&&r.reason==='wrapper-chain-incomplete'));
+    const manyUnknown=build('import {forward as second} from "./second"; export async function useBoth(path:string){await fetch(path);'+Array.from({length:257},()=> 'unknownForward(path);').join('\n')+'return second(path);}');
+    assert.deepEqual(proved(manyUnknown).map(r=>r.method),['GET']);
+    assert.equal(proved(manyUnknown)[0].status,'partial');
+    assert.ok(manyUnknown.httpCallsiteLedger.observations.some(r=>r.path===source&&r.reason==='wrapper-chain-incomplete'));
+    const optional=build('export async function useBoth(path:string){return fetch(path);}','useBoth?.("/api/example");');
+    assert.equal(proved(optional).length,0);
+    assert.ok(optional.httpCallsiteLedger.observations.some(r=>r.path===source&&r.reason==='wrapper-binding-unproven'));
   }
 
   // Lexically proven navigation/invalidation imports are not fetch wrappers.
