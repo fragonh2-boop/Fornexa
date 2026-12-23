@@ -1,6 +1,7 @@
 import { createServerClient, type CookieOptions } from "@supabase/ssr";
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
+import { safeInternalPath } from "@/lib/auth-flow";
 
 type CookieToSet = {
   name: string;
@@ -20,8 +21,7 @@ export async function GET(request: Request) {
   const requestUrl = new URL(request.url);
   const code = requestUrl.searchParams.get("code");
   const flowId = requestUrl.searchParams.get("sb_flow_id");
-  const requestedNext = requestUrl.searchParams.get("next") || "/reset-password";
-  const next = requestedNext.startsWith("/") && !requestedNext.startsWith("//") ? requestedNext : "/reset-password";
+  const next = safeInternalPath(requestUrl.searchParams.get("next"), "/reset-password");
 
   if (!code) {
     return noStore(NextResponse.redirect(new URL("/login?error=missing_code", requestUrl.origin)));
