@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { createHash } from 'node:crypto';
+import { compareExplicitRlsInventory } from './context-sql-lineage-probe.mjs';
 import { buildGitCatalog, computeAnalyzerRulesDigest } from './context-catalog.mjs';
 import { plan as v7BudgetPlan } from './context-budget.mjs';
 import { CATALOG_FORMAT_VERSION, TOOL_VERSION } from './context-relations.mjs';
@@ -562,6 +563,14 @@ function compareAccessGuardEvidence(base,head,diffEntries,targetModule=null){
   return {status:'comparable',reason:null,contracts:rows};
 }
 
+// RLS source changes are cross-module by nature. Limit by affected exact
+// migration/statement path, not by guessing which application owns a policy.
+function compareRlsEvidence(base,head,diffEntries){
+  const b=base.sqlLineage?.rlsLineage,h=head.sqlLineage?.rlsLineage;
+  if(!b&&!h)return null;
+  if(!b||!h)return {status:'incomparable',reason:'unavailable-rls-ledger',contracts:[],opaqueChanges:[]};
+  return compareExplicitRlsInventory(b,h,diffEntries.map(x=>x.path));
+}
 function compareBootstrapEvidence(base,head,diffEntries,targetModule=null) {
   const fail=reason=>({status:'incomparable',reason,contracts:[]});
   const group=c=>{
@@ -604,7 +613,7 @@ export function compareNavigationAtRevisions({baseSha,headSha,catalog,diffEntrie
     const stripCache = value => { const {cache, ...rest}=value; return rest; };
     if (!isDeepStrictEqual(stripCache(head),stripCache(catalog))) return navigationComparisonFailure('head-catalog-mismatch');
     const navigation=lostNavigationContracts({baseSha,headSha,base,head,diffEntries,targetModule,rulesDigest:before});
-    return {...navigation,dataComparison:compareDataEvidence(base,head,diffEntries,targetModule),httpComparison:compareHttpLedger(base,head,diffEntries,targetModule),harnessComparison:compareHarnessEvidence(base,head,diffEntries,targetModule),sqlDeclarationComparison:compareSqlDeclarationEvidence(base,head,diffEntries,targetModule),columnComparison:compareColumnEvidence(base,head,diffEntries,targetModule),bootstrapComparison:compareBootstrapEvidence(base,head,diffEntries,targetModule),accessGuardComparison:compareAccessGuardEvidence(base,head,diffEntries,targetModule)};
+    return {...navigation,dataComparison:compareDataEvidence(base,head,diffEntries,targetModule),httpComparison:compareHttpLedger(base,head,diffEntries,targetModule),harnessComparison:compareHarnessEvidence(base,head,diffEntries,targetModule),sqlDeclarationComparison:compareSqlDeclarationEvidence(base,head,diffEntries,targetModule),columnComparison:compareColumnEvidence(base,head,diffEntries,targetModule),bootstrapComparison:compareBootstrapEvidence(base,head,diffEntries,targetModule),accessGuardComparison:compareAccessGuardEvidence(base,head,diffEntries,targetModule),rlsComparison:compareRlsEvidence(base,head,diffEntries)};
   } catch {
     return navigationComparisonFailure('catalog-build-or-validation-failed');
   }
@@ -957,6 +966,9 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
   const bootstrapComparison=contractComparison?.bootstrapComparison??null;
   const bootstrapRows=bootstrapComparison?.status==='comparable'?bootstrapComparison.contracts:[];
   const selectedBootstrapRows=[];
+  const rlsComparison=contractComparison?.rlsComparison??null;
+  const rlsRows=rlsComparison?.status==='comparable'?[...rlsComparison.contracts.map(row=>({kind:'explicit',row})),...rlsComparison.opaqueChanges.map(row=>({kind:'opaque',row}))]:[];
+  const selectedRlsRows=[];
   const accessGuardComparison=contractComparison?.accessGuardComparison??null;
   const accessGuardRows=accessGuardComparison?.status==='comparable'?accessGuardComparison.contracts:[];
   const selectedAccessGuardRows=[];
@@ -1016,6 +1028,13 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
         newUnverifiedMethods:accessGuardRows.reduce((n,r)=>n+r.newUnverifiedMethod,0),omittedEvidenceCount:accessGuardRows.length-selectedAccessGuardRows.length,
         evidence:selectedAccessGuardRows,runtimeAuthorization:'not-verified',
       }}:{}),
+      ...(rlsComparison?{rlsComparison:{
+        status:rlsComparison.status,reason:rlsComparison.reason,changedExplicitGroups:rlsRows.filter(r=>r.kind==='explicit').length,
+        changedOpaqueGroups:rlsRows.filter(r=>r.kind==='opaque').length,
+        lostExplicitWitnesses:rlsRows.filter(r=>r.kind==='explicit').reduce((n,r)=>n+r.row.lostDeclarations,0),
+        newExplicitWitnesses:rlsRows.filter(r=>r.kind==='explicit').reduce((n,r)=>n+r.row.newDeclarations,0),
+        omittedEvidenceCount:rlsRows.length-selectedRlsRows.length,evidence:selectedRlsRows,databaseState:'not-verified',
+      }}:{}),
       ...(bootstrapComparison?{bootstrapComparison:{
         status:bootstrapComparison.status,reason:bootstrapComparison.reason,reducedContractCount:bootstrapRows.length,
         lostDeclarationCount:bootstrapRows.reduce((n,r)=>n+r.reduction,0),omittedEvidenceCount:bootstrapRows.length-selectedBootstrapRows.length,
@@ -1074,7 +1093,7 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
       items,
       relations: rels,
       omitted: omittedList,
-      degraded: Boolean(accessGuardComparison&&(accessGuardComparison.status!=='comparable'||accessGuardRows.length>selectedAccessGuardRows.length)) || Boolean(bootstrapComparison&&(bootstrapComparison.status!=='comparable'||bootstrapRows.length>selectedBootstrapRows.length)) || Boolean(columnEvidence&&(columnEvidence.status!=='static-candidates-only'||columnEvidence.referenceCount>selectedColumnRows.reduce((n,r)=>n+r.columns.length,0))) || Boolean(columnComparison&&(columnComparison.status!=='comparable'||columnComparison.shapeComparisonStatus==='incomparable'||columnComparisonRows.length>selectedColumnComparisonRows.length)) || Boolean(sqlDeclarationComparison&&(sqlDeclarationComparison.status!=='comparable'||sqlDeclEvidenceRows.length>selectedSqlDeclRows.length)) || Boolean(harnessComparison&&(harnessComparison.status!=='comparable'||harnessRows.length>selectedHarnessRows.length)) || Boolean(httpComparison&&(httpComparison.status==='incomparable'||httpRows.length>selectedHttpRows.length)) || Boolean(dataComparison&&(dataComparison.status!=='comparable'||dataComparison.sqlStatus==='incomparable'||dataRows.length>selectedDataRows.length)) || Boolean(lineage&&(lineage.status!=='explicit-order-only'||lineage.deletedMigrationCountRequiringBase>0||lineage.unmatchedRpcNameCount>0||lineage.rows.length>selectedLineageRows.length)) || contractComparison?.status === 'incomparable' || lossRows.length > selectedLossRows.length || omittedList.length > 0 || (status === 'candidate-only' && rels.length < allRelevantRels.filter(r => {
+      degraded: Boolean(rlsComparison&&(rlsComparison.status!=='comparable'||rlsRows.length>selectedRlsRows.length)) || Boolean(accessGuardComparison&&(accessGuardComparison.status!=='comparable'||accessGuardRows.length>selectedAccessGuardRows.length)) || Boolean(bootstrapComparison&&(bootstrapComparison.status!=='comparable'||bootstrapRows.length>selectedBootstrapRows.length)) || Boolean(columnEvidence&&(columnEvidence.status!=='static-candidates-only'||columnEvidence.referenceCount>selectedColumnRows.reduce((n,r)=>n+r.columns.length,0))) || Boolean(columnComparison&&(columnComparison.status!=='comparable'||columnComparison.shapeComparisonStatus==='incomparable'||columnComparisonRows.length>selectedColumnComparisonRows.length)) || Boolean(sqlDeclarationComparison&&(sqlDeclarationComparison.status!=='comparable'||sqlDeclEvidenceRows.length>selectedSqlDeclRows.length)) || Boolean(harnessComparison&&(harnessComparison.status!=='comparable'||harnessRows.length>selectedHarnessRows.length)) || Boolean(httpComparison&&(httpComparison.status==='incomparable'||httpRows.length>selectedHttpRows.length)) || Boolean(dataComparison&&(dataComparison.status!=='comparable'||dataComparison.sqlStatus==='incomparable'||dataRows.length>selectedDataRows.length)) || Boolean(lineage&&(lineage.status!=='explicit-order-only'||lineage.deletedMigrationCountRequiringBase>0||lineage.unmatchedRpcNameCount>0||lineage.rows.length>selectedLineageRows.length)) || contractComparison?.status === 'incomparable' || lossRows.length > selectedLossRows.length || omittedList.length > 0 || (status === 'candidate-only' && rels.length < allRelevantRels.filter(r => {
         const ids = new Set(items.map(i => i.id));
         return ids.has(r.from) && ids.has(r.to);
       }).length),
@@ -1131,6 +1150,11 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
     selectedAccessGuardRows.push(row);
     const probe=buildManifest(tier1Items,baseMandatory.relations,optionalRecords.map(r=>r.entry.id),'candidate-only');
     if(probe.bytes>budget)selectedAccessGuardRows.pop();
+  }
+  for(const row of rlsRows){
+    selectedRlsRows.push(row);
+    const probe=buildManifest(tier1Items,baseMandatory.relations,optionalRecords.map(r=>r.entry.id),'candidate-only');
+    if(probe.bytes>budget)selectedRlsRows.pop();
   }
   for(const row of bootstrapRows){
     selectedBootstrapRows.push(row);
@@ -2029,6 +2053,21 @@ function selfTest() {
     const full=run(65536);assert.equal(full.manifest.accessGuardComparison.lostWitnesses,1);assert.equal(full.manifest.accessGuardComparison.evidence.length,1);
     const floor=run(1024);assert.equal(floor.exitCode,2);const tight=run(floor.manifest.minimumBytes);
     assert.equal(tight.exitCode,0);assert.equal(tight.manifest.accessGuardComparison.omittedEvidenceCount,1);assert.ok(tight.manifest.degraded);
+  }
+
+  {
+    const path='supabase/migrations/20260101000000_rls.sql',blob='1'.repeat(40);
+    const e={path,blob,line:3,origin:'standard-migration',kind:'policy-create',schema:'public',table:'jobs',tableIdentity:'public.jobs',name:'tenant_read',statementDigest:'1'.repeat(64)};
+    const side=declarations=>({scope:'explicit-rls-ddl-witnesses',databaseState:'not-verified',declarations,opaque:[],issues:[]});
+    const b={...validShell,sha:baseSha,sqlLineage:{rlsLineage:side([e])}},h={...validShell,sha:headSha,sqlLineage:{rlsLineage:side([{...e,statementDigest:'2'.repeat(64)}])}};
+    const d=[{path,status:'M'}],r=compareRlsEvidence(b,h,d);
+    assert.equal(r.status,'comparable');assert.equal(r.contracts.length,1);assert.equal(r.contracts[0].fingerprintChanged,true);
+    assert.equal(compareRlsEvidence(b,h,[{path:'other.ts',status:'M'}]).contracts.length,0);
+    const cc={status:'comparable',contracts:[],rlsComparison:r};
+    const run=budget=>planChange({catalog:h,baseSha,headSha,diffEntries:d,budget,contractComparison:cc});
+    const full=run(65536);assert.equal(full.manifest.rlsComparison.changedExplicitGroups,1);assert.equal(full.manifest.rlsComparison.lostExplicitWitnesses,0);assert.equal(full.manifest.rlsComparison.evidence.length,1);
+    const floor=run(1024);assert.equal(floor.exitCode,2);const tight=run(floor.manifest.minimumBytes);
+    assert.equal(tight.exitCode,0);assert.equal(tight.manifest.rlsComparison.omittedEvidenceCount,1);assert.ok(tight.manifest.degraded);
   }
 
   {
