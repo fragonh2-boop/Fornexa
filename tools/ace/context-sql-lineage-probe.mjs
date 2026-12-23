@@ -560,17 +560,49 @@ export function parseExplicitPrivilege(source){
   if(new Set(privileges.map(p=>p.privilege)).size!==privileges.length||privileges.some(p=>p.privilege==='all')&&privileges.length!==1)return fail;
   return {kind:'explicit-privilege',action,targetKind,roles,privileges,targets,statementDigest:rlsDigest(t)};
 }
+// The only supported conditional grammar is a role-existence guard with a
+// fully literal body of ACL statements. Never evaluate pg_roles or EXECUTE SQL.
+export function parseConditionalPrivilegeBlock(stmt){
+  const source=stmt.text;if(typeof source!=='string'||source.length>64*1024)return null;
+  const m=/^do\s+\$\$\s*begin\s+if\s+exists\s*\(\s*select\s+1\s+from\s+pg_roles\s+where\s+rolname\s*=\s*'([^']+)'\s*\)\s+then\s*([\s\S]*?)\s*end\s+if\s*;\s*end\s*;?\s*\$\$$/id.exec(source);
+  if(!m||m[1]!=='service_role')return null;
+  let body=m[2],offset=m.indices[2][0];const rows=[];
+  const lineAt=at=>stmt.startLine+source.slice(0,at).split('\n').length-1;
+  while(body.trim()){
+    const literal=/^\s*execute\s+'([^'\\;]+)'\s*;/i.exec(body);
+    const direct=/^\s*((?:grant|revoke)\s+[^;'\\]+)\s*;/i.exec(body);
+    const match=literal||direct;if(!match||rows.length>=16)return null;
+    const r=parseExplicitPrivilege(match[1]);if(r?.kind!=='explicit-privilege'||r.roles.length!==1||r.roles[0]!==m[1])return null;
+    rows.push({...r,condition:{kind:'role-exists-source',role:m[1]},executionForm:literal?'literal-execute':'direct',operationLine:lineAt(offset+match[0].indexOf(match[1])),operationOrdinal:rows.length});
+    body=body.slice(match[0].length);offset+=match[0].length;
+  }
+  return rows.length?rows:null;
+}
+// Two exact reviewed source fingerprints, not broad exclusions of keywords.
+// A changed statement loses the classification and remains unresolved until reviewed.
+const reviewedNonDdlPrivilegeMentions=new Map([
+  ['supabase/migrations/20261014094551_muelles_v1_portal.sql|996dbe8b84b794daee05d7a32c7257f4efb8a808bf7d7c4a69d60764e19aac81','business-audit-event-label'],
+  ['supabase/migrations/20261208120000_wms_e2_replenishment_atomic.sql|9c354ecf2dd6d8771aa806c8805199187667adf78e008ca991a13a56f053862c','privilege-postcheck-comment']
+]);
+
 export function buildExplicitPrivilegeInventory(files){
-  const declarations=[],opaque=[],issues=[];
+  const declarations=[],opaque=[],issues=[],conditional=[],classifications=[];
   for(const f of [...files].sort((a,b)=>a.path.localeCompare(b.path))){
     if(!/^[a-f0-9]{40}$/.test(f.blob)||typeof f.code!=='string'){issues.push({path:f.path,reason:'unreadable-source'});continue;}
     const statements=scanStatements(f.code);if(!statements){issues.push({path:f.path,blob:f.blob,reason:'unterminated-sql-lexical-state'});continue;}
     for(const stmt of statements){const at={path:f.path,blob:f.blob,line:stmt.startLine,origin:f.origin};const r=parseExplicitPrivilege(stmt.text);
       if(r){if(r.kind==='explicit-privilege')declarations.push({...at,...r});else issues.push({...at,...r});}
-      else if(/^(?:do\b|create\s+(?:or\s+replace\s+)?function\b)/i.test(stmt.text)&&/\b(?:grant|revoke)\b/i.test(stmt.text))opaque.push({...at,kind:'unclassified-privilege-mention',statementDigest:rlsDigest(stmt.text)});
+      else if(/^(?:do\b|create\s+(?:or\s+replace\s+)?function\b)/i.test(stmt.text)&&/\b(?:grant|revoke)\b/i.test(stmt.text)){
+        const digest=rlsDigest(stmt.text),witness={...at,kind:'unclassified-privilege-mention',statementDigest:digest};opaque.push(witness);
+        const rows=parseConditionalPrivilegeBlock(stmt),finite=parseFiniteRlsBlock(stmt)?.filter(e=>e.kind==='privilege')??[],nonDdl=reviewedNonDdlPrivilegeMentions.get(f.path+'|'+digest);
+        if(rows){conditional.push(...rows.map(row=>({...at,...row,blockDigest:digest})));classifications.push({...witness,classification:'conditional-source',operationCount:rows.length});}
+        else if(finite.length)classifications.push({...witness,classification:'finite-source-already-indexed',operationCount:finite.length});
+        else if(nonDdl)classifications.push({...witness,classification:'reviewed-non-ddl-mention',reason:nonDdl,operationCount:0});
+        else classifications.push({...witness,classification:'unresolved',operationCount:0});
+      }
     }
   }
-  return {scope:'explicit-top-level-privilege-witnesses',databaseState:'not-verified',declarations,opaque,issues};
+  return {scope:'explicit-top-level-privilege-witnesses',databaseState:'not-verified',declarations,opaque,issues,conditional,classifications};
 }
 export function compareExplicitPrivilegeInventory(base,head,diffPaths){
   const point=e=>e&&typeof e.path==='string'&&/^[a-f0-9]{40}$/.test(e.blob||'')&&Number.isSafeInteger(e.line)&&e.line>0&&typeof e.origin==='string'&&/^[a-f0-9]{64}$/.test(e.statementDigest||'');
@@ -578,12 +610,14 @@ export function compareExplicitPrivilegeInventory(base,head,diffPaths){
   if(!valid(base)||!valid(head))return {status:'incomparable',reason:'invalid-or-incomplete-explicit-privilege-inventory',contracts:[],opaqueChanges:[]};
   const affected=new Set(diffPaths);
   const group=(rows,expand)=>{const m=new Map();for(const e of rows){const xs=expand?e.targets.map(t=>({...e,target:t})): [e];for(const x of xs){const k=JSON.stringify(expand?[x.origin,x.targetKind,x.target.identity]:[x.origin,x.path]);if(!m.has(k))m.set(k,[]);m.get(k).push(x);}}return m;};
-  const sequence=(rows,expand)=>JSON.stringify([...rows].sort((a,b)=>a.path.localeCompare(b.path)||a.line-b.line).map(e=>expand?[e.action,e.roles,e.privileges]:e.statementDigest));
-  const compare=(expand)=>{const b=group(expand?base.declarations:base.opaque,expand),h=group(expand?head.declarations:head.opaque,expand),out=[];
+  const sequence=(rows,expand)=>JSON.stringify([...rows].sort((a,b)=>a.path.localeCompare(b.path)||a.line-b.line||(a.operationOrdinal??0)-(b.operationOrdinal??0)).map(e=>expand?[e.action,e.roles,e.privileges,e.condition??null,e.executionForm??null]:[e.statementDigest,e.classification??null,e.reason??null,e.operationCount??null]));
+  const compare=(expand,left=expand?base.declarations:base.opaque,right=expand?head.declarations:head.opaque)=>{const b=group(left,expand),h=group(right,expand),out=[];
     for(const k of [...new Set([...b.keys(),...h.keys()])].sort()){const old=b.get(k)||[],next=h.get(k)||[],changed=[...new Set([...old,...next].map(e=>e.path))].filter(p=>affected.has(p)).sort();if(!changed.length||sequence(old,expand)===sequence(next,expand))continue;
       out.push({identity:JSON.parse(k),changedEvidence:changed,baseCount:old.length,headCount:next.length,lostDeclarations:Math.max(0,old.length-next.length),newDeclarations:Math.max(0,next.length-old.length),fingerprintChanged:old.length>0&&next.length>0,baseEvidence:old,headEvidence:next});}
     return out;};
-  return {status:'comparable',reason:null,contracts:compare(true),opaqueChanges:compare(false)};
+  const conditionalValid=x=>Array.isArray(x.conditional)&&Array.isArray(x.classifications)&&x.classifications.length===x.opaque.length&&x.conditional.every(e=>point(e)&&e.condition?.kind==='role-exists-source'&&e.condition.role==='service_role'&&['literal-execute','direct'].includes(e.executionForm)&&Number.isSafeInteger(e.operationLine)&&e.operationLine>=e.line&&Number.isSafeInteger(e.operationOrdinal)&&e.operationOrdinal>=0&&/^[a-f0-9]{64}$/.test(e.blockDigest||'')&&Array.isArray(e.targets)&&e.targets.length)&&x.classifications.every(e=>point(e)&&['conditional-source','finite-source-already-indexed','reviewed-non-ddl-mention','unresolved'].includes(e.classification));
+  const conditionalComparable=conditionalValid(base)&&conditionalValid(head)&&![...base.classifications,...head.classifications].some(e=>e.classification==='unresolved'&&affected.has(e.path));
+  return {status:'comparable',reason:null,contracts:compare(true),opaqueChanges:compare(false),conditional:{status:conditionalComparable?'comparable':'incomparable',reason:conditionalComparable?null:'invalid-or-unresolved-conditional-privilege-evidence',contracts:conditionalComparable?compare(true,base.conditional,head.conditional):[],classificationChanges:conditionalValid(base)&&conditionalValid(head)?compare(false,base.classifications,head.classifications):[]}};
 }
 
 export function buildExplicitRlsInventory(files){
@@ -714,6 +748,17 @@ export function selfTestSqlLineage(assert) {
     for(const bad of ['GRANT INSERT (x) ON t TO authenticated','GRANT EXECUTE ON FUNCTION public.f(uuid) FROM public','GRANT SELECT ON public.t TO unknown_role','GRANT SELECT ON public.t TO authenticated WITH GRANT OPTION','GRANT INSERT ON FUNCTION public.f(uuid) TO authenticated','GRANT EXECUTE ON FUNCTION public.f(uuid, custom_type) TO authenticated','REVOKE SELECT ON public.t TO public']){assert.equal(parseExplicitPrivilege(bad).kind,'unsupported-explicit-privilege');assert.equal(compare(bad).status,'incomparable');}
     const opaque=inv("DO $$ BEGIN EXECUTE 'GRANT SELECT ON public.a TO authenticated'; END $$;");assert.equal(opaque.declarations.length,0);assert.equal(opaque.opaque.length,1);
     assert.equal(compareExplicitPrivilegeInventory(initial,opaque,[source.path]).opaqueChanges.length,1);
+  }
+  {
+    const code="do $$ begin\nif exists (select 1 from pg_roles where rolname = 'service_role') then\n grant usage on schema private to service_role;\n execute 'revoke all on function private.f(uuid) from service_role';\nend if; end $$;";
+    const file=f(1,code),inv=sql=>build([{...file,code:sql}]).rlsLineage.privileges,base=inv(code);
+    assert.equal(base.declarations.length,0);assert.equal(base.opaque.length,1);assert.equal(base.conditional.length,2);assert.equal(base.classifications[0].classification,'conditional-source');assert.deepEqual(base.conditional.map(e=>[e.operationLine,e.operationOrdinal,e.executionForm]),[[3,0,'direct'],[4,1,'literal-execute']]);
+    const compare=(sql,paths=[file.path])=>compareExplicitPrivilegeInventory(base,inv(sql),paths).conditional;
+    assert.equal(compare(code).contracts.length,0);assert.equal(compare(code.replace('usage','create')).contracts[0].fingerprintChanged,true);assert.equal(compare(code.replace(" execute 'revoke all on function private.f(uuid) from service_role';",'')).contracts[0].lostDeclarations,1);
+    for(const bad of [code.replace("rolname = 'service_role'","rolname = 'anon'"),code.replace('if exists','if not exists'),code.replace('from pg_roles','from another_table'),code.replace('to service_role','to authenticated'),code.replace("execute 'revoke","execute format('revoke"),code.replace('end if;','perform 1; end if;'),code.replace('end if;','else NULL; end if;')]){
+      const x=inv(bad);assert.equal(x.conditional.length,0);assert.equal(x.classifications[0].classification,'unresolved');assert.equal(compare(bad).status,'incomparable');
+    }
+    assert.equal(compare(code.replace('usage','create'),['unrelated.ts']).contracts.length,0);
   }
   const a=f(1,decl()), b=f(2,decl('public.f','p uuid default null'));
   const c=f(3,decl('private.f','p uuid')+decl('public.f','p text'));
