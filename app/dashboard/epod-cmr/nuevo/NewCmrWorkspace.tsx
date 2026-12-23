@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { hasValidCmrCustomerSelection, selectedCmrCustomerCodes, type CmrCustomerOption } from "@/lib/cmr-customer-selection";
+import { missingCmrRequiredTextFields, isCmrAdrRegimeMissing } from "@/lib/cmr-required-fields";
 import styles from "./nuevo-cmr.module.css";
 
 type FormState = {
@@ -51,7 +52,7 @@ export default function NewCmrWorkspace({ simulation = false, customers = [], cu
  const [expeditionInput,setExpeditionInput]=useState(startingForm.expediciones.join(", "));
  const [stopDetails,setStopDetails]=useState<StopDetailDraft[]>(initialStopDetails.map(item=>({...item,fullAddress:item.sequence===1?startingForm.carga:startingForm.entrega}))),[sourceLines,setSourceLines]=useState<StoredPartida[]>([]);
  const [issued,setIssued]=useState<IssuedCmr|null>(null),[showQr,setShowQr]=useState(false),[audit,setAudit]=useState<AuditEvent[]|null>(null);
- const missing=useMemo(()=>[form.source==="expedicion"&&!form.expediciones.length&&"Expedición",((!simulation&&customerLoadError)||!hasValidCmrCustomerSelection(form.customerIds,availableCustomers))&&"Customer ID",!form.expedidor&&"Expedidor",!form.destinatario&&"Destinatario",!form.carga&&"Lugar de carga",!form.entrega&&"Lugar de entrega",!form.transportista&&"Transportista",!form.mercancia&&"Mercancía",!form.peso&&"Peso bruto",form.adr==="S"&&!form.adrRegime&&"Régimen ADR"].filter(Boolean) as string[],[form,availableCustomers,customerLoadError,simulation]);
+ const missing=useMemo(()=>[form.source==="expedicion"&&!form.expediciones.length&&"Expedición",((!simulation&&customerLoadError)||!hasValidCmrCustomerSelection(form.customerIds,availableCustomers))&&"Customer ID",...missingCmrRequiredTextFields(form),isCmrAdrRegimeMissing(form)&&"Régimen ADR"].filter(Boolean) as string[],[form,availableCustomers,customerLoadError,simulation]);
  const completeness=Math.round(((10-missing.length)/10)*100),locked=Boolean(issued);
  function set<K extends keyof FormState>(key:K,value:FormState[K]){if(locked)return;setForm(current=>({...current,[key]:value}));setNotice("")}
  function selectCustomers(codes:string[]){if(locked)return;const selected=selectedCmrCustomerCodes(codes,availableCustomers);setForm(current=>({...current,customerIds:selected,expedidor:current.expedidor||availableCustomers.find(item=>item.code===selected[0])?.name||""}));setNotice("")}
