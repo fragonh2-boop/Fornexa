@@ -23,6 +23,13 @@ export const memorandumCommitCoverage = 691;
 
 export const memorandumPending: MemorandumPending[] = [
   {
+    area: "Funcional",
+    title: "CMR — coherencia de los campos obligatorios",
+    summary: "Candidatura para que la pantalla y el servidor apliquen la misma comprobación de campos obligatorios: los espacios en blanco no completan un campo. Se mantienen los requisitos de expedición, cliente y ADR y los controles de emisión; no se añaden reglas de negocio ni cambios de datos. Pendiente de validación e integración.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
     area: "Técnico",
     title: "ACE v8: revisión informativa en CI",
     summary: "GitHub Actions inventaría pantallas, rutas, métodos y relaciones de impacto en los PR de Fornexa. El diagnóstico no bloquea la publicación ni certifica que un método se use. Se mantienen 14 métodos sin consumidor confirmado. El 22 de diciembre se verificaron 27 integraciones de ACE con CI y despliegue de producción. Se prepara la separación de previsualizaciones: únicamente las ramas internas review/ace-ci-* de herramientas ACE quedan excluidas de Vercel, con comprobación del alcance del diff en CI. Los cambios funcionales, las demás ramas y la publicación normal desde main conservan su circuito; esta propuesta no modifica datos ni activa funciones de negocio.",
