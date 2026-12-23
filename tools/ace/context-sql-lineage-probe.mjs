@@ -189,6 +189,38 @@ export function explicitForeignKeysInStatement(text,startLine) {
   return {declarations,drops,issues};
 }
 
+// Narrow source-only evidence of explicit named CHECK declarations. No inferred constraint names.
+export function explicitNamedChecksInStatement(text,startLine) {
+  const create=new RegExp('^create\\s+table\\s+(?:if\\s+not\\s+exists\\s+)?('+qid+')\\s*\\(','i').exec(text);
+  const alter=new RegExp('^alter\\s+table\\s+(?:if\\s+exists\\s+)?(?:only\\s+)?('+qid+')\\s+','i').exec(text);
+  const head=create??alter;if(!head)return [];
+  const tail=text.slice(head[0].length);
+  let parts;
+  if(create){const lex=lexSqlTopLevel(tail);if(lex?.close>=0)parts=splitSqlParts(tail.slice(0,lex.close),head[0].length);}
+  else parts=splitSqlParts(tail,head[0].length);
+  if(!parts)return [];
+  const out=[];
+  for(const [clauseIndex,part] of parts.entries()){
+    const lex=lexSqlTopLevel(part.text);if(!lex||lex.close!==-1)continue;
+    for(const [i,w] of lex.words.entries()){
+      if(w.text!=='constraint'||lex.words[i+2]?.text!=='check')continue;
+      if(alter&&!/^add\s+constraint\s/i.test(part.text))continue;
+      // Column-level named CHECK in CREATE TABLE is allowed; quoted/nested matches are not.
+      const raw=part.text.slice(w.at),m=new RegExp('^constraint\\s+('+ident+')\\s+check\\s*\\(','i').exec(raw);
+      if(!m)continue;
+      const body=raw.slice(m[0].length),balanced=lexSqlTopLevel(body);
+      if(!balanced||balanced.close<0||!body.slice(0,balanced.close).trim())continue;
+      const rest=body.slice(balanced.close+1).trim();
+      if(alter&&rest&&!/^not\s+valid$/i.test(rest))continue;
+      const line=startLine+(text.slice(0,part.offset+w.at).match(/\n/g)||[]).length;
+      out.push({sourceIdentity:head[1].toLowerCase(),constraintName:m[1].toLowerCase(),line,clauseIndex,
+        declarationKind:'named-check',form:create?'create-table':'alter-table',
+        definitionDigest:createHash('sha256').update(raw.slice(0,m[0].length+balanced.close+1),'utf8').digest('hex')});
+    }
+  }
+  return out;
+}
+
 // Describe both endpoints independently without choosing between schemas or claiming live DDL.
 export function describeForeignKeyEndpoint(identity,tableDeclarations,validEvidence) {
   if(typeof identity!=='string'||!new RegExp('^'+qid+'$','i').test(identity)||!Array.isArray(tableDeclarations))
@@ -366,10 +398,12 @@ export function buildExplicitRoutineLineage(files, bootstrapFiles=[]) {
   let declarationCount=0,triggerDeclarationCount=0;
   const triggerGroups=new Map(),triggerIssues=[],triggerRollback=[],tableDeclarations=[],tableIssues=[];
   const fkDeclarations=[],fkDrops=[],fkIssues=[],fkRollback=[],fkHistories=new Map();
+  const namedChecks=[],dropStatementOrdinals=new Map();let statementOrdinal=0;
   for(const f of ordered) {
     const stmts=scanStatements(f.code);
     if(stmts===null){issues.push({path:f.path,rollback:f.rollback,reason:'unterminated-sql-lexical-state'});continue;}
     for(const stmt of stmts) {
+      statementOrdinal++;
       const t=stmt.text.trim(),e={path:f.path,blob:f.blob,line:stmt.startLine};
       if(/^(?:copy\b|set\s+(?:local\s+|session\s+)?standard_conforming_strings\b)/i.test(t)){
         issues.push({...e,rollback:f.rollback,reason:'unsupported-sql-lexical-context'});continue;
@@ -381,6 +415,7 @@ export function buildExplicitRoutineLineage(files, bootstrapFiles=[]) {
       }
       if(/^(?:create\s+table|alter\s+table)\b/i.test(t)){
         const fk=explicitForeignKeysInStatement(t,stmt.startLine);
+        if(!f.rollback)for(const check of explicitNamedChecksInStatement(t,stmt.startLine))namedChecks.push({path:f.path,blob:f.blob,...check,statementOrdinal});
         for(const issue of fk.issues)fkIssues.push({path:f.path,blob:f.blob,rollback:f.rollback,...issue});
         // Process by exact clause order inside a statement. Never infer generated names.
         const items=[...fk.declarations.map(x=>({...x,kind:'declaration'})),...fk.drops.map(x=>({...x,kind:'drop'}))]
@@ -388,7 +423,7 @@ export function buildExplicitRoutineLineage(files, bootstrapFiles=[]) {
         for(const item of items){
           const ref={path:f.path,blob:f.blob,...item};
           if(f.rollback){fkRollback.push(ref);continue;}
-          if(item.kind==='declaration')fkDeclarations.push(ref);else fkDrops.push(ref);
+          if(item.kind==='declaration')fkDeclarations.push(ref);else {fkDrops.push(ref);dropStatementOrdinals.set(ref,statementOrdinal);}
           if(!item.constraintName)continue;
           const key=item.sourceIdentity+'#'+item.constraintName;
           let g=fkHistories.get(key);if(!g){g={identity:key,history:[],latestExplicitDeclaration:null};fkHistories.set(key,g);}
@@ -445,9 +480,20 @@ export function buildExplicitRoutineLineage(files, bootstrapFiles=[]) {
   const named=[...fkHistories.values()].filter(g=>g.history.some(x=>x.kind==='declaration')).sort((a,b)=>a.identity.localeCompare(b.identity))
     .map(g=>({...g,latestExplicitDeclaration:fkOrderComparable?g.latestExplicitDeclaration:null}));
   const knownNames=new Set(named.map(g=>g.identity));
+  const unmatchedConstraintDrops=fkDrops.filter(x=>!knownNames.has(x.sourceIdentity+'#'+x.constraintName));
+  const checkDropEvidence={scope:'explicit-qualified-named-check-witnesses-only',databaseState:'not-verified',
+    status:fkOrderComparable?'source-witnesses-only':'unavailable',complete:false,rows:[]};
+  if(fkOrderComparable) for(const d of unmatchedConstraintDrops){
+    const ordinal=dropStatementOrdinals.get(d);
+    const matches=namedChecks.filter(c=>c.sourceIdentity===d.sourceIdentity&&c.constraintName===d.constraintName);
+    const before=c=>c.statementOrdinal<ordinal||c.statementOrdinal===ordinal&&c.clauseIndex<d.clauseIndex;
+    const after=c=>c.statementOrdinal>ordinal||c.statementOrdinal===ordinal&&c.clauseIndex>d.clauseIndex;
+    checkDropEvidence.rows.push({...d,statementOrdinal:ordinal,priorCheckDeclarations:matches.filter(before),
+      subsequentCheckDeclarations:matches.filter(after),droppedConstraintType:'not-verified'});
+  }
   const foreignKeyLineage={scope:'explicit-top-level-fk-history-only',databaseState:'not-verified',explicitOrderComparable:fkOrderComparable,
     declarations:fkDeclarations,named,unnamedDeclarationCount:fkDeclarations.filter(x=>!x.constraintName).length,
-    unmatchedConstraintDrops:fkDrops.filter(x=>!knownNames.has(x.sourceIdentity+'#'+x.constraintName)),rollback:fkRollback,issues:fkIssues,
+    unmatchedConstraintDrops,checkDropEvidence,rollback:fkRollback,issues:fkIssues,
     tableDeclarations,tableIssues};
   const columnLineage=buildExplicitColumnLineage(ordered,bootstrapFiles,explicitOrderComparable);
   const rlsLineage=buildExplicitRlsInventory([...files.map(f=>({...f,origin:f.path.includes('/rollback/')?'rollback':'standard-migration'})),
@@ -876,6 +922,32 @@ export function selfTestSqlLineage(assert) {
     assert.equal(explicitForeignKeysInStatement("DO $$ BEGIN EXECUTE 'CREATE TABLE public.a (f uuid REFERENCES public.b(id))'; END $$",1).declarations.length,0);
     const alt=explicitForeignKeysInStatement("ALTER TABLE public.a\n ADD CONSTRAINT x FOREIGN KEY (a,b) REFERENCES public.b(a,b),\n DROP CONSTRAINT IF EXISTS y,\n ADD COLUMN z uuid REFERENCES public.c(id)",100);
     assert.equal(alt.declarations.length,2);assert.equal(alt.declarations[0].line,101);assert.equal(alt.declarations[1].line,103);assert.equal(alt.drops[0].constraintName,'y');
+  }
+  {
+    const d='ALTER TABLE public.a DROP CONSTRAINT IF EXISTS c';
+    const a="ALTER TABLE public.a ADD CONSTRAINT c CHECK (x IN ('a,b','c'))";
+    const e=code=>build([f(1,code)]).foreignKeyLineage.checkDropEvidence;
+    const first=e(d+'; '+a+';').rows[0]; // two statements on same line
+    assert.equal(first.priorCheckDeclarations.length,0);
+    assert.equal(first.subsequentCheckDeclarations.length,1);
+    assert.equal(first.droppedConstraintType,'not-verified');
+    assert.equal(first.subsequentCheckDeclarations[0].definitionDigest.length,64);
+    assert.equal(e(a+'; '+d+';').rows[0].priorCheckDeclarations.length,1);
+    const compound=e('ALTER TABLE public.a DROP CONSTRAINT c,\n ADD CONSTRAINT c CHECK (x > 0);').rows[0];
+    assert.equal(compound.subsequentCheckDeclarations[0].line,2);
+    assert.equal(compound.subsequentCheckDeclarations[0].clauseIndex,1);
+    assert.equal(e('CREATE TABLE public.a(x int CONSTRAINT c CHECK(x > 0)); '+d+';').rows[0].priorCheckDeclarations.length,1);
+    assert.equal(e(d+'; '+a.replace('public.a','private.a')+';').rows[0].subsequentCheckDeclarations.length,0);
+    assert.equal(e(d+'; '+a.replace('CONSTRAINT c','CONSTRAINT other')+';').rows[0].subsequentCheckDeclarations.length,0);
+    assert.equal(e(d+"; DO $$ BEGIN EXECUTE 'ALTER TABLE public.a ADD CONSTRAINT c CHECK (x > 0)'; END $$;").rows[0].subsequentCheckDeclarations.length,0);
+    assert.equal(e(d+"; CREATE TABLE public.a (x text DEFAULT 'CONSTRAINT c CHECK(x)');").rows[0].subsequentCheckDeclarations.length,0);
+    assert.equal(e(d+'; ALTER TABLE public.a ADD CONSTRAINT c UNIQUE (x);').rows[0].subsequentCheckDeclarations.length,0);
+    assert.equal(e(d+'; ALTER TABLE a ADD CONSTRAINT c CHECK(x > 0);').rows[0].subsequentCheckDeclarations.length,0);
+    assert.equal(build([f(1,d+';'),f(2,a+';','rollback/')]).foreignKeyLineage.checkDropEvidence.rows[0].subsequentCheckDeclarations.length,0);
+    assert.equal(build([f(1,d+';'),f(1,a+';')]).foreignKeyLineage.checkDropEvidence.status,'unavailable');
+    const exact=build([f(1,d+'; '+a+';')]).foreignKeyLineage;
+    assert.equal(exact.unmatchedConstraintDrops.length,1);
+    assert.equal(exact.checkDropEvidence.rows.length,1);
   }
   const trigger="CREATE TRIGGER trg BEFORE INSERT OR UPDATE OF state, status ON public.jobs FOR EACH ROW EXECUTE FUNCTION private.guard()";
   const guard="CREATE FUNCTION private.guard() RETURNS trigger AS $$ BEGIN RETURN NEW; END $$ LANGUAGE plpgsql;";
