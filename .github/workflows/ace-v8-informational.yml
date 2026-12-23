@@ -115,7 +115,7 @@ jobs:
             !cl||cl.coverageComplete!==false||cl.databaseState!=='not-verified'||!nonnegative(cl.referenceCount)||
             !Array.isArray(cl.links)||cl.links.length!==cl.referenceCount||!validColumnCounts(cl.byStatus)||!validColumnCounts(cl.unresolvedByReason)||
             sumCounts(cl.byStatus)!==cl.referenceCount||sumCounts(cl.unresolvedByReason)!==(cl.byStatus.unresolved??0)||
-            !cd||cd.databaseState!=='not-verified'||cd.explicitOrderComparable!==true||!nonnegative(cd.declarationCount)||!Array.isArray(cd.columns)||!Array.isArray(cd.bootstrap)){
+            !cd||cd.databaseState!=='not-verified'||cd.explicitOrderComparable!==true||!nonnegative(cd.declarationCount)||!Array.isArray(cd.columns)||!Array.isArray(cd.bootstrap)||!Array.isArray(cd.unqualified)||!Array.isArray(cd.unqualifiedIssues)){
             console.log('- Evidencia de columnas no disponible o incompleta; no se puede certificar cobertura.');
             process.stderr.write('::warning::ACE column evidence inventory unavailable or invalid.\n');
           } else {
@@ -126,9 +126,12 @@ jobs:
               tupleObservations:cu.observations.filter(r=>r.origin==='literal-tuple-map').length,tupleReferences:cl.links.filter(r=>r.origin==='literal-tuple-map').length,
               references:cl.referenceCount,migrationLinked:cl.byStatus['unique-migration-declaration']??0,bootstrapLinked:cl.byStatus['bootstrap-only-declaration']??0,
               unresolved:cl.byStatus.unresolved??0,unresolvedByReason:cl.unresolvedByReason,columnDeclarations:cd.declarationCount,
-              columnIdentities:cd.columns.length,bootstrapDeclarations:cd.bootstrap.length,databaseState:'not-verified',scope:'proven-client-static'};
+              columnIdentities:cd.columns.length,bootstrapDeclarations:cd.bootstrap.length,unqualifiedDeclarations:cd.unqualified.filter(e=>e.kind==='declare').length,
+              unqualifiedIssues:cd.unqualifiedIssues.length,unresolvedWithCandidates:cl.links.filter(r=>r.status==='unresolved'&&r.candidateEvidence?.length>0).length,
+              historicalCandidateWitnesses:cl.links.reduce((n,r)=>n+(r.candidateEvidence?.length??0),0),databaseState:'not-verified',scope:'proven-client-static'};
             console.log('- Columnas admin/SSR con origen probado: '+counts.references+' referencias literales; '+counts.migrationLinked+' DDL estándar, '+counts.bootstrapLinked+
               ' solo bootstrap, '+counts.unresolved+' no resueltas. Observaciones dinámicas/complex: '+counts.diagnosticObservations+'; sin inferencia del estado real.');
+            console.log('- Referencias ambiguas con declaraciones históricas candidatas: '+counts.unresolvedWithCandidates+'; '+counts.historicalCandidateWitnesses+' testigos, no resuelven esquema ni aplicación.');
             process.stderr.write('ACE column evidence counts: '+JSON.stringify(counts)+'\n');
           }
           const methods = c.entries.filter(e => e.id.startsWith('api:'));
@@ -163,13 +166,12 @@ jobs:
             console.log('- Observaciones HTTP estáticas: ' + ledger.observationCount + '; ubicaciones: ' + ledger.distinctSourceLocations + '; inválidas: ' + ledger.invalidObservationCount + '. No equivale a peticiones reales.');
             process.stderr.write('ACE callsite ledger counts: ' + JSON.stringify(ledgerCounts) + '\n');
             const diagnosticRows = ledger.observations.filter(r=>['unresolved','partial','unproven-wrapper','diagnostic-only'].includes(r.status));
-            const candidateRows=[],reasonCounts=Object.create(null);
+            const candidateRows=[];
             for(const r of diagnosticRows){
               if(!/^[A-Za-z0-9._/\[\]()-]+$/.test(r.path??'')||!Number.isSafeInteger(r.line)||r.line<1||
                   !/^[a-f0-9]{40}$/.test(r.blob??'')||!(/^[a-z-]+$/.test(r.kind??'')&&/^[a-z-]+$/.test(r.reason??'')))continue;
-              const count=reasonCounts[r.reason]??0;
-              if(count>=5||candidateRows.length>=60)continue;
-              reasonCounts[r.reason]=count+1;
+              // Bounded exhaustive diagnostics for the current inventory, without source snippets or values.
+              if(candidateRows.length>=128)break;
               candidateRows.push({path:r.path,line:r.line,blob:r.blob,kind:r.kind,reason:r.reason,status:r.status});
             }
             process.stderr.write('ACE callsite diagnostic sample: ' + JSON.stringify({total:diagnosticRows.length,included:candidateRows.length,omitted:diagnosticRows.length-candidateRows.length,locations:candidateRows}) + '\n');
@@ -370,11 +372,11 @@ jobs:
             lines.push('- No comparable; no se puede afirmar conservación de evidencia de columnas.');
             process.stderr.write('::warning::ACE column evidence comparison unavailable or incomparable.\n');
           } else {
-            for(const k of ['changedGroups','lostReferences','lostMigration','lostBootstrap','newUnresolved','lostParameterProofVariants','omittedEvidenceCount'])assert.ok(Number.isSafeInteger(cc[k])&&cc[k]>=0);
+            for(const k of ['changedGroups','lostReferences','lostMigration','lostBootstrap','newUnresolved','lostParameterProofVariants','lostAmbiguousCandidateWitnesses','omittedEvidenceCount'])assert.ok(Number.isSafeInteger(cc[k])&&cc[k]>=0);
             assert.ok(Array.isArray(cc.evidence)&&cc.evidence.length+cc.omittedEvidenceCount===cc.changedGroups);
             lines.push('- Grupos con cambios: '+cc.changedGroups+'; referencias menos: '+cc.lostReferences,
               '- Evidencia DDL estándar reducida: '+cc.lostMigration+'; bootstrap reducida: '+cc.lostBootstrap,
-              '- Nuevas referencias no resueltas: '+cc.newUnresolved+'; variantes de prueba de parámetros perdidas: '+cc.lostParameterProofVariants+'; evidencias omitidas: '+cc.omittedEvidenceCount+'. No implica estado real de BD.');
+              '- Nuevas referencias no resueltas: '+cc.newUnresolved+'; variantes de prueba de parámetros perdidas: '+cc.lostParameterProofVariants+'; testigos históricos ambiguos perdidos: '+cc.lostAmbiguousCandidateWitnesses+'; evidencias omitidas: '+cc.omittedEvidenceCount+'. No implica estado real de BD.');
             if(cc.changedGroups>0)process.stderr.write('::warning::ACE column static evidence changed.\n');
             if(cc.omittedEvidenceCount>0)process.stderr.write('::warning::ACE column comparison evidence omitted by budget.\n');
             const safe=v=>typeof v==='string'&&/^[A-Za-z0-9 ._:/,-]+$/.test(v)?v:'[identificador omitido]';
@@ -383,7 +385,7 @@ jobs:
               lines.push('  - `'+safe(r.table)+'.'+safe(r.column)+'` '+safe(r.operation)+' ('+safe(r.clientKind)+' '+safe(r.origin)+'): refs −'+r.lostReferences+', DDL estándar −'+r.lostMigration+', no resueltas +'+r.newUnresolved);
             }
             process.stderr.write('ACE column comparison counts: '+JSON.stringify({status:cc.status,changedGroups:cc.changedGroups,
-              lostReferences:cc.lostReferences,lostMigration:cc.lostMigration,lostBootstrap:cc.lostBootstrap,newUnresolved:cc.newUnresolved,lostParameterProofVariants:cc.lostParameterProofVariants,omitted:cc.omittedEvidenceCount})+'\n');
+              lostReferences:cc.lostReferences,lostMigration:cc.lostMigration,lostBootstrap:cc.lostBootstrap,newUnresolved:cc.newUnresolved,lostParameterProofVariants:cc.lostParameterProofVariants,lostAmbiguousCandidateWitnesses:cc.lostAmbiguousCandidateWitnesses,omitted:cc.omittedEvidenceCount})+'\n');
           }
           if (rc === '2') {
             lines.push('- Presupuesto insuficiente para el manifiesto completo.');

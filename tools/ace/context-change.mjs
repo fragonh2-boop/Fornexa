@@ -191,7 +191,11 @@ function compareHttpLedger(base,head,diffEntries,targetModule=null) {
     Array.isArray(x.observations)&&x.observationCount===x.observations.length&&x.observations.every(r=>validEv(r)&&
       typeof r.kind==='string'&&typeof r.sourceScope==='string'&&typeof r.status==='string'&&typeof r.reason==='string'&&
       Array.isArray(r.sourceIds)&&Array.isArray(r.targetIds)&&[...r.sourceIds,...r.targetIds].every(s=>typeof s==='string')&&
-      (!r.wrapperEvidence||validEv(r.wrapperEvidence)));
+      (!r.wrapperEvidence||validEv(r.wrapperEvidence))&&
+      (!r.importEvidence||(validEv(r.importEvidence)&&r.importEvidence.path===r.path&&r.importEvidence.blob===r.blob))&&
+      (r.status!=='known-non-fetch'||(r.kind==='framework-path-variant'&&r.targetIds.length===0&&validEv(r.importEvidence)&&
+        ((r.reason==='next-navigation-path'&&['redirect','permanentRedirect'].includes(r.declaredOperation))||
+         (r.reason==='next-cache-invalidation'&&r.declaredOperation==='revalidatePath')))));
   if(!good(b)||!good(h)){out.status='incomparable';out.reason='invalid-or-incompatible-http-ledger';return out;}
   const affected=new Set(diffEntries.map(x=>x.path)),bidx=new Map(base.entries.map(e=>[e.id,e])),hidx=new Map(head.entries.map(e=>[e.id,e]));
   const sourceScope=(r,idx)=>{
@@ -371,6 +375,18 @@ function readColumnLedger(catalog) {
     if(!validPoint(r)||![r.fromLine,r.tableLiteralLine].every(positive)||!validOrigin(r)||
       r.columnLiteralLine!==undefined&&(!Number.isSafeInteger(r.columnLiteralLine)||r.columnLiteralLine<1)||!['admin','ssr'].includes(r.clientKind)||!ident(r.table)||!ident(r.column)||
         !ident(r.operation)||!linkStatuses.has(r.status))return {invalid:true};
+    if(r.candidateEvidence!==undefined){
+      if(r.status!=='unresolved'||!Array.isArray(r.candidateEvidence)||!r.candidateEvidence.length||
+        r.candidateEvidence.some(e=>!validPoint(e)||!Number.isSafeInteger(e.clauseIndex)||e.clauseIndex<0||
+          !['create-table','add-column','rename-column'].includes(e.form)||
+          !['standard-migration','empty-db-bootstrap','git-only-bootstrap'].includes(e.origin)||
+          (e.origin==='standard-migration'?!/^supabase\/migrations\/(?:\d{8}|\d{14})_[^/]+\.sql$/.test(e.path):
+            e.origin==='git-only-bootstrap'?!/^supabase\/bootstrap\/git-only-sql\/[^/]+\.sql$/.test(e.path):
+              !/^supabase\/bootstrap\/[^/]+\.sql$/.test(e.path))||
+          (e.qualification==='unqualified'?e.tableIdentity!==r.table||e.origin!=='standard-migration':
+            e.qualification!=='qualified'||!(/^[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*$/.test(e.tableIdentity||''))||e.tableIdentity.split('.')[1]!==r.table))||
+        new Set(r.candidateEvidence.map(e=>JSON.stringify([e.path,e.blob,e.line,e.clauseIndex,e.tableIdentity]))).size!==r.candidateEvidence.length)return {invalid:true};
+    }
     if(r.status==='unresolved'){if(typeof r.reason!=='string'||r.definition)return {invalid:true};}
     else if(!validPoint(r.definition)||!/^public\.[a-z_][a-z0-9_]*$/.test(r.tableIdentity||'')||
       r.status==='unique-migration-declaration'&&r.definition.origin!=='standard-migration'||
@@ -400,12 +416,12 @@ function scopedColumn(catalog,row,module){
 }
 function compactColumnRef(r){
   return {column:r.column,status:r.status,...(r.reason?{reason:r.reason}:{}),...(r.tableIdentity?{tableIdentity:r.tableIdentity}:{}),
-    ...(r.definition?{definition:r.definition}:{})};
+    ...(r.definition?{definition:r.definition}:{}),...(r.candidateEvidence?{candidateEvidence:r.candidateEvidence}:{})};
 }
 function relevantColumnEvidence(catalog,diffByPath,targetModule){
   const read=readColumnLedger(catalog);if(!read)return null;
   if(read.invalid)return {status:'invalid-evidence',referenceCount:0,standardCount:0,bootstrapCount:0,unresolvedCount:0,diagnosticCount:0,rows:[]};
-  const affected=r=>(diffByPath.has(r.path)||r.definition&&diffByPath.has(r.definition.path)||(r.callEvidence||[]).some(c=>diffByPath.has(c.path)||c.objectProvider&&diffByPath.has(c.objectProvider.path)||(c.forwarding||[]).some(f=>diffByPath.has(f.path))))&&scopedColumn(catalog,r,targetModule);
+  const affected=r=>(diffByPath.has(r.path)||r.definition&&diffByPath.has(r.definition.path)||(r.candidateEvidence||[]).some(e=>diffByPath.has(e.path))||(r.callEvidence||[]).some(c=>diffByPath.has(c.path)||c.objectProvider&&diffByPath.has(c.objectProvider.path)||(c.forwarding||[]).some(f=>diffByPath.has(f.path))))&&scopedColumn(catalog,r,targetModule);
   const links=read.links.filter(affected),diagnostics=read.observations.filter(r=>r.status==='diagnostic-only'&&affected(r));
   if(!links.length&&!diagnostics.length)return null;
   const groups=new Map();
@@ -438,18 +454,33 @@ function compareColumnEvidence(base,head,diffEntries,targetModule=null) {
   for(const key of new Set([...bGroups.keys(),...hGroups.keys()])){
     const before=bGroups.get(key)||[],after=hGroups.get(key)||[],r=before[0]??after[0];
     if(!scopedColumn(before.length?base:head,r,targetModule))continue;
-    const changedEvidence=[...new Set([...before,...after].flatMap(x=>[x.path,...(x.definition?[x.definition.path]:[]),...(x.callEvidence||[]).flatMap(c=>[c.path,...(c.objectProvider?[c.objectProvider.path]:[]),...(c.forwarding||[]).map(f=>f.path)])]))].filter(p=>diff.has(p)).sort();
+    const changedEvidence=[...new Set([...before,...after].flatMap(x=>[x.path,...(x.definition?[x.definition.path]:[]),...(x.candidateEvidence||[]).map(e=>e.path),...(x.callEvidence||[]).flatMap(c=>[c.path,...(c.objectProvider?[c.objectProvider.path]:[]),...(c.forwarding||[]).map(f=>f.path)])]))].filter(p=>diff.has(p)).sort();
     if(!changedEvidence.length)continue;
     const lostReferences=Math.max(0,before.length-after.length),lostMigration=Math.max(0,count(before,'unique-migration-declaration')-count(after,'unique-migration-declaration')),
       lostBootstrap=Math.max(0,count(before,'bootstrap-only-declaration')-count(after,'bootstrap-only-declaration')),
       newUnresolved=Math.max(0,count(after,'unresolved')-count(before,'unresolved'));
     const proofCount=arr=>new Set(arr.flatMap(x=>(x.callEvidence||[]).map(c=>JSON.stringify([c.path,c.line,c.argumentIndex,(c.forwarding||[]).map(f=>[f.path,f.line,f.argumentIndex]),c.objectProvider?[c.objectProvider.path,c.objectProvider.functionLine,c.objectProvider.propertyKey]:null])))).size;
     const lostParameterProofVariants=Math.max(0,proofCount(before)-proofCount(after));
-    if(!lostReferences&&!lostMigration&&!lostBootstrap&&!newUnresolved&&!lostParameterProofVariants)continue;
+    const candidateCounts=arr=>{
+      const max=new Map();
+      for(const row of arr.filter(x=>x.status==='unresolved')){
+        const counts=new Map();
+        for(const e of row.candidateEvidence||[]){
+          const key=JSON.stringify([e.path,e.tableIdentity,e.origin,e.qualification,e.form]);
+          counts.set(key,(counts.get(key)||0)+1);
+        }
+        for(const [key,n] of counts)max.set(key,Math.max(max.get(key)||0,n));
+      }
+      return max;
+    };
+    const beforeCandidates=candidateCounts(before),afterCandidates=candidateCounts(after);
+    const lostAmbiguousCandidateWitnesses=after.some(x=>x.status==='unresolved')?
+      [...beforeCandidates].reduce((n,[k,v])=>n+Math.max(0,v-(afterCandidates.get(k)||0)),0):0;
+    if(!lostReferences&&!lostMigration&&!lostBootstrap&&!newUnresolved&&!lostParameterProofVariants&&!lostAmbiguousCandidateWitnesses)continue;
     const evidence=arr=>arr.map(x=>({path:x.path,blob:x.blob,line:x.line,fromLine:x.fromLine,tableLiteralLine:x.tableLiteralLine,origin:x.origin,
       ...(['proven-parameter-call','proven-object-parameter-call'].includes(x.origin)?{parameterLine:x.parameterLine,functionLine:x.functionLine,...(x.propertyKey?{propertyKey:x.propertyKey,destructureLine:x.destructureLine}:{}),callEvidence:x.callEvidence}:{clientBindingLine:x.clientBindingLine,factoryImportLine:x.factoryImportLine}),
       ...(x.columnLiteralLine?{columnLiteralLine:x.columnLiteralLine}:{}),...(x.tupleEvidence?{tupleEvidence:x.tupleEvidence}:{}),clientKind:x.clientKind,...compactColumnRef(x)})).sort((a,b)=>a.line-b.line);
-    rows.push({path:r.path,table:r.table,column:r.column,operation:r.operation,clientKind:r.clientKind,origin:r.origin,lostReferences,lostMigration,lostBootstrap,newUnresolved,lostParameterProofVariants,
+    rows.push({path:r.path,table:r.table,column:r.column,operation:r.operation,clientKind:r.clientKind,origin:r.origin,lostReferences,lostMigration,lostBootstrap,newUnresolved,lostParameterProofVariants,lostAmbiguousCandidateWitnesses,
       changedEvidence,baseEvidence:evidence(before),headEvidence:evidence(after)});
   }
   rows.sort((a,b)=>a.path.localeCompare(b.path)||a.table.localeCompare(b.table)||a.column.localeCompare(b.column)||a.operation.localeCompare(b.operation));
@@ -914,6 +945,7 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
         lostReferences:columnComparisonRows.reduce((n,r)=>n+r.lostReferences,0),lostMigration:columnComparisonRows.reduce((n,r)=>n+r.lostMigration,0),
         lostBootstrap:columnComparisonRows.reduce((n,r)=>n+r.lostBootstrap,0),newUnresolved:columnComparisonRows.reduce((n,r)=>n+r.newUnresolved,0),
         lostParameterProofVariants:columnComparisonRows.reduce((n,r)=>n+r.lostParameterProofVariants,0),
+        lostAmbiguousCandidateWitnesses:columnComparisonRows.reduce((n,r)=>n+(r.lostAmbiguousCandidateWitnesses??0),0),
         omittedEvidenceCount:columnComparisonRows.length-selectedColumnComparisonRows.length,evidence:selectedColumnComparisonRows,
       }}:{}),
       ...(sqlDeclarationComparison?{sqlDeclarationComparison:{
@@ -1810,6 +1842,20 @@ function selfTest() {
     const objPlan=planChange({catalog:objBase,baseSha:'c'.repeat(40),headSha:baseSha,diffEntries:objDiff,budget:65536});
     assert.equal(objPlan.manifest.columnEvidence.evidence[0].callEvidence[0].objectProvider.path,providerPath);
     assert.equal(compareColumnEvidence(objBase,make(headSha,[{...obj,callEvidence:[{...obj.callEvidence[0],objectProvider:{...provider,blob:'bad'}}]}]),objDiff).status,'incomparable');
+    const candidatePath='supabase/migrations/20260101000000_jobs.sql',candidatePath2='supabase/migrations/20260201000000_jobs.sql';
+    const candidate={path:candidatePath,blob:'6'.repeat(40),line:3,clauseIndex:0,tableIdentity:'jobs',origin:'standard-migration',qualification:'unqualified',form:'create-table'};
+    const candidate2={...candidate,path:candidatePath2,tableIdentity:'public.jobs',qualification:'qualified'};
+    const amb={...ref,status:'unresolved',reason:'ambiguous-standard-table-declaration',definition:undefined,candidateEvidence:[candidate,candidate2]};
+    const ambBase=make(baseSha,[amb]),ambHead=make(headSha,[{...amb,candidateEvidence:[candidate2]}]);
+    const ambDiff=[{path:candidatePath,status:'D'}],ambLoss=compareColumnEvidence(ambBase,ambHead,ambDiff);
+    assert.equal(ambLoss.status,'comparable');assert.equal(ambLoss.contracts.length,1);
+    assert.equal(ambLoss.contracts[0].lostAmbiguousCandidateWitnesses,1);
+    assert.equal(ambLoss.contracts[0].lostMigration,0);
+    const ambPlan=planChange({catalog:ambBase,baseSha:'c'.repeat(40),headSha:baseSha,diffEntries:ambDiff,budget:65536});
+    assert.equal(ambPlan.manifest.columnEvidence.evidence[0].columns[0].candidateEvidence.length,2);
+    assert.equal(compareColumnEvidence(ambBase,make(headSha,[{...amb,candidateEvidence:[{...candidate,line:15},candidate2]}]),ambDiff).contracts.length,0);
+    assert.equal(compareColumnEvidence(ambBase,make(headSha,[ref]),ambDiff).contracts.length,0);
+    assert.equal(compareColumnEvidence(ambBase,make(headSha,[{...amb,candidateEvidence:[{...candidate,blob:'bad'}]}]),ambDiff).status,'incomparable');
     assert.equal(compareColumnEvidence(base,make(headSha,[{...ref,blob:'bad'}]),diff).status,'incomparable');
     const cc={status:'comparable',contracts:[],columnComparison:compare};
     const run=budget=>planChange({catalog:head,baseSha,headSha,diffEntries:diff,budget,contractComparison:cc});

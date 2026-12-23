@@ -190,9 +190,10 @@ export function explicitForeignKeysInStatement(text,startLine) {
 
 // Qualified explicit table-column declarations. This is not a database schema inspection.
 const reservedTableParts=new Set(['constraint','foreign','primary','unique','check','exclude','like','index']);
-export function explicitColumnsInStatement(text,startLine){
-  const create=new RegExp('^create\\s+table\\s+(?:if\\s+not\\s+exists\\s+)?('+qid+')\\s*\\(','i').exec(text);
-  const alter=new RegExp('^alter\\s+table\\s+(?:if\\s+exists\\s+)?(?:only\\s+)?('+qid+')\\s+','i').exec(text);
+export function explicitColumnsInStatement(text,startLine,{unqualified=false}={}){
+  const tablePattern=unqualified?ident:qid;
+  const create=new RegExp('^create\\s+table\\s+(?:if\\s+not\\s+exists\\s+)?('+tablePattern+')\\s*\\(','i').exec(text);
+  const alter=new RegExp('^alter\\s+table\\s+(?:if\\s+exists\\s+)?(?:only\\s+)?('+tablePattern+')\\s+','i').exec(text);
   const head=create??alter;if(!head)return {rows:[],issues:[]};
   const tableIdentity=head[1].toLowerCase();let parts=null;
   if(create){const after=text.slice(head[0].length),lex=lexSqlTopLevel(after);if(lex?.close>=0)parts=splitSqlParts(after.slice(0,lex.close),head[0].length);}
@@ -224,7 +225,7 @@ export function explicitColumnsInStatement(text,startLine){
 
 // Column declarations from standard migrations and bootstrap are deliberately separate.
 function buildExplicitColumnLineage(ordered,bootstrapFiles,orderComparable) {
-  const groups=new Map(),rollback=[],bootstrap=[],bootstrapTables=[],issues=[],bootstrapIssues=[];
+  const groups=new Map(),rollback=[],bootstrap=[],bootstrapTables=[],issues=[],bootstrapIssues=[],unqualified=[],unqualifiedIssues=[];
   const files=[...ordered.map(f=>({...f,origin:f.rollback?'rollback':'standard-migration'})),
     ...bootstrapFiles.map(f=>({...f,origin:f.path.includes('/git-only-sql/')?'git-only-bootstrap':'empty-db-bootstrap'}))];
   for(const f of files){
@@ -238,6 +239,11 @@ function buildExplicitColumnLineage(ordered,bootstrapFiles,orderComparable) {
         if(tbl)bootstrapTables.push({...ctx,tableIdentity:(tbl[1]+'.'+tbl[2]).toLowerCase(),name:tbl[2].toLowerCase(),line:stmt.startLine});
       }
       dest.push(...r.issues.map(x=>({...ctx,...x})));
+      if(!isBootstrap&&!f.rollback){
+        const u=explicitColumnsInStatement(stmt.text,stmt.startLine,{unqualified:true});
+        unqualified.push(...u.rows.map(row=>({...ctx,...row,schema:null,qualification:'unqualified'})));
+        unqualifiedIssues.push(...u.issues.map(x=>({...ctx,...x})));
+      }
       for(const row of r.rows){
         const e={...ctx,...row};
         if(isBootstrap){bootstrap.push(e);continue;}
@@ -260,7 +266,26 @@ function buildExplicitColumnLineage(ordered,bootstrapFiles,orderComparable) {
   });
   return {scope:'explicit-qualified-column-ddl-history',databaseState:'not-verified',explicitOrderComparable,
     declarationCount:columns.reduce((n,g)=>n+g.history.filter(e=>e.kind==='declare').length,0),columns,
-    rollback,bootstrap,bootstrapTables,issues,bootstrapIssues};
+    rollback,bootstrap,bootstrapTables,issues,bootstrapIssues,unqualified,unqualifiedIssues};
+}
+
+// Historical candidates for an ambiguous explicit table/column. A declaration is
+// not a proof of schema resolution, migration application, or final database state.
+export function columnDeclarationCandidates(ddl,table,column) {
+  if(!ddl?.explicitOrderComparable||!name.test(table)||!name.test(column))return [];
+  const byKey=new Map();
+  const add=(e,qualification)=>{
+    if(e.kind!=='declare'||!e.path||!/^[a-f0-9]{40}$/.test(e.blob||'')||!Number.isSafeInteger(e.line)||e.line<1||
+      !Number.isSafeInteger(e.clauseIndex)||e.clauseIndex<0)return;
+    const candidate={path:e.path,blob:e.blob,line:e.line,clauseIndex:e.clauseIndex,tableIdentity:e.tableIdentity,
+      origin:e.origin,qualification,form:e.form};
+    byKey.set(JSON.stringify(candidate),candidate);
+  };
+  for(const g of ddl.columns||[])if(g.column===column&&g.tableIdentity.split('.').at(-1)===table)
+    for(const e of g.history||[])add(e,'qualified');
+  for(const e of ddl.unqualified||[])if(e.tableIdentity===table&&e.column===column)add(e,'unqualified');
+  for(const e of ddl.bootstrap||[])if(e.tableIdentity.split('.').at(-1)===table&&e.column===column)add(e,'qualified');
+  return [...byKey.values()].sort((a,b)=>a.path.localeCompare(b.path)||a.line-b.line||a.clauseIndex-b.clauseIndex||a.tableIdentity.localeCompare(b.tableIdentity));
 }
 
 // Qualified, explicit top-level trigger DDL only. Never infer enabled/applied state or dynamic SQL.
@@ -447,6 +472,17 @@ export function selfTestSqlLineage(assert) {
     assert.equal(repeated.columns.find(x=>x.column==='id').latestExplicitDeclaration,null);
     assert.equal(build([f(1,table),f(2,'ALTER TABLE public.a DROP COLUMN id;','rollback/')]).columnLineage.rollback.length,1);
     assert.equal(explicitColumnsInStatement("CREATE TABLE a (id uuid)",1).rows.length,0);
+    const mixed=build([f(1,table),f(2,'CREATE TABLE a (id uuid); ALTER TABLE a ADD COLUMN name text;'),f(3,'ALTER TABLE public.a ADD COLUMN IF NOT EXISTS id uuid;')],
+      [{...bootstrap,code:'CREATE TABLE public.a (id uuid);'}]).columnLineage;
+    assert.equal(mixed.unqualified.length,2);
+    assert.ok(mixed.unqualified.every(e=>e.qualification==='unqualified'&&e.schema===null&&e.tableIdentity==='a'));
+    assert.equal(mixed.declarationCount,3);
+    const hist=columnDeclarationCandidates(mixed,'a','id');
+    assert.equal(hist.length,4);assert.equal(hist.filter(x=>x.qualification==='unqualified').length,1);
+    assert.equal(hist.filter(x=>x.origin==='git-only-bootstrap').length,1);
+    assert.equal(columnDeclarationCandidates(mixed,'a','name').length,1);
+    assert.equal(columnDeclarationCandidates({...mixed,explicitOrderComparable:false},'a','id').length,0);
+    assert.equal(explicitColumnsInStatement("CREATE TABLE public.a (id uuid)",1,{unqualified:true}).rows.length,0);
     assert.equal(explicitColumnsInStatement("CREATE TABLE public.a (id uuid, CHECK (id IS NOT NULL), unique(id))",1).rows.length,1);
     assert.equal(explicitColumnsInStatement('CREATE TABLE public.a ("id" uuid)',1).issues.length,1);
     assert.equal(build([f(1,table),f(2,'ALTER TABLE public.a ADD COLUMN "x" text;')]).columnLineage.explicitOrderComparable,false);
