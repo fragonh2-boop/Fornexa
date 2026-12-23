@@ -1,6 +1,6 @@
 import { identifyPwa } from './context-pwa-probe.mjs';
 import { addRegulatoryDownload } from './context-storage-helper-probe.mjs';
-import { columnDeclarationCandidates, explicitColumnShapeEvidence, lineageFromTree, selfTestSqlLineage } from './context-sql-lineage-probe.mjs';
+import { columnDeclarationCandidates, describeForeignKeyEndpoint, explicitColumnShapeEvidence, lineageFromTree, selfTestSqlLineage } from './context-sql-lineage-probe.mjs';
 import { identify, qrSourcePaths, nativeRootAlternative } from './context-qr-probe.mjs';
 // ACE v8: deterministic per-SHA architecture catalog and relation engine (pure, git-free).
 import assert from 'node:assert/strict';
@@ -7100,10 +7100,17 @@ export function relate(entries, analysesInput, { nativeNavigation = null, pwa = 
     };
     for(const d of candidates){
       const a=defFor(d.sourceIdentity),b=defFor(d.targetIdentity);
-      const unlinked=reason=>foreignKeyGraph.unlinked.push({sourceIdentity:d.sourceIdentity,targetIdentity:d.targetIdentity,constraintName:d.constraintName,
-        sourceColumns:d.sourceColumns,targetColumns:d.targetColumns,path:d.path,blob:d.blob,line:d.line,clauseIndex:d.clauseIndex,reason});
-      if(!a.entry||!b.entry){unlinked(a.reason?'source-'+a.reason:'target-'+b.reason);continue;}
       const valid=e=>analysesObj[e.path]?.blob===e.blob&&/^[a-f0-9]{40}$/.test(e.blob||'')&&Number.isSafeInteger(e.line)&&e.line>0;
+      const unlinked=reason=>foreignKeyGraph.unlinked.push({sourceIdentity:d.sourceIdentity,targetIdentity:d.targetIdentity,constraintName:d.constraintName,
+        sourceColumns:d.sourceColumns,targetColumns:d.targetColumns,path:d.path,blob:d.blob,line:d.line,clauseIndex:d.clauseIndex,reason,
+        endpointEvidence:{
+          source:describeForeignKeyEndpoint(d.sourceIdentity,fk.tableDeclarations,valid),
+          target:describeForeignKeyEndpoint(d.targetIdentity,fk.tableDeclarations,valid),
+          sourceCatalogReason:a.reason??null,targetCatalogReason:b.reason??null,
+          declarationEvidenceValid:valid(d),
+          databaseState:'not-verified'
+        }});
+      if(!a.entry||!b.entry){unlinked(a.reason?'source-'+a.reason:'target-'+b.reason);continue;}
       if(![d,a.def,b.def].every(valid)){unlinked('invalid-source-evidence');continue;}
       const linked=addRelation({from:a.entry.id,to:b.entry.id,kind:'sql-foreign-key',rule:'R18 sql-fk',status:d.constraintName?'mapped':'partial',
         via:'explicit-top-level-fk-ddl',declarationState:d.constraintName?'named-latest-explicit':'unnamed-history-only',
@@ -8249,6 +8256,18 @@ function runSelfTests() {
     assert.equal(rows.length,4);assert.equal(base.foreignKeyGraph.candidateCount,5);assert.equal(base.foreignKeyGraph.linkedCount,4);
     assert.equal(base.foreignKeyGraph.namedLinked,1);assert.equal(base.foreignKeyGraph.unnamedHistoryLinked,3);
     assert.equal(base.foreignKeyGraph.unlinked[0].reason,'target-table-not-in-local-catalog');
+    const auth=base.foreignKeyGraph.unlinked[0].endpointEvidence;
+    assert.equal(auth.source.status,'unique-qualified-declaration');
+    assert.equal(auth.target.status,'qualified-auth-reference-no-local-definition');
+    assert.equal(auth.targetCatalogReason,'table-not-in-local-catalog');
+    assert.equal(auth.declarationEvidenceValid,true);
+    assert.equal(auth.databaseState,'not-verified');
+    const doubleUnknown=catalog({[file]:tables,[more]:'CREATE TABLE a (id uuid);'}).foreignKeyGraph.unlinked.find(r=>r.targetIdentity==='auth.users');
+    assert.equal(doubleUnknown.endpointEvidence.source.status,'multiple-standard-declarations');
+    assert.equal(doubleUnknown.endpointEvidence.target.status,'qualified-auth-reference-no-local-definition');
+    assert.equal(doubleUnknown.endpointEvidence.source.candidates.length,2);
+    assert.ok(doubleUnknown.endpointEvidence.sourceCatalogReason);
+
     assert.equal(base.foreignKeyGraph.databaseState,'not-verified');
     assert.ok(rows.some(r=>r.from==='table:a'&&r.to==='table:a'&&r.status==='partial'));
     const named=rows.find(r=>r.constraintName==='tenant_fk');

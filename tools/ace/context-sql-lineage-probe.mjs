@@ -189,6 +189,19 @@ export function explicitForeignKeysInStatement(text,startLine) {
   return {declarations,drops,issues};
 }
 
+// Describe both endpoints independently without choosing between schemas or claiming live DDL.
+export function describeForeignKeyEndpoint(identity,tableDeclarations,validEvidence) {
+  if(typeof identity!=='string'||!new RegExp('^'+qid+'$','i').test(identity)||!Array.isArray(tableDeclarations))
+    return {status:'invalid-identity-or-inventory',candidates:[]};
+  const [schema,name]=identity.split('.');
+  const defs=tableDeclarations.filter(t=>t.name===name);
+  if(defs.some(t=>!validEvidence(t)))return {status:'invalid-definition-evidence',candidates:[]};
+  const candidates=defs.map(t=>({schema:t.schema,name:t.name,path:t.path,blob:t.blob,line:t.line}));
+  if(!defs.length)return {status:identity==='auth.users'?'qualified-auth-reference-no-local-definition':'no-standard-declaration',candidates};
+  if(defs.length!==1)return {status:'multiple-standard-declarations',candidates};
+  return {status:defs[0].schema===schema?'unique-qualified-declaration':'qualification-not-proven',candidates};
+}
+
 // Qualified explicit table-column declarations. This is not a database schema inspection.
 const reservedTableParts=new Set(['constraint','foreign','primary','unique','check','exclude','like','index']);
 // Digest exact comment-stripped SQL clause text, without exposing literals or claiming semantic equality.
@@ -841,6 +854,21 @@ export function selfTestSqlLineage(assert) {
     assert.equal(build([f(1,base),f(2,drop,'rollback/')]).foreignKeyLineage.rollback.length,1);
     assert.equal(build([f(1,base),f(2,base)]).foreignKeyLineage.explicitOrderComparable,false);
     assert.equal(build([f(1,"CREATE TABLE public.a (id uuid references auth.users(id));")]).foreignKeyLineage.unnamedDeclarationCount,1);
+    const managed=build([f(1,'CREATE TABLE public.a (id uuid REFERENCES auth.users(id));')]).foreignKeyLineage;
+    const valid=e=>/^[a-f0-9]{40}$/.test(e.blob)&&e.line>0;
+    const endpoint=(id,defs=managed.tableDeclarations)=>describeForeignKeyEndpoint(id,defs,valid);
+    assert.equal(endpoint('public.a').status,'unique-qualified-declaration');
+    assert.equal(endpoint('auth.users').status,'qualified-auth-reference-no-local-definition');
+    assert.equal(endpoint('public.users').status,'no-standard-declaration');
+    assert.equal(endpoint('auth.users',build([f(1,'CREATE TABLE public.users (id uuid);')]).foreignKeyLineage.tableDeclarations).status,'qualification-not-proven');
+    const custom=build([f(1,'CREATE TABLE a (id uuid);'),f(2,'CREATE TABLE public.a (id uuid);')]).foreignKeyLineage;
+    assert.equal(endpoint('public.a',custom.tableDeclarations).status,'multiple-standard-declarations');
+    assert.equal(endpoint('public.a',custom.tableDeclarations).candidates.length,2);
+    assert.equal(endpoint('public.a',[{...managed.tableDeclarations[0],blob:'bad'}]).status,'invalid-definition-evidence');
+    assert.equal(endpoint('public.a',[{...managed.tableDeclarations[0],schema:null}]).status,'qualification-not-proven');
+    assert.equal(endpoint('bad').status,'invalid-identity-or-inventory');
+    assert.equal(endpoint('auth.users',build([f(1,'CREATE TABLE auth.users (id uuid);')]).foreignKeyLineage.tableDeclarations).status,'unique-qualified-declaration');
+
     assert.equal(explicitForeignKeysInStatement("CREATE TABLE public.a (id uuid REFERENCES b(id))",1).issues.length,1);
     assert.equal(explicitForeignKeysInStatement("CREATE TABLE public.a (id uuid REFERENCES public.b(id) ON DELETE SET NULL (bad))",1).issues.length,1);
     assert.equal(explicitForeignKeysInStatement("CREATE TABLE public.a (id uuid REFERENCES public.b(id) ON UPDATE SET NULL (id))",1).issues.length,1);
