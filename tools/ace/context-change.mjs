@@ -192,6 +192,7 @@ function compareHttpLedger(base,head,diffEntries,targetModule=null) {
       typeof r.kind==='string'&&typeof r.sourceScope==='string'&&typeof r.status==='string'&&typeof r.reason==='string'&&
       Array.isArray(r.sourceIds)&&Array.isArray(r.targetIds)&&[...r.sourceIds,...r.targetIds].every(s=>typeof s==='string')&&
       (!r.wrapperEvidence||validEv(r.wrapperEvidence))&&
+      (!r.wrapperChainEvidence||(Array.isArray(r.wrapperChainEvidence)&&r.wrapperChainEvidence.length>0&&r.wrapperChainEvidence.every(e=>validEv(e)&&e.role==='wrapper-forward'&&(e.importLine===undefined||Number.isSafeInteger(e.importLine)&&e.importLine>0))))&&
       (!r.importEvidence||(validEv(r.importEvidence)&&r.importEvidence.path===r.path&&r.importEvidence.blob===r.blob))&&
       (r.status!=='known-non-fetch'||(r.kind==='framework-path-variant'&&r.targetIds.length===0&&validEv(r.importEvidence)&&
         ((r.reason==='next-navigation-path'&&['redirect','permanentRedirect'].includes(r.declaredOperation))||
@@ -215,10 +216,10 @@ function compareHttpLedger(base,head,diffEntries,targetModule=null) {
     }
     return map;
   };
-  const changedPaths=(rows,idx)=>[...new Set(rows.flatMap(r=>[r.path,r.wrapperEvidence?.path,
+  const changedPaths=(rows,idx)=>[...new Set(rows.flatMap(r=>[r.path,r.wrapperEvidence?.path,...(r.wrapperChainEvidence||[]).map(e=>e.path),
     ...r.sourceIds.map(id=>idx.get(id)?.path),...r.targetIds.map(id=>idx.get(id)?.path)]))].filter(p=>affected.has(p)).sort();
   const compact=r=>({path:r.path,line:r.line,blob:r.blob,kind:r.kind,sourceScope:r.sourceScope,
-    method:r.method??null,status:r.status,reason:r.reason,...(r.wrapperEvidence?{wrapperEvidence:r.wrapperEvidence}:{})});
+    method:r.method??null,status:r.status,reason:r.reason,...(r.wrapperEvidence?{wrapperEvidence:r.wrapperEvidence}:{}),...(r.wrapperChainEvidence?{wrapperChainEvidence:r.wrapperChainEvidence}:{})});
   const bg=groups(b,proved,false,bidx),hg=groups(h,proved,false,hidx);
   out.status='comparable';
   for(const [k,rows] of bg){
@@ -1691,6 +1692,12 @@ function selfTest() {
     assert.equal(compareHttpLedger(make([row]),make([{...row,line:18}]),diff).losses.length,0);
     assert.equal(compareHttpLedger(make([row]),make([{...row,status:'partial'}]),diff).losses[0].lostMappedCount,1);
     assert.equal(compareHttpLedger(make([wrapper]),make([]),[{path:wrap,status:'D'}]).losses.length,1);
+    const relay='lib/relay-wrapper.ts',multi={...wrapper,status:'partial',hops:2,wrapperChainEvidence:[{path:relay,line:3,blob:'3'.repeat(40),role:'wrapper-forward',importLine:1}]};
+    const relayLoss=compareHttpLedger(make([multi]),make([]),[{path:relay,status:'D'}]);
+    assert.equal(relayLoss.losses.length,1);
+    assert.deepEqual(relayLoss.losses[0].changedEvidence,[relay]);
+    assert.equal(relayLoss.losses[0].baseObservations[0].wrapperChainEvidence[0].path,relay);
+    assert.equal(compareHttpLedger(make([multi]),make([{...multi,wrapperChainEvidence:[{...multi.wrapperChainEvidence[0],blob:'bad'}]}]),diff).status,'incomparable');
     assert.equal(compareHttpLedger(make([row]),make([]),[{path:route,status:'D'}]).losses.length,1);
     assert.equal(compareHttpLedger(make([row]),make([]),[{path:'other.ts',status:'M'}]).losses.length,0);
     assert.equal(compareHttpLedger(make([row]),make([]),diff,'mobile').losses.length,0);
