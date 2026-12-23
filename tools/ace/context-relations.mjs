@@ -2758,6 +2758,85 @@ function extractTelemetryDispatch(ast,binder) {
     {role:'rpc-method',line:lineAt(ast,method)}]};
 }
 
+// The existence of a static rejection branch is a witness, not a proof of
+// authentication dominance, actual credentials, policy enforcement or runtime security.
+const ACCESS_GUARD_PROVIDERS=Object.freeze({
+  'lib/auth-context.ts':{getAuthenticatedContext:'session-context',getAuthenticatedOrReviewContext:'session-or-review-context'},
+  'lib/mobile-transport-auth.ts':{authorizeMobileStop:'mobile-stop-token'},
+  'lib/mobile-trip-access.ts':{mobileTripAccessForToken:'mobile-trip-token'},
+  'lib/cmr-access.ts':{documentForAccessKey:'cmr-access-key',documentForViewSession:'cmr-view-session'},
+  'lib/dock-portal.ts':{resolveDockPortal:'dock-portal-token'},
+  'lib/supabase/server.ts':{getAuthenticatedUser:'session-user'}
+});
+function extractAccessGuardWitnesses(filePath,ast,binder,topLevelFns,handlers,tsPathsSet){
+  if(!/^app\/(?:.*\/)?route\.(?:ts|tsx|js|mjs)$/.test(filePath))return [];
+  const valueNamedImport=r=>r?.kind==='import'&&!r.reassigned&&ts.isImportSpecifier(r.declNode)&&!r.declNode.isTypeOnly&&!r.declNode.parent.parent.isTypeOnly;
+  const providerFor=call=>{
+    if(!call||!ts.isCallExpression(call)||call.questionDotToken||!ts.isIdentifier(call.expression))return null;
+    const r=binder.resolveRef(call.expression);
+    if(!valueNamedImport(r))return null;
+    const path=resolveLocal(filePath,r.spec,tsPathsSet);
+    const allowed=ACCESS_GUARD_PROVIDERS[path],category=allowed&&Object.hasOwn(allowed,r.importedName)?allowed[r.importedName]:null;
+    return category?{providerPath:path,providerName:r.importedName,category,importLine:r.line}:null;
+  };
+  const denialFor=then=>{
+    const ret=ts.isBlock(then)&&then.statements.length===1?then.statements[0]:then;
+    if(!ts.isReturnStatement(ret)||!ret.expression)return null;
+    const call=unwrapTypeExpr(ret.expression);
+    if(!ts.isCallExpression(call)||call.questionDotToken||!ts.isPropertyAccessExpression(call.expression)||call.expression.questionDotToken||
+      call.expression.name.text!=='json'||!ts.isIdentifier(call.expression.expression)||call.arguments.length!==2)return null;
+    const recv=call.expression.expression,r=binder.resolveRef(recv);
+    if(!(recv.text==='Response'&&!r)&&!(valueNamedImport(r)&&r.spec==='next/server'&&r.importedName==='NextResponse'))return null;
+    const init=unwrapTypeExpr(call.arguments[1]);
+    if(!ts.isObjectLiteralExpression(init)||init.properties.some(p=>!ts.isPropertyAssignment(p)||!(ts.isIdentifier(p.name)||ts.isStringLiteral(p.name))))return null;
+    const status=init.properties.filter(p=>p.name.text==='status');
+    if(status.length!==1||!ts.isNumericLiteral(status[0].initializer)||!['401','403'].includes(status[0].initializer.text))return null;
+    return {denialLine:lineAt(ast,ret),denialStatus:Number(status[0].initializer.text)};
+  };
+  const byFn=new Map();
+  for(const item of topLevelFns){
+    const fn=item.fnNode,rows=[];
+    if(!fn.body||!ts.isBlock(fn.body)){byFn.set(fn,rows);continue;}
+    const walk=n=>{
+      if(n!==fn.body&&ts.isFunctionLike(n))return;
+      if(ts.isIfStatement(n)&&ts.isBlock(n.parent)){
+        const cond=unwrapTypeExpr(n.expression);
+        if(ts.isPrefixUnaryExpression(cond)&&cond.operator===ts.SyntaxKind.ExclamationToken){
+          const ident=unwrapTypeExpr(cond.operand),rec=ts.isIdentifier(ident)?binder.resolveRef(ident):null;
+          const decl=rec?.kind==='const'&&!rec.reassigned?rec.declNode:null;
+          if(decl&&ts.isVariableDeclaration(decl)&&decl.parent.parent.parent===n.parent&&decl.getStart(ast)<n.getStart(ast)&&decl.initializer){
+            const init=unwrapTypeExpr(decl.initializer);
+            const provider=ts.isAwaitExpression(init)?providerFor(unwrapTypeExpr(init.expression)):null;
+            const denial=denialFor(n.thenStatement);
+            if(provider&&denial)rows.push({...provider,...denial,bindingLine:lineAt(ast,decl),callLine:lineAt(ast,init.expression),
+              guardLine:lineAt(ast,n),region:n.parent===fn.body?'top-level-block':'nested-block'});
+          }
+        }
+      }
+      ts.forEachChild(n,walk);
+    };
+    walk(fn.body);byFn.set(fn,rows);
+  }
+  const out=[];
+  for(const h of handlers){
+    const items=topLevelFns.filter(f=>f.isExp&&f.name===h.localName);
+    if(items.length!==1)continue;
+    const item=items[0],fn=item.fnNode;
+    for(const w of byFn.get(fn)||[])out.push({...w,method:h.method,handlerLine:h.line,via:'direct-guard'});
+    if(!fn.body||!ts.isBlock(fn.body)||fn.body.statements.length!==1||!ts.isReturnStatement(fn.body.statements[0])||!fn.body.statements[0].expression)continue;
+    let call=unwrapTypeExpr(fn.body.statements[0].expression);if(ts.isAwaitExpression(call))call=unwrapTypeExpr(call.expression);
+    if(!ts.isCallExpression(call)||call.questionDotToken||!ts.isIdentifier(call.expression))continue;
+    const r=binder.resolveRef(call.expression);
+    if(!r||r.reassigned)continue;
+    const dest=r.kind==='fn'?r.fnNode:r.kind==='const'?unwrapTypeExpr(r.initExpr):null;
+    const targets=topLevelFns.filter(f=>f.fnNode===dest);
+    if(targets.length!==1||dest===fn)continue;
+    for(const w of byFn.get(dest)||[])out.push({...w,method:h.method,handlerLine:h.line,via:'direct-local-delegate',
+      delegateCallLine:lineAt(ast,call),delegateDefinitionLine:targets[0].line});
+  }
+  return out;
+}
+
 function extractTsFileFacts(filePath, source, tsPathsSet) {
   const ast = ts.createSourceFile(filePath, source, ts.ScriptTarget.Latest, true);
   const binder = buildLexicalBinder(ast);
@@ -4063,6 +4142,8 @@ function extractTsFileFacts(filePath, source, tsPathsSet) {
     exportedConstStrings: Object.fromEntries(exportedConstStrings),
     isUseServer,
     handlersExported: sortedHandlersExported,
+    accessGuardWitnesses:graphInfo.parseDiagnostics===0?extractAccessGuardWitnesses(filePath,ast,binder,topLevelFns,sortedHandlersExported,tsPathsSet):[],
+    accessGuardProviderExports:graphInfo.parseDiagnostics===0&&ACCESS_GUARD_PROVIDERS[filePath]?topLevelFns.filter(f=>f.isExp&&f.fnNode.body&&Object.hasOwn(ACCESS_GUARD_PROVIDERS[filePath],f.name)).map(f=>({name:f.name,line:f.line})):[],
     serverActions: sortedServerActions,
     wrappers,
     fetchCalls,
@@ -7686,6 +7767,40 @@ function pickNegativeSample(negatives, limit = 20) {
   return picked.sort((a, b) => `${a.path}:${a.line}:${a.rule}`.localeCompare(`${b.path}:${b.line}:${b.rule}`));
 }
 
+// All methods get a row, preserving unverified methods independently from
+// HTTP consumers. Never turn a textual witness into an authorization guarantee.
+function buildAccessGuardLedger(entries,effective,sourceTree){
+  const validLine=n=>Number.isSafeInteger(n)&&n>0;
+  const sourceCandidate=(path)=>{
+    if(!ACCESS_GUARD_PROVIDERS[path])return null;
+    const stem=path.replace(/\.ts$/,''),exts=['.ts','.tsx','.js','.jsx','.mjs','.mts','.cts','.cjs','.d.ts'];
+    const matches=[stem,...exts.map(e=>stem+e),...exts.map(e=>stem+'/index'+e)].filter(p=>sourceTree.has(p));
+    if(matches.length!==1||matches[0]!==path)return null;
+    const f=effective.get(path);
+    return f&&/^[a-f0-9]{40}$/.test(f.blob||'')?f:null;
+  };
+  const rows=[];
+  for(const e of entries.filter(e=>e.kind==='handler'&&HTTP_METHODS.has(e.method)).sort((a,b)=>a.id.localeCompare(b.id))){
+    const facts=effective.get(e.path),witnesses=[];
+    for(const w of facts?.accessGuardWitnesses||[]){
+      if(w.method!==e.method||w.handlerLine!==e.line||!['direct-guard','direct-local-delegate'].includes(w.via)||
+        !['top-level-block','nested-block'].includes(w.region)||![401,403].includes(w.denialStatus)||
+        ![w.bindingLine,w.callLine,w.importLine,w.guardLine,w.denialLine].every(validLine)||
+        w.via==='direct-local-delegate'&&![w.delegateCallLine,w.delegateDefinitionLine].every(validLine)||
+        !ACCESS_GUARD_PROVIDERS[w.providerPath]||!Object.hasOwn(ACCESS_GUARD_PROVIDERS[w.providerPath],w.providerName)||ACCESS_GUARD_PROVIDERS[w.providerPath][w.providerName]!==w.category)continue;
+      const provider=sourceCandidate(w.providerPath);
+      const exported=provider?.accessGuardProviderExports?.filter(x=>x.name===w.providerName)||[];
+      if(!provider||facts.blob!==e.blob||exported.length!==1||!validLine(exported[0].line))continue;
+      witnesses.push({...w,providerBlob:provider.blob,providerLine:exported[0].line});
+    }
+    rows.push({id:e.id,path:e.path,blob:e.blob,line:e.line,method:e.method,
+      status:witnesses.length?'static-guard-witness':'not-statically-verified',witnesses});
+  }
+  return {scope:'explicit-local-rejection-witnesses',coverageComplete:false,runtimeAuthorization:'not-verified',
+    methodCount:rows.length,witnessedMethods:rows.filter(r=>r.witnesses.length).length,
+    witnessCount:rows.reduce((n,r)=>n+r.witnesses.length,0),rows};
+}
+
 export function buildCatalogFromTree({ sha, treeSha = null, rawLsTree = null, treeMap: suppliedTreeMap = null, readBlob, analyzeBlob = null, wmsPhase = null, wmsMode = 'strict' }) {
   const treeMap = suppliedTreeMap ? normalizeTreeMap(suppliedTreeMap) : parseGitTree(rawLsTree);
   const { eligible, analyses, skipped, unindexedSourceCandidates } = computeFileAnalyses(treeMap, readBlob, { analyzeBlob });
@@ -7722,6 +7837,7 @@ export function buildCatalogFromTree({ sha, treeSha = null, rawLsTree = null, tr
     ].sort((a, b) => `${a.path}:${a.reason}`.localeCompare(`${b.path}:${b.reason}`))
     : warnings;
   const coverage = buildCoverageSummary({ entries, summary, unresolved, skipped, warnings: effectiveWarnings, wms, unindexedSourceCandidates });
+  const accessGuardLedger=buildAccessGuardLedger(entries,effective,treeMap);
   const columnRows=[];
   const factoryEvidenceByKind={};
   for(const [kind,path] of [['admin','lib/supabase-admin.ts'],['ssr','lib/supabase/server.ts']]){
@@ -7864,6 +7980,7 @@ export function buildCatalogFromTree({ sha, treeSha = null, rawLsTree = null, tr
     wms,
     sqlLineage,
     httpCallsiteLedger,
+    accessGuardLedger,
     foreignKeyGraph,
     columnUseLedger,
     columnLinkLedger,
@@ -7904,6 +8021,38 @@ function buildSyntheticCatalog(files) {
 
 function runSelfTests() {
   selfTestSqlLineage(assert);
+  {
+    const route='app/api/guard-probe/route.ts',provider='lib/auth-context.ts',mobile='lib/mobile-transport-auth.ts';
+    const files={
+      [provider]:'export async function getAuthenticatedContext(){return null;} export async function getAuthenticatedOrReviewContext(){return null;}',
+      [mobile]:'export async function authorizeMobileStop(){return null;}',
+      [route]:[
+        'import {NextResponse as N} from "next/server";',
+        'import {getAuthenticatedContext as auth,getAuthenticatedOrReviewContext as review} from "@/lib/auth-context";',
+        'import {authorizeMobileStop as token} from "@/lib/mobile-transport-auth";',
+        'export async function GET(){const a=await auth();if(!a)return N.json({},{status:401});return N.json({});}',
+        'async function write(req:any){const a=await token(req,"stop");if(!a){return N.json({},{status:403});}return N.json({});}',
+        'export async function POST(req:any){return write(req);}',
+        'export async function DELETE(){const a=await review();return N.json({ok:!!a});}',
+        'export async function PUT(auth:any){const a=await auth();if(!a)return N.json({},{status:401});return N.json({});}',
+        'export async function PATCH(){let a=await auth();if(!a)return N.json({},{status:401});return N.json({});}',
+        'export async function HEAD(){const a=await auth();if(!a)return N.json({},{status:200});return N.json({});}',
+      ].join('\n')
+    };
+    const ledger=buildSyntheticCatalog(files).accessGuardLedger;
+    assert.equal(ledger.methodCount,6);assert.equal(ledger.witnessedMethods,2);assert.equal(ledger.witnessCount,2);
+    assert.equal(ledger.coverageComplete,false);assert.equal(ledger.runtimeAuthorization,'not-verified');
+    const get=ledger.rows.find(r=>r.method==='GET').witnesses[0],post=ledger.rows.find(r=>r.method==='POST').witnesses[0];
+    assert.equal(get.via,'direct-guard');assert.equal(get.category,'session-context');assert.equal(get.denialStatus,401);
+    assert.equal(post.via,'direct-local-delegate');assert.equal(post.category,'mobile-stop-token');assert.equal(post.denialStatus,403);
+    assert.equal(post.delegateCallLine,6);assert.equal(post.delegateDefinitionLine,5);
+    assert.ok(ledger.rows.filter(r=>!['GET','POST'].includes(r.method)).every(r=>r.status==='not-statically-verified'));
+    assert.equal(buildSyntheticCatalog({...files,[provider]:'export const other=1;'}).accessGuardLedger.witnessedMethods,1);
+    assert.equal(buildSyntheticCatalog({...files,'lib/auth-context.js':files[provider]}).accessGuardLedger.witnessedMethods,1);
+    const typeOnly=files[route].replace('import {getAuthenticatedContext','import type {getAuthenticatedContext');
+    assert.equal(buildSyntheticCatalog({...files,[route]:typeOnly}).accessGuardLedger.witnessedMethods,1);
+    assert.deepEqual(ledger,JSON.parse(JSON.stringify(ledger)));
+  }
   {
     const c=buildSyntheticCatalog({'app/legacy/page.jsx':'export default function Page(){return null;}',
       'app/api/new/route.jsx':'export async function GET(){return Response.json({});}',

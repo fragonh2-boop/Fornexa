@@ -488,6 +488,57 @@ function compareColumnEvidence(base,head,diffEntries,targetModule=null) {
   return {status:'comparable',reason:null,contracts:rows};
 }
 
+// Access guard observations are exact source witnesses, not proof of actual
+// access or complete enforcement. Compare loss and changed provider revisions.
+function compareAccessGuardEvidence(base,head,diffEntries,targetModule=null){
+  if(!base.accessGuardLedger&&!head.accessGuardLedger)return null;
+  const fail=reason=>({status:'incomparable',reason,contracts:[]});
+  const read=c=>{
+    const l=c.accessGuardLedger,entries=c.entries.filter(e=>e.kind==='handler'&&/^(GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS)$/.test(e.method)),idx=new Map(entries.map(e=>[e.id,e]));
+    if(!l||l.scope!=='explicit-local-rejection-witnesses'||l.coverageComplete!==false||l.runtimeAuthorization!=='not-verified'||
+      !Array.isArray(l.rows)||l.methodCount!==entries.length||l.rows.length!==entries.length||
+      l.witnessedMethods!==l.rows.filter(r=>r?.witnesses?.length>0).length||
+      l.witnessCount!==l.rows.reduce((n,r)=>n+(Array.isArray(r?.witnesses)?r.witnesses.length:0),0))return null;
+    const validLine=n=>Number.isSafeInteger(n)&&n>0,rows=new Map();
+    for(const r of l.rows){
+      const e=idx.get(r?.id);
+      if(!r||!e||rows.has(r.id)||r.path!==e.path||r.blob!==e.blob||r.method!==e.method||r.line!==e.line||!SHA_RE.test(r.blob||'')||!Array.isArray(r.witnesses)||
+        r.status!==(r.witnesses.length?'static-guard-witness':'not-statically-verified'))return null;
+      for(const w of r.witnesses){
+        if(w.method!==r.method||w.handlerLine!==r.line||!['direct-guard','direct-local-delegate'].includes(w.via)||
+          !['top-level-block','nested-block'].includes(w.region)||![401,403].includes(w.denialStatus)||
+          !/^[a-z-]+$/.test(w.category||'')||!/^[A-Za-z_][A-Za-z0-9_]*$/.test(w.providerName||'')||
+          !SHA_RE.test(w.providerBlob||'')||![w.providerLine,w.importLine,w.bindingLine,w.callLine,w.guardLine,w.denialLine].every(validLine)||
+          (w.via==='direct-local-delegate'&&![w.delegateCallLine,w.delegateDefinitionLine].every(validLine))||
+          !c.entries.some(p=>p.path===w.providerPath&&p.blob===w.providerBlob))return null;
+      }
+      rows.set(r.id,{entry:e,row:r});
+    }
+    return rows;
+  };
+  const b=read(base),h=read(head);
+  if(!b||!h)return fail('invalid-or-unavailable-access-guard-ledger');
+  const diff=new Set(diffEntries.map(x=>x.path)),rows=[];
+  const group=w=>JSON.stringify([w.category,w.providerPath,w.providerName,w.denialStatus,w.via,w.region]);
+  const counts=ws=>{const m=new Map();for(const w of ws){const k=group(w);m.set(k,(m.get(k)||0)+1);}return m;};
+  for(const id of new Set([...b.keys(),...h.keys()])){
+    const old=b.get(id),next=h.get(id),e=old?.entry??next?.entry;
+    if(!isInModuleScope(e,targetModule))continue;
+    const from=old?.row.witnesses??[],to=next?.row.witnesses??[],changedEvidence=[...new Set([old?.row.path,next?.row.path,...from.map(w=>w.providerPath),...to.map(w=>w.providerPath)])].filter(p=>diff.has(p)).sort();
+    if(!changedEvidence.length)continue;
+    const oldCounts=counts(from),newCounts=counts(to);
+    const lostWitnesses=[...oldCounts].reduce((n,[k,v])=>n+Math.max(0,v-(newCounts.get(k)||0)),0);
+    const providerPaths=new Set(from.filter(w=>diff.has(w.providerPath)&&to.some(x=>x.providerPath===w.providerPath&&x.providerName===w.providerName&&x.providerBlob!==w.providerBlob)).map(w=>w.providerPath));
+    const newUnverifiedMethod=!old&&next&&to.length===0?1:0;
+    if(!lostWitnesses&&!providerPaths.size&&!newUnverifiedMethod)continue;
+    const compact=x=>x?{path:x.row.path,blob:x.row.blob,line:x.row.line,status:x.row.status,witnesses:x.row.witnesses}:null;
+    rows.push({id,path:e.path,method:e.method,lostWitnesses,changedProviderRevisions:providerPaths.size,newUnverifiedMethod,
+      changedEvidence,baseEvidence:compact(old),headEvidence:compact(next)});
+  }
+  rows.sort((a,b)=>a.id.localeCompare(b.id));
+  return {status:'comparable',reason:null,contracts:rows};
+}
+
 function compareBootstrapEvidence(base,head,diffEntries,targetModule=null) {
   const fail=reason=>({status:'incomparable',reason,contracts:[]});
   const group=c=>{
@@ -530,7 +581,7 @@ export function compareNavigationAtRevisions({baseSha,headSha,catalog,diffEntrie
     const stripCache = value => { const {cache, ...rest}=value; return rest; };
     if (!isDeepStrictEqual(stripCache(head),stripCache(catalog))) return navigationComparisonFailure('head-catalog-mismatch');
     const navigation=lostNavigationContracts({baseSha,headSha,base,head,diffEntries,targetModule,rulesDigest:before});
-    return {...navigation,dataComparison:compareDataEvidence(base,head,diffEntries,targetModule),httpComparison:compareHttpLedger(base,head,diffEntries,targetModule),harnessComparison:compareHarnessEvidence(base,head,diffEntries,targetModule),sqlDeclarationComparison:compareSqlDeclarationEvidence(base,head,diffEntries,targetModule),columnComparison:compareColumnEvidence(base,head,diffEntries,targetModule),bootstrapComparison:compareBootstrapEvidence(base,head,diffEntries,targetModule)};
+    return {...navigation,dataComparison:compareDataEvidence(base,head,diffEntries,targetModule),httpComparison:compareHttpLedger(base,head,diffEntries,targetModule),harnessComparison:compareHarnessEvidence(base,head,diffEntries,targetModule),sqlDeclarationComparison:compareSqlDeclarationEvidence(base,head,diffEntries,targetModule),columnComparison:compareColumnEvidence(base,head,diffEntries,targetModule),bootstrapComparison:compareBootstrapEvidence(base,head,diffEntries,targetModule),accessGuardComparison:compareAccessGuardEvidence(base,head,diffEntries,targetModule)};
   } catch {
     return navigationComparisonFailure('catalog-build-or-validation-failed');
   }
@@ -883,6 +934,9 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
   const bootstrapComparison=contractComparison?.bootstrapComparison??null;
   const bootstrapRows=bootstrapComparison?.status==='comparable'?bootstrapComparison.contracts:[];
   const selectedBootstrapRows=[];
+  const accessGuardComparison=contractComparison?.accessGuardComparison??null;
+  const accessGuardRows=accessGuardComparison?.status==='comparable'?accessGuardComparison.contracts:[];
+  const selectedAccessGuardRows=[];
   const buildManifest = (items, rels, omittedList, status, extra = {}) => {
     const wmsUnverified = catalog.wms.verificationStatus === 'unverified';
     const unresolvedCount = catalog.coverage?.unresolved?.count ?? catalog.unresolved.length;
@@ -933,6 +987,12 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
         omittedEvidenceCount: lossRows.length - selectedLossRows.length,
         evidence: [...selectedLossRows],
       },
+      ...(accessGuardComparison?{accessGuardComparison:{
+        status:accessGuardComparison.status,reason:accessGuardComparison.reason,changedMethods:accessGuardRows.length,
+        lostWitnesses:accessGuardRows.reduce((n,r)=>n+r.lostWitnesses,0),changedProviderRevisions:accessGuardRows.reduce((n,r)=>n+r.changedProviderRevisions,0),
+        newUnverifiedMethods:accessGuardRows.reduce((n,r)=>n+r.newUnverifiedMethod,0),omittedEvidenceCount:accessGuardRows.length-selectedAccessGuardRows.length,
+        evidence:selectedAccessGuardRows,runtimeAuthorization:'not-verified',
+      }}:{}),
       ...(bootstrapComparison?{bootstrapComparison:{
         status:bootstrapComparison.status,reason:bootstrapComparison.reason,reducedContractCount:bootstrapRows.length,
         lostDeclarationCount:bootstrapRows.reduce((n,r)=>n+r.reduction,0),omittedEvidenceCount:bootstrapRows.length-selectedBootstrapRows.length,
@@ -987,7 +1047,7 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
       items,
       relations: rels,
       omitted: omittedList,
-      degraded: Boolean(bootstrapComparison&&(bootstrapComparison.status!=='comparable'||bootstrapRows.length>selectedBootstrapRows.length)) || Boolean(columnEvidence&&(columnEvidence.status!=='static-candidates-only'||columnEvidence.referenceCount>selectedColumnRows.reduce((n,r)=>n+r.columns.length,0))) || Boolean(columnComparison&&(columnComparison.status!=='comparable'||columnComparisonRows.length>selectedColumnComparisonRows.length)) || Boolean(sqlDeclarationComparison&&(sqlDeclarationComparison.status!=='comparable'||sqlDeclEvidenceRows.length>selectedSqlDeclRows.length)) || Boolean(harnessComparison&&(harnessComparison.status!=='comparable'||harnessRows.length>selectedHarnessRows.length)) || Boolean(httpComparison&&(httpComparison.status==='incomparable'||httpRows.length>selectedHttpRows.length)) || Boolean(dataComparison&&(dataComparison.status!=='comparable'||dataComparison.sqlStatus==='incomparable'||dataRows.length>selectedDataRows.length)) || Boolean(lineage&&(lineage.status!=='explicit-order-only'||lineage.deletedMigrationCountRequiringBase>0||lineage.unmatchedRpcNameCount>0||lineage.rows.length>selectedLineageRows.length)) || contractComparison?.status === 'incomparable' || lossRows.length > selectedLossRows.length || omittedList.length > 0 || (status === 'candidate-only' && rels.length < allRelevantRels.filter(r => {
+      degraded: Boolean(accessGuardComparison&&(accessGuardComparison.status!=='comparable'||accessGuardRows.length>selectedAccessGuardRows.length)) || Boolean(bootstrapComparison&&(bootstrapComparison.status!=='comparable'||bootstrapRows.length>selectedBootstrapRows.length)) || Boolean(columnEvidence&&(columnEvidence.status!=='static-candidates-only'||columnEvidence.referenceCount>selectedColumnRows.reduce((n,r)=>n+r.columns.length,0))) || Boolean(columnComparison&&(columnComparison.status!=='comparable'||columnComparisonRows.length>selectedColumnComparisonRows.length)) || Boolean(sqlDeclarationComparison&&(sqlDeclarationComparison.status!=='comparable'||sqlDeclEvidenceRows.length>selectedSqlDeclRows.length)) || Boolean(harnessComparison&&(harnessComparison.status!=='comparable'||harnessRows.length>selectedHarnessRows.length)) || Boolean(httpComparison&&(httpComparison.status==='incomparable'||httpRows.length>selectedHttpRows.length)) || Boolean(dataComparison&&(dataComparison.status!=='comparable'||dataComparison.sqlStatus==='incomparable'||dataRows.length>selectedDataRows.length)) || Boolean(lineage&&(lineage.status!=='explicit-order-only'||lineage.deletedMigrationCountRequiringBase>0||lineage.unmatchedRpcNameCount>0||lineage.rows.length>selectedLineageRows.length)) || contractComparison?.status === 'incomparable' || lossRows.length > selectedLossRows.length || omittedList.length > 0 || (status === 'candidate-only' && rels.length < allRelevantRels.filter(r => {
         const ids = new Set(items.map(i => i.id));
         return ids.has(r.from) && ids.has(r.to);
       }).length),
@@ -1039,6 +1099,11 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
     selectedSqlDeclRows.push(row);
     const probe=buildManifest(tier1Items,baseMandatory.relations,optionalRecords.map(r=>r.entry.id),'candidate-only');
     if(probe.bytes>budget)selectedSqlDeclRows.pop();
+  }
+  for(const row of accessGuardRows){
+    selectedAccessGuardRows.push(row);
+    const probe=buildManifest(tier1Items,baseMandatory.relations,optionalRecords.map(r=>r.entry.id),'candidate-only');
+    if(probe.bytes>budget)selectedAccessGuardRows.pop();
   }
   for(const row of bootstrapRows){
     selectedBootstrapRows.push(row);
@@ -1888,6 +1953,35 @@ function selfTest() {
     const migration=planChange({catalog:base,baseSha:'c'.repeat(40),headSha:baseSha,diffEntries:[{path:ddl,status:'M'}],budget:65536});
     assert.equal(migration.manifest.columnEvidence.standardCount,2);
     assert.equal(migration.manifest.columnEvidence.evidence[0].columns[0].definition.blob,'2'.repeat(40));
+  }
+
+  {
+    const route='app/api/guard/route.ts',provider='lib/auth-context.ts',blob='1'.repeat(40),pblob='2'.repeat(40),nextBlob='3'.repeat(40);
+    const e={id:'api:GET /api/guard',kind:'handler',path:route,method:'GET',line:4,blob,module:'shared',status:'mapped',operationId:'op.v1:GET /api/guard'};
+    const p={id:'code:'+provider,kind:'code',path:provider,line:1,blob:pblob,module:'shared',status:'mapped',operationId:provider};
+    const w={method:'GET',handlerLine:4,providerPath:provider,providerName:'getAuthenticatedContext',providerBlob:pblob,providerLine:12,category:'session-context',
+      via:'direct-guard',region:'top-level-block',importLine:1,bindingLine:5,callLine:5,guardLine:6,denialLine:6,denialStatus:401};
+    const row={id:e.id,path:route,method:'GET',line:4,blob,status:'static-guard-witness',witnesses:[w]};
+    const make=(sha,rs,providerEntry=p,entries=[e,providerEntry])=>({...validShell,sha,entries,accessGuardLedger:{
+      scope:'explicit-local-rejection-witnesses',coverageComplete:false,runtimeAuthorization:'not-verified',methodCount:rs.length,
+      witnessedMethods:rs.filter(r=>r.witnesses.length).length,witnessCount:rs.reduce((n,r)=>n+r.witnesses.length,0),rows:rs}});
+    const b=make(baseSha,[row]),h=make(headSha,[{...row,status:'not-statically-verified',witnesses:[]}]);
+    const d=[{path:route,status:'M'}],loss=compareAccessGuardEvidence(b,h,d);
+    assert.equal(loss.status,'comparable');assert.equal(loss.contracts.length,1);assert.equal(loss.contracts[0].lostWitnesses,1);
+    assert.equal(compareAccessGuardEvidence(b,make(headSha,[{...row,witnesses:[{...w,guardLine:9,denialLine:9}]}]),d).contracts.length,0);
+    const rev=compareAccessGuardEvidence(b,make(headSha,[{...row,witnesses:[{...w,providerBlob:nextBlob}]}],{...p,blob:nextBlob}),[{path:provider,status:'M'}]);
+    assert.equal(rev.contracts[0].changedProviderRevisions,1);assert.equal(rev.contracts[0].lostWitnesses,0);
+    assert.equal(compareAccessGuardEvidence(b,h,[{path:'other.ts',status:'M'}]).contracts.length,0);
+    assert.equal(compareAccessGuardEvidence(b,make(headSha,[{...row,witnesses:[{...w,providerBlob:'bad'}]}]),d).status,'incomparable');
+    assert.equal(compareAccessGuardEvidence(validShell,validShell,d),null);
+    const newcomer={...e,id:'api:POST /api/guard',method:'POST',line:15,operationId:'op.v1:POST /api/guard'};
+    const added=compareAccessGuardEvidence(b,make(headSha,[row,{...row,id:newcomer.id,method:'POST',line:15,status:'not-statically-verified',witnesses:[]}],p,[e,p,newcomer]),d);
+    assert.equal(added.contracts.find(r=>r.id===newcomer.id).newUnverifiedMethod,1);
+    const cc={status:'comparable',contracts:[],accessGuardComparison:loss};
+    const run=budget=>planChange({catalog:h,baseSha,headSha,diffEntries:d,budget,contractComparison:cc});
+    const full=run(65536);assert.equal(full.manifest.accessGuardComparison.lostWitnesses,1);assert.equal(full.manifest.accessGuardComparison.evidence.length,1);
+    const floor=run(1024);assert.equal(floor.exitCode,2);const tight=run(floor.manifest.minimumBytes);
+    assert.equal(tight.exitCode,0);assert.equal(tight.manifest.accessGuardComparison.omittedEvidenceCount,1);assert.ok(tight.manifest.degraded);
   }
 
   {

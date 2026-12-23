@@ -147,6 +147,26 @@ jobs:
             console.log('- Referencias ambiguas con declaraciones históricas candidatas: '+counts.unresolvedWithCandidates+'; '+counts.historicalCandidateWitnesses+' testigos, no resuelven esquema ni aplicación.');
             process.stderr.write('ACE column evidence counts: '+JSON.stringify(counts)+'\n');
           }
+          const guards=c.accessGuardLedger;
+          const guardMethods=c.entries.filter(e=>e.kind==='handler'&&/^(GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS)$/.test(e.method));
+          const guardIndex=new Map(guardMethods.map(e=>[e.id,e]));
+          if(!guards||guards.scope!=='explicit-local-rejection-witnesses'||guards.coverageComplete!==false||guards.runtimeAuthorization!=='not-verified'||
+            !Array.isArray(guards.rows)||guards.methodCount!==guardMethods.length||guards.rows.length!==guards.methodCount||
+            !guards.rows.every(r=>{const e=guardIndex.get(r?.id);return e&&r.path===e.path&&r.blob===e.blob&&r.line===e.line&&r.method===e.method&&
+              Array.isArray(r.witnesses)&&r.status===(r.witnesses.length?'static-guard-witness':'not-statically-verified')&&
+              r.witnesses.every(w=>w&&/^[a-z-]+$/.test(w.category??'')&&/^[a-f0-9]{40}$/.test(w.providerBlob??'')&&[401,403].includes(w.denialStatus));})||
+            new Set(guards.rows.map(r=>r.id)).size!==guards.methodCount||
+            guards.witnessedMethods!==guards.rows.filter(r=>r.witnesses.length>0).length||
+            guards.witnessCount!==guards.rows.reduce((n,r)=>n+r.witnesses.length,0)){
+            process.stderr.write('::warning::ACE access guard witness inventory unavailable or invalid.\n');
+          } else {
+            const categories=Object.create(null);
+            for(const r of guards.rows)for(const w of r.witnesses)categories[w.category]=(categories[w.category]??0)+1;
+            const counts={methods:guards.methodCount,witnessedMethods:guards.witnessedMethods,witnesses:guards.witnessCount,
+              notStaticallyVerified:guards.methodCount-guards.witnessedMethods,categories,runtimeAuthorization:'not-verified'};
+            console.log('- Controles de acceso: '+counts.witnessedMethods+' métodos con testigos estáticos de rechazo; '+counts.notStaticallyVerified+' sin testigo soportado. No significa que estén desprotegidos ni certifica autorización real.');
+            process.stderr.write('ACE access guard counts: '+JSON.stringify(counts)+'\n');
+          }
           const methods = c.entries.filter(e => e.id.startsWith('api:'));
           const pending = methods.filter(e => e.status === 'unresolved' || e.status === 'partial');
           console.log('- Métodos HTTP: ' + methods.length + '; vínculos pendientes: ' + pending.length);
@@ -365,6 +385,21 @@ jobs:
             }
             process.stderr.write('ACE SQL declaration comparison counts: '+JSON.stringify({status:sd.status,reducedDeclarations:sd.reducedDeclarationGroups,
               lostDeclarations:sd.lostDeclarations,reducedGraphLinks:sd.reducedGraphLinkGroups,lostGraphLinks:sd.lostGraphLinks,omitted:sd.omittedEvidenceCount})+'\n');
+          }
+          const ac=m.accessGuardComparison;
+          lines.push('', '### ACE v8: comparación de testigos estáticos de control de acceso');
+          if(!ac||ac.status!=='comparable'||ac.runtimeAuthorization!=='not-verified'){
+            lines.push('- No comparable; no se puede afirmar conservación de testigos.');
+            process.stderr.write('::warning::ACE access guard comparison unavailable or incomparable.\n');
+          } else {
+            for(const k of ['changedMethods','lostWitnesses','changedProviderRevisions','newUnverifiedMethods','omittedEvidenceCount'])assert.ok(Number.isSafeInteger(ac[k])&&ac[k]>=0);
+            assert.ok(Array.isArray(ac.evidence)&&ac.evidence.length+ac.omittedEvidenceCount===ac.changedMethods);
+            lines.push('- Métodos con cambios: '+ac.changedMethods+'; testigos menos: '+ac.lostWitnesses+'; dependencias de proveedor modificadas: '+ac.changedProviderRevisions+
+              '; métodos nuevos sin testigo soportado: '+ac.newUnverifiedMethods+'; evidencias omitidas: '+ac.omittedEvidenceCount+'. No certifica autorización real.');
+            if(ac.changedMethods>0)process.stderr.write('::warning::ACE access guard evidence changed; review context.\n');
+            if(ac.omittedEvidenceCount>0)process.stderr.write('::warning::ACE access guard comparison evidence omitted by budget.\n');
+            process.stderr.write('ACE access guard comparison counts: '+JSON.stringify({status:ac.status,changedMethods:ac.changedMethods,lostWitnesses:ac.lostWitnesses,
+              changedProviderRevisions:ac.changedProviderRevisions,newUnverifiedMethods:ac.newUnverifiedMethods,omitted:ac.omittedEvidenceCount})+'\n');
           }
           const bc=m.bootstrapComparison;
           lines.push('', '### ACE v8: comparación de preparación de base vacía');
