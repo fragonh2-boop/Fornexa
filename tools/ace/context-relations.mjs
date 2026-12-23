@@ -1,6 +1,6 @@
 import { identifyPwa } from './context-pwa-probe.mjs';
 import { addRegulatoryDownload } from './context-storage-helper-probe.mjs';
-import { lineageFromTree, selfTestSqlLineage } from './context-sql-lineage-probe.mjs';
+import { columnDeclarationCandidates, lineageFromTree, selfTestSqlLineage } from './context-sql-lineage-probe.mjs';
 import { identify, qrSourcePaths } from './context-qr-probe.mjs';
 // ACE v8: deterministic per-SHA architecture catalog and relation engine (pure, git-free).
 import assert from 'node:assert/strict';
@@ -2609,6 +2609,17 @@ function externalFetchConstant(expr,ast,binder) {
   } catch {return null;}
   return {line:lineAt(ast,rec.initExpr)};
 }
+// A proven framework path operation is not an unproven fetch wrapper. Preserve
+// the observation and its import witness; navigation remains separate from HTTP.
+function frameworkPathImport(rec,call,parseDiagnostics) {
+  if(parseDiagnostics!==0||call.questionDotToken||rec?.kind!=='import'||rec.reassigned||
+    !ts.isImportSpecifier(rec.declNode)||rec.declNode.isTypeOnly||rec.declNode.parent.parent.isTypeOnly)return null;
+  if(rec.spec==='next/navigation'&&['redirect','permanentRedirect'].includes(rec.importedName))
+    return {reason:'next-navigation-path',operation:rec.importedName,importLine:rec.line};
+  if(rec.spec==='next/cache'&&rec.importedName==='revalidatePath')
+    return {reason:'next-cache-invalidation',operation:rec.importedName,importLine:rec.line};
+  return null;
+}
 function explicitWrapperPathVariant(v) {
   return !v.isExternal&&typeof v.staticPath==='string'&&v.staticPath.startsWith('/')&&
     (v.usedEnvBase===true||(typeof v.raw==='string'&&v.raw.startsWith('/')&&!v.raw.startsWith('//')));
@@ -3706,6 +3717,7 @@ function extractTsFileFacts(filePath, source, tsPathsSet) {
             telemetryRpcCalls.push({key:node.arguments[0].text,line:callLine,importLine:calleeRec.line,owner:scopeName||'__module__'});
           }
           const callee = node.expression.text;
+          const nonFetch=frameworkPathImport(calleeRec,node,graphInfo.parseDiagnostics);
           const arg0 = node.arguments[0];
           const variants = extractRouteVariants(arg0, scopeRouteLookup, scannerImportedMap, ast);
           for (const v of variants) {
@@ -3714,6 +3726,7 @@ function extractTsFileFacts(filePath, source, tsPathsSet) {
                 callee,
                 calleeSpec: calleeRec.spec,
                 calleeImportedName: calleeRec.importedName,
+                ...(nonFetch?{nonFetch}:{}),
                 route: v.staticPath,
                 segments: v.segments,
                 line: callLine,
@@ -3788,9 +3801,9 @@ function extractTsFileFacts(filePath, source, tsPathsSet) {
         }
       }
 
-      const isRedirectCall = ts.isIdentifier(node.expression) && (
-        node.expression.text === 'redirect' || node.expression.text === 'permanentRedirect'
-      );
+      const frameworkPath=ts.isIdentifier(node.expression)?
+        frameworkPathImport(binder.resolveRef(node.expression),node,graphInfo.parseDiagnostics):null;
+      const isRedirectCall=frameworkPath?.reason==='next-navigation-path';
       const isRouterCall = ts.isPropertyAccessExpression(node.expression) &&
         ts.isIdentifier(node.expression.name) &&
         (node.expression.name.text === 'push' || node.expression.name.text === 'replace') &&
@@ -3799,7 +3812,8 @@ function extractTsFileFacts(filePath, source, tsPathsSet) {
         const variants = extractNavVariantsSymbolic(node.arguments[0], scopeRouteLookup, binder, ast);
         for (const v of variants) {
           navEvents.push({
-            via: isRedirectCall ? node.expression.text : `router.${node.expression.name.text}`,
+            via: isRedirectCall ? frameworkPath.operation : `router.${node.expression.name.text}`,
+            ...(isRedirectCall?{importLine:frameworkPath.importLine}:{}),
             ...v,
             line: callLine,
             owner: scopeName || '__module__',
@@ -5858,6 +5872,10 @@ function resolveWrapperChain(analysesObj, tsPathsSet, startPath, startFnName, de
 export function summarizeHttpObservations(rows) {
   const validEvidence=r=>r&&typeof r.path==='string'&&/^[a-f0-9]{40}$/.test(r.blob||'')&&Number.isSafeInteger(r.line)&&r.line>0;
   const valid=rows.filter(r=>validEvidence(r)&&(!r.wrapperEvidence||validEvidence(r.wrapperEvidence))&&
+    (!r.importEvidence||(validEvidence(r.importEvidence)&&r.importEvidence.path===r.path&&r.importEvidence.blob===r.blob))&&
+    (r.status!=='known-non-fetch'||(r.kind==='framework-path-variant'&&r.targetIds?.length===0&&validEvidence(r.importEvidence)&&
+      ((r.reason==='next-navigation-path'&&['redirect','permanentRedirect'].includes(r.declaredOperation))||
+       (r.reason==='next-cache-invalidation'&&r.declaredOperation==='revalidatePath'))))&&
     (!r.evidenceLines||(Array.isArray(r.evidenceLines)&&r.evidenceLines.every(line=>Number.isSafeInteger(line)&&line>0))));
   valid.sort((a,b)=>a.path.localeCompare(b.path)||a.line-b.line||JSON.stringify(a).localeCompare(JSON.stringify(b)));
   const byStatus={},byReason={},byScope={},byKind={};
@@ -6293,6 +6311,11 @@ export function relate(entries, analysesInput, { nativeNavigation = null, pwa = 
         const fromIds = getSourceIdsForOwner(wc.owner);
         const row={sourceScope:observationScope,path:p,blob:facts.blob,line:wc.line,kind:'wrapper-candidate',targetPath:wc.route,
           sourceIds:[...fromIds].sort(),targetIds:[]};
+        if(wc.nonFetch){
+          httpObservations.push({...row,kind:'framework-path-variant',status:'known-non-fetch',reason:wc.nonFetch.reason,
+            declaredOperation:wc.nonFetch.operation,importEvidence:{path:p,blob:facts.blob,line:wc.nonFetch.importLine}});
+          continue;
+        }
         if (!fromIds.length) {httpObservations.push({...row,status:'unproven-wrapper',reason:'missing-source-entry'});continue;}
         const imp = wc.calleeSpec
           ? resolveImportBySpecAndName(analysesObj, tsPathsSet, p, wc.calleeSpec, wc.calleeImportedName)
@@ -6414,6 +6437,7 @@ export function relate(entries, analysesInput, { nativeNavigation = null, pwa = 
       for (const nv of facts.navEvents || []) {
         const fromIds = getSourceIdsForOwner(nv.owner);
         if (!fromIds.length) continue;
+        const navigationEvidence=[{path:p,line:nv.line,blob:facts.blob},...(nv.importLine?[{path:p,line:nv.importLine,blob:facts.blob,role:'framework-navigation-import'}]:[])];
         let navSegs = nv.segments;
         if (nv.symPrefix) {
           const imp = resolveImportedSymbolInfo(analysesObj, tsPathsSet, p, nv.symPrefix);
@@ -6432,7 +6456,7 @@ export function relate(entries, analysesInput, { nativeNavigation = null, pwa = 
                 rule: 'R10 nav',
                 via: nv.via,
                 status: 'mapped',
-                evidence: [{ path: p, line: nv.line, blob: facts.blob }],
+                evidence: navigationEvidence,
               });
             }
           }
@@ -6466,7 +6490,7 @@ export function relate(entries, analysesInput, { nativeNavigation = null, pwa = 
             rule: 'R10 nav',
             via: nv.via,
             status: 'mapped',
-            evidence: [{ path: p, line: nv.line, blob: facts.blob }],
+            evidence: navigationEvidence,
           });
         }
       }
@@ -7662,8 +7686,12 @@ export function buildCatalogFromTree({ sha, treeSha = null, rawLsTree = null, tr
     if(row.status!=='literal-columns')continue;
     for(const column of row.columns){
       const base={path:row.path,blob:row.blob,line:row.line,fromLine:row.fromLine,table:row.table,column,operation:row.operation,clientKind:row.clientKind,origin:row.origin,tableLiteralLine:row.tableLiteralLine,...(['proven-parameter-call','proven-object-parameter-call'].includes(row.origin)?{parameterLine:row.parameterLine,functionLine:row.functionLine,...(row.propertyKey?{propertyKey:row.propertyKey,destructureLine:row.destructureLine}:{}),callEvidence:row.callEvidence}:{clientBindingLine:row.clientBindingLine,factoryImportLine:row.factoryImportLine}),...(row.columnLiteralLine?{columnLiteralLine:row.columnLiteralLine}:{}),...(row.tupleEvidence?{tupleEvidence:row.tupleEvidence}:{})};
-      const emit=(status,reason,tableIdentity=null,definition=null)=>columnLinks.push({...base,status,...(reason?{reason}:{}),
-        ...(tableIdentity?{tableIdentity}:{}),...(definition?{definition:{path:definition.path,blob:definition.blob,line:definition.line,origin:definition.origin}}:{})});
+      const emit=(status,reason,tableIdentity=null,definition=null)=>{
+        const candidateEvidence=status==='unresolved'?columnDeclarationCandidates(ddl,row.table,column):[];
+        columnLinks.push({...base,status,...(reason?{reason}:{}),
+          ...(tableIdentity?{tableIdentity}:{}),...(definition?{definition:{path:definition.path,blob:definition.blob,line:definition.line,origin:definition.origin}}:{}),
+          ...(candidateEvidence.length?{candidateEvidence}:{} )});
+      };
       if(!ddl?.explicitOrderComparable||ddl.databaseState!=='not-verified'){emit('unresolved','migration-column-lineage-unavailable');continue;}
       const tables=sqlLineage.foreignKeyLineage?.tableDeclarations?.filter(t=>t.name===row.table)||[];
       if(tables.length>1||tables.length===1&&!tables[0].schema){emit('unresolved','ambiguous-standard-table-declaration');continue;}
@@ -7799,9 +7827,18 @@ function runSelfTests() {
     assert.deepEqual(linked,JSON.parse(JSON.stringify(linked)));
     const ambiguous=buildSyntheticCatalog({...testFiles,[migration]:testFiles[migration]+' CREATE TABLE jobs (id uuid);'}).columnLinkLedger;
     assert.equal(ambiguous.unresolvedByReason['ambiguous-standard-table-declaration'],3);
+    const ambId=ambiguous.links.find(r=>r.table==='jobs'&&r.column==='id');
+    assert.equal(ambId.status,'unresolved');assert.equal(ambId.definition,undefined);
+    assert.deepEqual(ambId.candidateEvidence.map(e=>e.qualification).sort(),['qualified','unqualified']);
+    assert.ok(ambId.candidateEvidence.every(e=>e.path===migration&&e.origin==='standard-migration'));
+    assert.equal(ambiguous.links.find(r=>r.column==='missing').candidateEvidence,undefined);
     const repeated=buildSyntheticCatalog({...testFiles,[migration]:testFiles[migration]+' ALTER TABLE public.jobs ADD COLUMN IF NOT EXISTS id uuid;'}).columnLinkLedger;
     assert.equal(repeated.unresolvedByReason['multiple-explicit-declarations'],1);
     assert.equal(repeated.byStatus['unique-migration-declaration'],1);
+    const repId=repeated.links.find(r=>r.table==='jobs'&&r.column==='id');
+    assert.equal(repId.candidateEvidence.length,2);
+    assert.equal(repId.status,'unresolved');assert.equal(repId.definition,undefined);
+    assert.deepEqual(repeated,JSON.parse(JSON.stringify(repeated)));
     const rel='lib/loader.ts',ssr='lib/supabase/server.ts';
     const relative='import { createSupabaseAdmin } from "./supabase-admin"; const db=createSupabaseAdmin(); const fields="id,name"; db.from("jobs").select(fields);';
     const server='import { createServerClient } from "@supabase/ssr"; export async function createServerSupabaseClient(){return createServerClient(url,key,{cookies:{}});}';
@@ -8420,6 +8457,48 @@ function runSelfTests() {
     const candidates=rows(build('import {handle} from "@/lib/local-helper";\nexport function run(){handle("page");handle("tests/example.ts");handle("/api/example");}'));
     assert.equal(candidates.filter(r=>r.kind==='wrapper-candidate').length,1);
     assert.equal(candidates.find(r=>r.kind==='wrapper-candidate').targetPath,'/api/example');
+  }
+
+  // Lexically proven navigation/invalidation imports are not fetch wrappers.
+  {
+    const source='app/nav-proof/page.tsx',target='app/api/example/route.ts',other='lib/local-helper.ts';
+    const c=buildSyntheticCatalog({
+      [target]:'export async function GET(){return Response.json({});}',
+      'app/destination/page.tsx':'export default function Destination(){return null;}',
+      [other]:'export function redirect(path:string){return path;}',
+      [source]:[
+        'import {redirect as go, permanentRedirect as forever} from "next/navigation";',
+        'import {revalidatePath as invalidate} from "next/cache";',
+        'import {redirect} from "@/lib/local-helper";',
+        'import type {redirect as typeOnly} from "next/navigation";',
+        'export default function Page(){',
+        'go("/api/example");',
+        'forever("/destination");',
+        'invalidate("/destination");',
+        'redirect("/api/example");',
+        'typeOnly("/api/example");',
+        'return null;}',
+
+        'export function local(go:any){go("/api/example");return null;}',
+        'export function shadow(redirect:any){redirect("/api/example");return null;}',
+        'export function optional(){go?.("/api/example");return null;}',
+      ].join('\n')
+    });
+    const rows=c.httpCallsiteLedger.observations.filter(r=>r.path===source);
+    const known=rows.filter(r=>r.status==='known-non-fetch');
+    assert.equal(known.length,3);
+    assert.deepEqual(known.map(r=>r.declaredOperation).sort(),['permanentRedirect','redirect','revalidatePath']);
+    assert.ok(known.every(r=>r.targetIds.length===0&&r.importEvidence.path===source&&r.importEvidence.blob===r.blob));
+    assert.equal(c.httpCallsiteLedger.invalidObservationCount,0);
+    assert.ok(rows.some(r=>r.status==='unproven-wrapper'&&r.targetPath==='/api/example'));
+    const nav=c.relations.filter(r=>r.from==='page:/nav-proof'&&r.rule==='R10 nav');
+    assert.ok(nav.some(r=>r.to==='api:GET /api/example'&&r.via==='redirect'));
+    assert.ok(nav.some(r=>r.to==='page:/destination'&&r.via==='permanentRedirect'));
+    assert.ok(!c.relations.some(r=>r.from==='page:/nav-proof'&&r.rule==='R3 wrapper'));
+    assert.equal(nav.filter(r=>r.to==='api:GET /api/example').length,1);
+    assert.deepEqual(nav.find(r=>r.to==='api:GET /api/example').evidence.map(e=>e.line),[6,1]);
+    const invalid=summarizeHttpObservations([{...known[0],importEvidence:{...known[0].importEvidence,blob:'0'.repeat(40)}}]);
+    assert.equal(invalid.invalidObservationCount,1);
   }
 
   // Ledger of observed variants: ties and method mismatches are not resolved callers.
