@@ -11,6 +11,7 @@ import { compareExplicitRlsInventory } from './context-sql-lineage-probe.mjs';
 import { buildGitCatalog, computeAnalyzerRulesDigest } from './context-catalog.mjs';
 import { plan as v7BudgetPlan } from './context-budget.mjs';
 import { CATALOG_FORMAT_VERSION, TOOL_VERSION } from './context-relations.mjs';
+import { nativeRootAlternative } from './context-qr-probe.mjs';
 
 const SHA_RE = /^[a-f0-9]{40}$/;
 
@@ -97,7 +98,7 @@ function lostNavigationContracts({baseSha,headSha,base,head,diffEntries,targetMo
     if (!Array.isArray(r.evidence) || !r.evidence.length || r.evidence.some(e=>!e.path || !SHA_RE.test(e.blob || '') || !Number.isSafeInteger(e.line) || e.line<1)) {
       return navigationComparisonFailure('invalid-base-evidence');
     }
-    const cited = [...new Set([...ends.map(e=>e.path),...r.evidence.map(e=>e.path)])].filter(p=>affected.has(p)).sort();
+    const cited = [...new Set([...ends.map(e=>e.path),...r.evidence.map(e=>e.path),...(r.rule==='R14 native-entry'?[...affected].filter(nativeRootAlternative):[])])].filter(p=>affected.has(p)).sort();
     if (!cited.length) continue;
     const key = navigationKey(r);
     const rec = groups.get(key) || {rule:r.rule,kind:r.kind,from:r.from,to:r.to,changedEvidence:[],status:'not-confirmed-at-head',baseEvidence:[]};
@@ -1698,6 +1699,8 @@ function selfTest() {
     assert.equal(result.contracts.find(r=>r.rule==='R14 native-entry').status,'not-confirmed-at-head');
     assert.equal(compare({targetModule:'wms',diffEntries:[lossDiff[0]]}).contracts.length,0);
     assert.equal(compare({diffEntries:[{path:'lib/unrelated.ts',status:'M'}]}).contracts.length,0);
+    const nativeAlternative=compare({diffEntries:[{path:'mobile-driver/RootApp.android.tsx',status:'A'}]});
+    assert.equal(nativeAlternative.contracts.length,1);assert.deepEqual(nativeAlternative.contracts[0].changedEvidence,['mobile-driver/RootApp.android.tsx']);
     const kept={...head,relations:[{...qr,evidence:[{...proof[0],line:10,blob:'4'.repeat(40)}]}]};
     assert.equal(compare({catalog:kept,build:({sha})=>sha===baseSha?base:kept}).contracts.length,1);
     const partial={...head,relations:[{...qr,status:'partial'}]};
