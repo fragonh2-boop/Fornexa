@@ -508,7 +508,7 @@ function compareColumnEvidence(base,head,diffEntries,targetModule=null) {
       changedEvidence,baseEvidence:evidence(before),headEvidence:evidence(after)});
   }
   rows.sort((a,b)=>a.path.localeCompare(b.path)||a.table.localeCompare(b.table)||a.column.localeCompare(b.column)||a.operation.localeCompare(b.operation));
-  return {status:'comparable',reason:null,contracts:rows};
+  return {status:'comparable',reason:null,shapeComparisonStatus,contracts:rows};
 }
 
 // Access guard observations are exact source witnesses, not proof of actual
@@ -559,7 +559,7 @@ function compareAccessGuardEvidence(base,head,diffEntries,targetModule=null){
       changedEvidence,baseEvidence:compact(old),headEvidence:compact(next)});
   }
   rows.sort((a,b)=>a.id.localeCompare(b.id));
-  return {status:'comparable',reason:null,shapeComparisonStatus,contracts:rows};
+  return {status:'comparable',reason:null,contracts:rows};
 }
 
 function compareBootstrapEvidence(base,head,diffEntries,targetModule=null) {
