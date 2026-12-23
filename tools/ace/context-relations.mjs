@@ -2782,7 +2782,7 @@ function extractTsFileFacts(filePath, source, tsPathsSet) {
   const wrapperCalls = [];
   const externalContracts = [];
   const dataOps = [];
-  const columnObservations=[],columnParameterCandidates=[],columnParameterCalls=[],columnObjectProviders=[];
+  const columnObservations=[],columnParameterCandidates=[],columnParameterCalls=[],columnObjectProviders=[],finiteTableOps=[];
   const bucketImports = [];
   const telemetryRpcCalls = [];
   const actionUses = [];
@@ -2986,7 +2986,7 @@ function extractTsFileFacts(filePath, source, tsPathsSet) {
 
   // Finite literal tuple map: preserve the pairing of table, projection and order values from each row.
   // Exclusive array binding use rules out observed mutation, alias escape and dynamic enumeration.
-  function collectLiteralColumnTupleMap(node){
+  function collectLiteralColumnTupleMap(node,owner){
     if(graphInfo.parseDiagnostics!==0||filePath.startsWith('tests/')||filePath.startsWith('scripts/')||
       !ts.isPropertyAccessExpression(node.expression)||node.expression.name.text!=='map'||node.expression.questionDotToken||node.questionDotToken||
       !ts.isIdentifier(node.expression.expression)||node.arguments.length!==1)return;
@@ -3036,11 +3036,82 @@ function extractTsFileFacts(filePath, source, tsPathsSet) {
         }else if(op.kind==='order'){columns=[row.order];columnLiteralLine=row.orderLine;}
         else{columns=[op.column];columnLiteralLine=op.literalLine;}
         columnObservations.push({...origin,origin:'literal-tuple-map',table:row.table,tableLiteralLine:row.tableLiteralLine,fromLine,line:op.line,
-          owner:'literal-tuple-map',operation:op.method,status:columns?'literal-columns':'diagnostic-only',
+          owner:owner||'__module__',operation:op.method,status:columns?'literal-columns':'diagnostic-only',
           tupleEvidence:{mapLine:lineAt(ast,node.expression.name),definitionLine:rec.line,rowLine:row.rowLine,tupleIndex:row.tupleIndex},
           ...(columns?{columns,columnLiteralLine}:{reason})});
       }
     }
+  }
+
+  // Finite MAP over an exclusive immutable array of table names. The query
+  // is a source-level table-use witness, not a row read or runtime assertion.
+  function collectFiniteTableMap(node,owner){
+    if(graphInfo.parseDiagnostics!==0||filePath.startsWith('tests/')||filePath.startsWith('scripts/')||
+      !ts.isPropertyAccessExpression(node.expression)||node.expression.name.text!=='map'||node.expression.questionDotToken||node.questionDotToken||
+      !ts.isIdentifier(node.expression.expression)||node.arguments.length!==1)return;
+    const rec=binder.resolveRef(node.expression.expression),init=rec?.kind==='const'&&!rec.reassigned&&!rec.propMutated?unwrapTypeExpr(rec.initExpr):null;
+    const cb=node.arguments[0];
+    if(!init||!ts.isArrayLiteralExpression(init)||!init.elements.length||init.elements.length>100||
+      init.elements.some(e=>!ts.isStringLiteral(e)||!columnIdentifier(e.text))||new Set(init.elements.map(e=>e.text)).size!==init.elements.length||
+      !ts.isArrowFunction(cb)||cb.parameters.length!==1||!ts.isIdentifier(cb.parameters[0].name)||cb.parameters[0].initializer||cb.parameters[0].dotDotDotToken)return;
+    const param=binder.getDecl(cb.parameters[0]);
+    if(!param||param.reassigned||param.propMutated||param.urlMutated)return;
+    let refs=0;const uses=n=>{if(ts.isIdentifier(n)&&binder.resolveRef(n)===rec)refs++;ts.forEachChild(n,uses);};uses(ast);
+    if(refs!==1)return;
+    const origins=[];
+    const visit=n=>{
+      if(n!==cb.body&&ts.isFunctionLike(n))return;
+      if(ts.isCallExpression(n)&&!n.questionDotToken&&ts.isPropertyAccessExpression(n.expression)&&!n.expression.questionDotToken&&
+        n.expression.name.text==='from'&&n.arguments.length===1&&ts.isIdentifier(n.arguments[0])&&binder.resolveRef(n.arguments[0])===param){
+        const origin=directClientOrigin(n.expression.expression);
+        if(origin)origins.push({...origin,fromLine:lineAt(ast,n.arguments[0])});
+      }
+      ts.forEachChild(n,visit);
+    };
+    visit(cb.body);
+    for(const o of origins)for(const [index,el] of [...init.elements].entries())
+      finiteTableOps.push({...o,table:el.text,owner:owner||'__module__',tableLiteralLine:lineAt(ast,el),
+        definitionLine:rec.line,mapLine:lineAt(ast,node.expression.name),elementIndex:index,via:'finite-table-list'});
+  }
+
+  // A local immutable helper whose only lexical uses are explicit literal calls
+  // can establish table-use witnesses for each call. Exclude module-level shared
+  // helpers to avoid smearing a call across sibling HTTP handlers.
+  function collectFiniteTableHelper(decl,owner){
+    if(graphInfo.parseDiagnostics!==0||!owner||owner==='__module__'||filePath.startsWith('tests/')||filePath.startsWith('scripts/')||
+      !ts.isIdentifier(decl.name)||!decl.initializer||!ts.isArrowFunction(decl.initializer)||
+      !ts.isVariableDeclarationList(decl.parent)||!(decl.parent.flags&ts.NodeFlags.Const)||!ts.isBlock(decl.parent.parent.parent))return;
+    const fn=decl.initializer,rec=binder.getDecl(decl);
+    if(!rec||rec.reassigned||rec.propMutated||fn.parameters.length!==1||!ts.isIdentifier(fn.parameters[0].name)||
+      fn.parameters[0].initializer||fn.parameters[0].dotDotDotToken||ts.isBlock(fn.body))return;
+    const param=binder.getDecl(fn.parameters[0]);if(!param||param.reassigned||param.propMutated||param.urlMutated)return;
+    const calls=[];
+    let bad=false;
+    const uses=n=>{
+      if(ts.isIdentifier(n)&&binder.resolveRef(n)===rec){
+        const call=n.parent;
+        if(!ts.isCallExpression(call)||call.expression!==n||call.questionDotToken||call.arguments.length!==1||
+          !ts.isStringLiteral(call.arguments[0])||!columnIdentifier(call.arguments[0].text))bad=true;
+        else calls.push(call);
+      }
+      ts.forEachChild(n,uses);
+    };
+    uses(ast);
+    if(bad||!calls.length||calls.length>100)return;
+    const roots=[];
+    const visit=n=>{
+      if(n!==fn.body&&ts.isFunctionLike(n))return;
+      if(ts.isCallExpression(n)&&!n.questionDotToken&&ts.isPropertyAccessExpression(n.expression)&&!n.expression.questionDotToken&&
+        n.expression.name.text==='from'&&n.arguments.length===1&&ts.isIdentifier(n.arguments[0])&&binder.resolveRef(n.arguments[0])===param){
+        const origin=directClientOrigin(n.expression.expression);
+        if(origin)roots.push({...origin,fromLine:lineAt(ast,n.arguments[0])});
+      }
+      ts.forEachChild(n,visit);
+    };
+    visit(fn.body);
+    for(const o of roots)for(const [index,call] of calls.entries())
+      finiteTableOps.push({...o,table:call.arguments[0].text,owner,tableLiteralLine:lineAt(ast,call.arguments[0]),
+        definitionLine:rec.line,mapLine:lineAt(ast,call),elementIndex:index,via:'finite-table-local-call'});
   }
 
   // Static bootstrap runner file references, separate from standard migration history and execution.
@@ -3464,6 +3535,7 @@ function extractTsFileFacts(filePath, source, tsPathsSet) {
 
   function visit(node, currentOwner) {
     const scopeName = topLevelFuncNodeMap.get(node) ?? currentOwner;
+    if(ts.isVariableDeclaration(node))collectFiniteTableHelper(node,scopeName);
 
     if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument) && ts.isStringLiteral(node.argument.literal)) {
       addResolvedImport(node.argument.literal.text, lineAt(ast, node), []);
@@ -3751,7 +3823,8 @@ function extractTsFileFacts(filePath, source, tsPathsSet) {
       const columnObservation=extractColumnObservation(node,scopeName||'__module__');
       if(columnObservation)(columnObservation.parameter?columnParameterCandidates:columnObservations).push(columnObservation);
       collectColumnParameterCalls(node);
-      collectLiteralColumnTupleMap(node);
+      collectLiteralColumnTupleMap(node,scopeName);
+      collectFiniteTableMap(node,scopeName);
 
       if (!filePath.startsWith('tests/') && !filePath.startsWith('scripts/') && ts.isPropertyAccessExpression(node.expression)) {
         const prop = node.expression.name.text;
@@ -4002,6 +4075,7 @@ function extractTsFileFacts(filePath, source, tsPathsSet) {
     qrEmitterExports,
     dataOps,
     columnObservations,
+    finiteTableOps,
     columnParameterCandidates,
     columnParameterCalls,
     columnObjectProviders,
@@ -5476,6 +5550,34 @@ export function resolveTelemetryRpcDispatch(analyses, sourcePaths) {
   return resolved;
 }
 
+// Only after exact factory proof in this Git tree, fold finite list/tuple table
+// witnesses into R7. Do not infer the contents or state of any table.
+function addProvenFiniteTableOps(effective){
+  const next=new Map(effective);
+  for(const [p,facts] of effective){
+    const rows=[...(facts.finiteTableOps||[])];
+    for(const c of facts.columnObservations||[])if(c.origin==='literal-tuple-map'&&c.tupleEvidence){
+      rows.push({...c,via:'finite-table-tuple',definitionLine:c.tupleEvidence.definitionLine,mapLine:c.tupleEvidence.mapLine,elementIndex:c.tupleEvidence.tupleIndex});
+    }
+    const seen=new Set(),ops=[];
+    for(const row of rows){
+      const factory=effective.get(row.factoryPath),proof=factory?.adminFactoryProof;
+      if(!proof||proof.clientKind!==row.clientKind||!/^[a-f0-9]{40}$/.test(factory?.blob||'')||!/^[a-f0-9]{40}$/.test(facts.blob||'')||
+        ![row.tableLiteralLine,row.fromLine,row.definitionLine,row.mapLine,row.clientBindingLine,row.factoryImportLine,proof.importLine,proof.returnLine].every(n=>Number.isSafeInteger(n)&&n>0)||
+        !Number.isSafeInteger(row.elementIndex)||row.elementIndex<0)continue;
+      const key=JSON.stringify([row.via,row.table,row.owner,row.fromLine,row.mapLine,row.elementIndex]);if(seen.has(key))continue;seen.add(key);
+      const points=[[row.tableLiteralLine,'finite-table-literal'],[row.definitionLine,'finite-list-definition'],[row.mapLine,row.via==='finite-table-local-call'?'finite-helper-call':'finite-map-call'],
+        [row.clientBindingLine,'client-binding'],[row.factoryImportLine,'factory-import']];
+      ops.push({kind:'table',name:row.table,owner:row.owner,line:row.fromLine,finiteTable:row.via,
+        relationEvidence:[...points.map(([line,role])=>({path:p,blob:facts.blob,line,role})),
+          {path:row.factoryPath,blob:factory.blob,line:proof.importLine,role:'factory-provider-import'},
+          {path:row.factoryPath,blob:factory.blob,line:proof.returnLine,role:'factory-return'}]});
+    }
+    if(ops.length)next.set(p,{...facts,dataOps:[...(facts.dataOps||[]),...ops]});
+  }
+  return next;
+}
+
 function collectEntriesFromAnalyses(eligible, analyses) {
   const entries = [];
   const dataItems = new Map();
@@ -5707,7 +5809,7 @@ function collectEntriesFromAnalyses(eligible, analyses) {
 export function catalogEntries(treeInput, readBlob, options = {}) {
   const treeMap = normalizeTreeMap(treeInput);
   const { eligible, analyses } = computeFileAnalyses(treeMap, readBlob, options);
-  const effective = addRegulatoryDownload(resolveTelemetryRpcDispatch(resolveBucketImports(analyses, new Set(treeMap.keys())),new Set(treeMap.keys())), treeMap, readBlob);
+  const effective = addProvenFiniteTableOps(addRegulatoryDownload(resolveTelemetryRpcDispatch(resolveBucketImports(analyses, new Set(treeMap.keys())),new Set(treeMap.keys())), treeMap, readBlob));
   return collectEntriesFromAnalyses(eligible, effective);
 }
 
@@ -6442,6 +6544,7 @@ export function relate(entries, analysesInput, { nativeNavigation = null, pwa = 
             kind: 'data',
             rule: 'R7 data',
             status,
+            ...(op.finiteTable?{via:op.finiteTable}:{}),
             ...(op.restRpc ? {via:op.restRpc.via||'supabase-rest-rpc',
               ...(Array.isArray(op.restRpc.namedArguments)?{namedArguments:op.restRpc.namedArguments}:{}),
               ...(typeof op.restRpc.dispatchKey==='string'?{dispatchKey:op.restRpc.dispatchKey}:{})} : {}),
@@ -7581,7 +7684,7 @@ function pickNegativeSample(negatives, limit = 20) {
 export function buildCatalogFromTree({ sha, treeSha = null, rawLsTree = null, treeMap: suppliedTreeMap = null, readBlob, analyzeBlob = null, wmsPhase = null, wmsMode = 'strict' }) {
   const treeMap = suppliedTreeMap ? normalizeTreeMap(suppliedTreeMap) : parseGitTree(rawLsTree);
   const { eligible, analyses, skipped } = computeFileAnalyses(treeMap, readBlob, { analyzeBlob });
-  const effective = addRegulatoryDownload(resolveTelemetryRpcDispatch(resolveBucketImports(analyses, new Set(treeMap.keys())),new Set(treeMap.keys())), treeMap, readBlob);
+  const effective = addProvenFiniteTableOps(addRegulatoryDownload(resolveTelemetryRpcDispatch(resolveBucketImports(analyses, new Set(treeMap.keys())),new Set(treeMap.keys())), treeMap, readBlob));
   const rawEntries = collectEntriesFromAnalyses(eligible, effective);
   const qrInputs = qrSourcePaths.map(path => [path, treeMap.get(path)]);
   const nativeNavigation = qrInputs.every(([, obj]) => obj?.type === 'blob'
@@ -7912,6 +8015,28 @@ function runSelfTests() {
     assert.deepEqual(t.find(r=>r.table==='jobs'&&r.operation==='select').columns,['id','name']);
     assert.equal(t.find(r=>r.table==='legacy'&&r.operation==='select').reason,'wildcard-projection');
     assert.equal(t.find(r=>r.table==='legacy').tupleEvidence.tupleIndex,1);
+    const tupleLinks=tc.relations.filter(r=>r.rule==='R7 data'&&r.via==='finite-table-tuple');
+    assert.equal(tupleLinks.length,2);
+    assert.deepEqual(tupleLinks.map(r=>r.to).sort(),['table:jobs','table:legacy']);
+    const list=setup+'const tables=["jobs","legacy"] as const; export async function GET(){await Promise.all(tables.map(async table=>{const {error}=await db.from(table).select("*",{head:true});return {table,error};}));return Response.json({});} export async function POST(){return Response.json({});}';
+    const listCat=buildSyntheticCatalog({...testFiles,[route]:list});
+    const finite=c=>c.relations.filter(r=>r.rule==='R7 data'&&r.via==='finite-table-list');
+    const links=finite(listCat);assert.equal(links.length,2);
+    assert.ok(links.every(r=>r.from==='api:GET /api/example'));
+    assert.deepEqual(links.map(r=>r.to).sort(),['table:jobs','table:legacy']);
+    assert.ok(links.every(r=>r.evidence.some(e=>e.role==='finite-table-literal')&&r.evidence.some(e=>e.role==='factory-return')));
+    assert.equal(finite(buildSyntheticCatalog({...testFiles,[route]:list.replace('export async function GET','const copy=tables; export async function GET')})).length,0);
+    assert.equal(finite(buildSyntheticCatalog({...testFiles,[route]:list.replace('"jobs","legacy"','something,"legacy"')})).length,0);
+    assert.equal(finite(buildSyntheticCatalog({...testFiles,[route]:list.replace('const {error}=await db.from(table)','table="other";const {error}=await db.from(table)')})).length,0);
+    assert.equal(finite(buildSyntheticCatalog({...testFiles,[route]:list,'lib/supabase-admin.ts':factory.replace('@supabase/supabase-js','./fake')})).length,0);
+    const finiteLocal=setup+'export async function GET(){const count=(table:string)=>db.from(table).select("id",{head:true}); await Promise.all([count("jobs").eq("id","x"),count("legacy")]);return Response.json({});} export async function POST(){return Response.json({});}';
+    const localEdges=c=>c.relations.filter(r=>r.rule==='R7 data'&&r.via==='finite-table-local-call');
+    const localLinks=localEdges(buildSyntheticCatalog({...testFiles,[route]:finiteLocal}));
+    assert.equal(localLinks.length,2);assert.ok(localLinks.every(r=>r.from==='api:GET /api/example'));
+    assert.ok(localLinks.every(r=>r.evidence.some(e=>e.role==='finite-helper-call')));
+    assert.equal(localEdges(buildSyntheticCatalog({...testFiles,[route]:finiteLocal.replace('await Promise.all','const alias=count;await Promise.all')})).length,0);
+    assert.equal(localEdges(buildSyntheticCatalog({...testFiles,[route]:finiteLocal.replace('count("jobs")','count(dynamicTable)')})).length,0);
+    assert.equal(localEdges(buildSyntheticCatalog({...testFiles,[route]:finiteLocal.replace('db.from(table)','other.from(table)')})).length,0);
     assert.equal(buildSyntheticCatalog({...testFiles,[route]:tuple.replace('specs.map','specs.push(["jobs","id","id"]); specs.map')}).columnUseLedger.observationCount,0);
     assert.equal(buildSyntheticCatalog({...testFiles,[route]:tuple.replace('specs.map','const alias=specs; specs.map')}).columnUseLedger.observationCount,0);
     assert.equal(buildSyntheticCatalog({...testFiles,[route]:tuple.replace('"jobs","id, name"','dynamicTable,"id, name"')}).columnUseLedger.observationCount,0);
