@@ -51,6 +51,16 @@ jobs:
             console.log('- ' + k + ': ' + s.total + ' inventariados, ' + s.unresolved + ' sin resolver, ' + s.partial + ' parciales');
           }
           console.log('- Almacenes: ' + c.wms.verificationStatus);
+          const excluded=c.coverage?.notAnalyzed?.extensionCandidates;
+          if(!Array.isArray(excluded)||excluded.some(e=>!e||!/^([A-Za-z0-9._/\[\]()-]+)$/.test(e.path??'')||
+            !/^[a-f0-9]{40}$/.test(e.blob??'')||!['route-like-source-unindexed','source-extension-unindexed'].includes(e.reason))){
+            process.stderr.write('::warning::ACE source extension inventory unavailable or invalid.\n');
+          } else {
+            const counts={unindexed:excluded.length,routeLike:excluded.filter(e=>e.reason==='route-like-source-unindexed').length};
+            console.log('- Ficheros de código con extensión no indexada: '+counts.unindexed+'; rutas candidatas: '+counts.routeLike+'. No se afirman como rutas ejecutables.');
+            process.stderr.write('ACE source extension counts: '+JSON.stringify(counts)+'\n');
+            if(excluded.length)process.stderr.write('::warning::ACE source extension gaps require review.\n');
+          }
           const r7 = c.relations.filter(r => r.rule === 'R7 data');
           const sql = c.sqlLineage;
           const sqlCount = sql?.routines?.length ?? null;
