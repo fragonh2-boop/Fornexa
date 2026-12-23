@@ -1,7 +1,7 @@
 import { identifyPwa } from './context-pwa-probe.mjs';
 import { addRegulatoryDownload } from './context-storage-helper-probe.mjs';
 import { columnDeclarationCandidates, explicitColumnShapeEvidence, lineageFromTree, selfTestSqlLineage } from './context-sql-lineage-probe.mjs';
-import { identify, qrSourcePaths } from './context-qr-probe.mjs';
+import { identify, qrSourcePaths, nativeRootAlternative } from './context-qr-probe.mjs';
 // ACE v8: deterministic per-SHA architecture catalog and relation engine (pure, git-free).
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -394,7 +394,7 @@ function extractLiteralTestRegistration(filePath, source) {
   return {path:'scripts/'+spec.text.slice(2),line:lineAt(ast,call),importLines:[lineAt(ast,a),lineAt(ast,b)]};
 }
 
-const ENTRY_CONFIG = new Set(['package.json', 'mobile-driver/app.json', 'mobile-driver/eas.json', 'public/manifest.webmanifest']);
+const ENTRY_CONFIG = new Set(['package.json', 'mobile-driver/package.json', 'mobile-driver/app.json', 'mobile-driver/eas.json', 'public/manifest.webmanifest']);
 
 function extractEntryConfigFacts(path, source) {
   let parsed;
@@ -423,6 +423,9 @@ function extractEntryConfigFacts(path, source) {
       for(const path of literalTestPreloads(test.initializer.text,true))
         configReferences.push({kind:'test-preload',line:lineAt(ast,test),value:path});
     }
+  } else if (path === 'mobile-driver/package.json') {
+    const main=parsed?.main;
+    if(main==='index.js'&&root&&ts.isObjectLiteralExpression(root)&&root.properties.filter(p=>ts.isPropertyAssignment(p)&&ts.isStringLiteral(p.name)&&p.name.text==='main').length===1) add(root,'main','mobile-main',main);
   } else if (path === 'mobile-driver/app.json') {
     const candidate = parsed?.expo?.scheme;
     if (typeof candidate === 'string' && /^[a-z][a-z0-9+.-]*$/i.test(candidate)) {
@@ -7009,8 +7012,10 @@ export function relate(entries, analysesInput, { nativeNavigation = null, pwa = 
   if (nativeNavigation?.kind === 'native-navigation' && nativeNavigation.httpConsumer === false) {
     const from = idx.byPathFirst.get(nativeNavigation.from);
     const to = idx.byPathFirst.get(nativeNavigation.to);
-    const config = idx.byId.get('config:mobile-driver/app.json');
-    if (from?.kind === 'code' && to?.kind === 'mobile' && config && !config.parseError && Array.isArray(nativeNavigation.evidence)
+    const config = idx.byId.get('config:mobile-driver/app.json'), pkg=idx.byId.get('config:mobile-driver/package.json'), boot=idx.byPathFirst.get('mobile-driver/index.js');
+    if (pkg&&!pkg.parseError&&boot&&from?.kind === 'code' && to?.kind === 'mobile' && config && !config.parseError && Array.isArray(nativeNavigation.evidence)
+      && nativeNavigation.evidence.some(e => e.role === 'mobile-main' && e.path === pkg.path && e.blob === pkg.blob)
+      && ['root-import','root-registration'].every(role=>nativeNavigation.evidence.some(e=>e.role===role&&e.path===boot.path&&e.blob===boot.blob))
       && nativeNavigation.evidence.some(e => e.role === 'scheme' && e.path === config.path && e.blob === config.blob)
       && nativeNavigation.evidence.some(e => e.role === 'qr' && e.path === from.path && e.blob === from.blob)
       && nativeNavigation.evidence.some(e => e.role === 'listen' && e.path === to.path && e.blob === to.blob)) {
@@ -7807,7 +7812,7 @@ export function buildCatalogFromTree({ sha, treeSha = null, rawLsTree = null, tr
   const effective = addProvenFiniteTableOps(addRegulatoryDownload(resolveTelemetryRpcDispatch(resolveBucketImports(analyses, new Set(treeMap.keys())),new Set(treeMap.keys())), treeMap, readBlob));
   const rawEntries = collectEntriesFromAnalyses(eligible, effective);
   const qrInputs = qrSourcePaths.map(path => [path, treeMap.get(path)]);
-  const nativeNavigation = qrInputs.every(([, obj]) => obj?.type === 'blob'
+  const nativeNavigation = ![...treeMap.keys()].some(nativeRootAlternative) && qrInputs.every(([, obj]) => obj?.type === 'blob'
     && ['100644', '100755'].includes(obj.mode) && Number.isSafeInteger(obj.bytes) && obj.bytes <= 262144)
     ? identify(Object.fromEntries(qrInputs.map(([path, obj]) => [
       path, { code: readBlob(obj.blobSha), blob: obj.blobSha }
@@ -9115,6 +9120,8 @@ function runSelfTests() {
       "app/dashboard/viajes/[id]/MobileAccessPanel.tsx": "import {useEffect} from \"react\";\nimport QRCode from \"qrcode\";\nfunction mobileAccessLink(token:string){return `fornexa-mobile://trip/${token}`;}\nexport default function MobileAccessPanel(){useEffect(()=>{QRCode.toDataURL(mobileAccessLink(\"synthetic\"));},[]); return null;}\n",
       "mobile-driver/RootApp.tsx": "import {useEffect} from \"react\";\nimport {Linking} from \"react-native\";\nfunction tripTokenFromUrl(value:string){const url=new URL(value); if(url.protocol!==\"fornexa-mobile:\") return \"\"; return url.pathname;}\nexport default function RootApp(){useEffect(()=>{function openUrl(url:string){const token=tripTokenFromUrl(url);} Linking.getInitialURL().then(openUrl); Linking.addEventListener(\"url\",({url})=>openUrl(url));},[]); return null;}\n",
       "mobile-driver/app.json": "{\"expo\":{\"scheme\":\"fornexa-mobile\"}}",
+      "mobile-driver/package.json": '{"main":"index.js"}',
+      "mobile-driver/index.js": 'import {registerRootComponent} from "expo"; import RootApp from "./RootApp"; registerRootComponent(RootApp);',
       "app/layout.tsx": "export const metadata={manifest:\"/manifest.webmanifest\"};\nexport default function RootLayout(){return null;}\n",
       "app/page.tsx": "export default function Home(){return null;}\n",
       "public/manifest.webmanifest": "{\"start_url\":\"/\"}",
@@ -9127,6 +9134,19 @@ function runSelfTests() {
     assert.equal(original.entries.filter(e=>e.id==='config:mobile-driver/app.json').length,1);
     const handler = c => c.entries.find(e=>e.id==='api:GET /api/trips');
     assert.equal(handler(original)?.callerClassification,'unknown');
+    const nativeEdge=nav(original).find(r=>r.rule==='R14 native-entry');
+    assert.ok(nativeEdge.evidence.some(e=>e.role==='mobile-main'&&e.path==='mobile-driver/package.json'));
+    assert.ok(nativeEdge.evidence.some(e=>e.role==='root-registration'&&e.path==='mobile-driver/index.js'));
+    assert.equal(original.entries.filter(e=>e.id==='config:mobile-driver/package.json').length,1);
+    for(const variants of [
+      {'mobile-driver/package.json':'{"main":"alternate.js"}'},
+      {'mobile-driver/package.json':'{"main":"alternate.js","main":"index.js"}'},
+      {'mobile-driver/index.js':'import {registerRootComponent} from "expo"; import RootApp from "./RootApp"; registerRootComponent(()=>null);'},
+      {'mobile-driver/index.js':'import {registerRootComponent} from "other"; import RootApp from "./RootApp"; registerRootComponent(RootApp);'},
+      {'mobile-driver/RootApp.android.tsx':'export default function Unverified(){return null;}'},
+      {'mobile-driver/RootApp/index.js':'export default function Unverified(){return null;}'},
+    ]) { const c=buildSyntheticCatalog({...files,...variants}); assert.deepEqual(nav(c).map(r=>r.rule),['R15 pwa-entry','R15 pwa-entry']); assert.equal(handler(c)?.callerClassification,'unknown'); }
+    for(const missing of ['mobile-driver/package.json','mobile-driver/index.js']){const absent={...files};delete absent[missing];assert.deepEqual(nav(buildSyntheticCatalog(absent)).map(r=>r.rule),['R15 pwa-entry','R15 pwa-entry']);}
     const newScheme = buildSyntheticCatalog({...files,'mobile-driver/app.json':'{"expo":{"scheme":"different"}}'});
     assert.deepEqual(nav(newScheme).map(r=>r.rule).sort(),['R15 pwa-entry','R15 pwa-entry']);
     const newStart = buildSyntheticCatalog({...files,'public/manifest.webmanifest':'{"start_url":"/dashboard"}'});
