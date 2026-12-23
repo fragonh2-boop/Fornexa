@@ -1,4 +1,5 @@
 // Static SQL routine history only. This never determines applied database state.
+import { createHash } from 'node:crypto';
 const activePattern=/^supabase\/migrations\/(\d{8}|\d{14})_[^/]+\.sql$/;
 const rollbackPattern=/^supabase\/migrations\/rollback\/[^/]+\.sql$/;
 const types=new Map(Object.entries({
@@ -190,16 +191,18 @@ export function explicitForeignKeysInStatement(text,startLine) {
 
 // Qualified explicit table-column declarations. This is not a database schema inspection.
 const reservedTableParts=new Set(['constraint','foreign','primary','unique','check','exclude','like','index']);
+// Digest exact comment-stripped SQL clause text, without exposing literals or claiming semantic equality.
+const ddlShapeDigest=text=>createHash('sha256').update(text.trim(),'utf8').digest('hex');
 export function explicitColumnsInStatement(text,startLine,{unqualified=false}={}){
   const tablePattern=unqualified?ident:qid;
   const create=new RegExp('^create\\s+table\\s+(?:if\\s+not\\s+exists\\s+)?('+tablePattern+')\\s*\\(','i').exec(text);
   const alter=new RegExp('^alter\\s+table\\s+(?:if\\s+exists\\s+)?(?:only\\s+)?('+tablePattern+')\\s+','i').exec(text);
-  const head=create??alter;if(!head)return {rows:[],issues:[]};
+  const head=create??alter;if(!head)return {rows:[],issues:[],shapeIssues:[]};
   const tableIdentity=head[1].toLowerCase();let parts=null;
   if(create){const after=text.slice(head[0].length),lex=lexSqlTopLevel(after);if(lex?.close>=0)parts=splitSqlParts(after.slice(0,lex.close),head[0].length);}
   else parts=splitSqlParts(text.slice(head[0].length),head[0].length);
-  if(!parts)return {rows:[],issues:[{line:startLine,reason:'unsupported-table-list'}]};
-  const rows=[],issues=[];
+  if(!parts)return {rows:[],issues:[{line:startLine,reason:'unsupported-table-list'}],shapeIssues:[]};
+  const rows=[],issues=[],shapeIssues=[];
   for(const [clauseIndex,part] of parts.entries()){
     const line=startLine+(text.slice(0,part.offset).match(/\n/g)||[]).length;
     const evidence={tableIdentity,line,clauseIndex};
@@ -209,23 +212,43 @@ export function explicitColumnsInStatement(text,startLine,{unqualified=false}={}
       if(!m){issues.push({line,reason:'unsupported-column-declaration'});continue;}
       const column=m[1].toLowerCase();if(reservedTableParts.has(column))continue;
       if(!/^[a-z_][a-z0-9_]*(?:\s|\.|\(|\[|$)/i.test(m[2])){issues.push({line,reason:'unsupported-column-type'});continue;}
-      rows.push({...evidence,column,kind:'declare',form:'create-table'});
+      rows.push({...evidence,column,kind:'declare',form:'create-table',conditional:/\bif\s+not\s+exists\b/i.test(head[0]),definitionDigest:ddlShapeDigest(m[2])});
     }else{
       const add=new RegExp('^add\\s+column\\s+(?:if\\s+not\\s+exists\\s+)?('+ident+')\\s+([\\s\\S]+)$','i').exec(part.text);
       const drop=new RegExp('^drop\\s+column\\s+(?:if\\s+exists\\s+)?('+ident+')(?:\\s+(?:cascade|restrict))?$','i').exec(part.text);
       const rename=new RegExp('^rename\\s+column\\s+('+ident+')\\s+to\\s+('+ident+')$','i').exec(part.text);
-      if(add){if(!/^[a-z_][a-z0-9_]*(?:\s|\.|\(|\[|$)/i.test(add[2])){issues.push({line,reason:'unsupported-column-type'});continue;}rows.push({...evidence,column:add[1].toLowerCase(),kind:'declare',form:'add-column'});}
+      if(add){if(!/^[a-z_][a-z0-9_]*(?:\s|\.|\(|\[|$)/i.test(add[2])){issues.push({line,reason:'unsupported-column-type'});continue;}rows.push({...evidence,column:add[1].toLowerCase(),kind:'declare',form:'add-column',conditional:/^add\s+column\s+if\s+not\s+exists\b/i.test(part.text),definitionDigest:ddlShapeDigest(add[2])});}
       else if(drop)rows.push({...evidence,column:drop[1].toLowerCase(),kind:'drop',form:'drop-column'});
       else if(rename){rows.push({...evidence,column:rename[1].toLowerCase(),kind:'drop',form:'rename-column'});rows.push({...evidence,column:rename[2].toLowerCase(),kind:'declare',form:'rename-column',renamedFrom:rename[1].toLowerCase()});}
+      else if(/^alter\s+column\b/i.test(part.text)){
+        const mut=new RegExp('^alter\\s+column\\s+('+ident+')\\s+([\\s\\S]+)$','i').exec(part.text);
+        const clause=mut?.[2];
+        const action=clause&&(/^set\s+default\s+\S/i.test(clause)?'set-default':/^drop\s+default\s*$/i.test(clause)?'drop-default':
+          /^set\s+not\s+null\s*$/i.test(clause)?'set-not-null':/^drop\s+not\s+null\s*$/i.test(clause)?'drop-not-null':
+          /^(?:(?:set\s+data\s+)?type)\s+\S/i.test(clause)?'change-type':null);
+        if(action)rows.push({...evidence,column:mut[1].toLowerCase(),kind:'shape-mutation',form:'alter-column',action,definitionDigest:ddlShapeDigest(clause)});
+        else shapeIssues.push({line,reason:'unsupported-explicit-column-shape-mutation'});
+      }
       else if(/^(?:add|drop|rename)\s+column\b/i.test(part.text))issues.push({line,reason:'unsupported-column-alteration'});
     }
   }
-  return {rows,issues};
+  return {rows,issues,shapeIssues};
+}
+
+// Ordered explicit declaration and alteration fingerprints, not an applied schema.
+export function explicitColumnShapeEvidence(history){
+  if(!Array.isArray(history)||!history.length||history[0].kind!=='declare'||
+    history.slice(1).some(e=>e.kind!=='shape-mutation')||history.some(e=>!e.path||!/^[a-f0-9]{40}$/.test(e.blob||'')||
+      !Number.isSafeInteger(e.line)||e.line<1||!/^[a-f0-9]{64}$/.test(e.definitionDigest||'')))return null;
+  const witnesses=history.map(e=>({path:e.path,blob:e.blob,line:e.line,kind:e.kind,form:e.form,origin:e.origin,
+    definitionDigest:e.definitionDigest,...(typeof e.conditional==='boolean'?{conditional:e.conditional}:{}),...(e.action?{action:e.action}:{})}));
+  const signature=ddlShapeDigest(JSON.stringify(witnesses.map(e=>[e.kind,e.form,e.origin,e.conditional??null,e.action??null,e.definitionDigest])));
+  return {scope:'explicit-column-shape-ddl',databaseState:'not-verified',signature,witnesses};
 }
 
 // Column declarations from standard migrations and bootstrap are deliberately separate.
 function buildExplicitColumnLineage(ordered,bootstrapFiles,orderComparable) {
-  const groups=new Map(),rollback=[],bootstrap=[],bootstrapTables=[],issues=[],bootstrapIssues=[],unqualified=[],unqualifiedIssues=[];
+  const groups=new Map(),rollback=[],bootstrap=[],bootstrapTables=[],issues=[],bootstrapIssues=[],unqualified=[],unqualifiedIssues=[],shapeIssues=[],unqualifiedShapeIssues=[];
   const files=[...ordered.map(f=>({...f,origin:f.rollback?'rollback':'standard-migration'})),
     ...bootstrapFiles.map(f=>({...f,origin:f.path.includes('/git-only-sql/')?'git-only-bootstrap':'empty-db-bootstrap'}))];
   for(const f of files){
@@ -239,10 +262,12 @@ function buildExplicitColumnLineage(ordered,bootstrapFiles,orderComparable) {
         if(tbl)bootstrapTables.push({...ctx,tableIdentity:(tbl[1]+'.'+tbl[2]).toLowerCase(),name:tbl[2].toLowerCase(),line:stmt.startLine});
       }
       dest.push(...r.issues.map(x=>({...ctx,...x})));
+      shapeIssues.push(...(r.shapeIssues||[]).map(x=>({...ctx,...x})));
       if(!isBootstrap&&!f.rollback){
         const u=explicitColumnsInStatement(stmt.text,stmt.startLine,{unqualified:true});
         unqualified.push(...u.rows.map(row=>({...ctx,...row,schema:null,qualification:'unqualified'})));
         unqualifiedIssues.push(...u.issues.map(x=>({...ctx,...x})));
+        unqualifiedShapeIssues.push(...u.shapeIssues.map(x=>({...ctx,...x})));
       }
       for(const row of r.rows){
         const e={...ctx,...row};
@@ -253,20 +278,24 @@ function buildExplicitColumnLineage(ordered,bootstrapFiles,orderComparable) {
         if(!g){g={identity,tableIdentity:row.tableIdentity,column:row.column,history:[],candidates:[]};groups.set(identity,g);}
         g.history.push(e);
         if(row.kind==='drop')g.candidates=[];
-        else g.candidates.push(e);
+        else if(row.kind==='declare')g.candidates.push(e);
       }
     }
   }
   const explicitOrderComparable=orderComparable&&!issues.some(e=>e.origin==='standard-migration');
+  const shapeOrderComparable=explicitOrderComparable&&!shapeIssues.some(e=>e.origin==='standard-migration');
   const columns=[...groups.values()].sort((a,b)=>a.identity.localeCompare(b.identity)).map(g=>{
     const candidates=explicitOrderComparable?g.candidates:[];
+    const latest=candidates.length===1?candidates[0]:null;
+    const history=latest?g.history.slice(g.history.indexOf(latest)):[],shapeEvidence=shapeOrderComparable?explicitColumnShapeEvidence(history):null;
     return {identity:g.identity,tableIdentity:g.tableIdentity,column:g.column,history:g.history,
-      latestExplicitDeclaration:candidates.length===1?candidates[0]:null,
+      latestExplicitDeclaration:latest,...(shapeEvidence?{shapeEvidence}:{}),
       reason:!explicitOrderComparable?'incomparable-migration-order':candidates.length>1?'multiple-explicit-declarations':candidates.length===0?'no-current-explicit-declaration':null};
   });
   return {scope:'explicit-qualified-column-ddl-history',databaseState:'not-verified',explicitOrderComparable,
     declarationCount:columns.reduce((n,g)=>n+g.history.filter(e=>e.kind==='declare').length,0),columns,
-    rollback,bootstrap,bootstrapTables,issues,bootstrapIssues,unqualified,unqualifiedIssues};
+    shapeOrderComparable,shapeMutationCount:columns.reduce((n,g)=>n+g.history.filter(e=>e.kind==='shape-mutation').length,0),shapeIssues,
+    rollback,bootstrap,bootstrapTables,issues,bootstrapIssues,unqualified,unqualifiedIssues,unqualifiedShapeIssues};
 }
 
 // Historical candidates for an ambiguous explicit table/column. A declaration is
@@ -278,7 +307,7 @@ export function columnDeclarationCandidates(ddl,table,column) {
     if(e.kind!=='declare'||!e.path||!/^[a-f0-9]{40}$/.test(e.blob||'')||!Number.isSafeInteger(e.line)||e.line<1||
       !Number.isSafeInteger(e.clauseIndex)||e.clauseIndex<0)return;
     const candidate={path:e.path,blob:e.blob,line:e.line,clauseIndex:e.clauseIndex,tableIdentity:e.tableIdentity,
-      origin:e.origin,qualification,form:e.form};
+      origin:e.origin,qualification,form:e.form,...(e.definitionDigest?{definitionDigest:e.definitionDigest}:{}),...(typeof e.conditional==='boolean'?{conditional:e.conditional}:{})};
     byKey.set(JSON.stringify(candidate),candidate);
   };
   for(const g of ddl.columns||[])if(g.column===column&&g.tableIdentity.split('.').at(-1)===table)
@@ -470,6 +499,18 @@ export function selfTestSqlLineage(assert) {
     const repeated=build([f(1,table),f(2,'ALTER TABLE public.a ADD COLUMN IF NOT EXISTS id uuid;')]).columnLineage;
     assert.equal(repeated.columns.find(x=>x.column==='id').reason,'multiple-explicit-declarations');
     assert.equal(repeated.columns.find(x=>x.column==='id').latestExplicitDeclaration,null);
+    const shape=build([f(1,table),f(2,'ALTER TABLE public.a ALTER COLUMN id SET DEFAULT gen_random_uuid(), ALTER COLUMN tenant_id DROP NOT NULL;')]).columnLineage;
+    assert.equal(shape.declarationCount,2);assert.equal(shape.shapeMutationCount,2);assert.equal(shape.shapeOrderComparable,true);
+    const id=shape.columns.find(x=>x.column==='id');assert.equal(id.latestExplicitDeclaration.path,f(1,table).path);
+    assert.deepEqual(id.shapeEvidence.witnesses.map(e=>e.action??e.kind),['declare','set-default']);
+    assert.equal(id.shapeEvidence.databaseState,'not-verified');
+    const changedShape=build([f(1,table),f(2,'ALTER TABLE public.a ALTER COLUMN id SET DEFAULT NULL;')]).columnLineage;
+    assert.notEqual(changedShape.columns.find(x=>x.column==='id').shapeEvidence.signature,id.shapeEvidence.signature);
+    const unsupported=build([f(1,table),f(2,'ALTER TABLE public.a ALTER COLUMN id SET STATISTICS 100;')]).columnLineage;
+    assert.equal(unsupported.shapeOrderComparable,false);assert.equal(unsupported.explicitOrderComparable,true);
+    assert.equal(unsupported.columns.find(x=>x.column==='id').shapeEvidence,undefined);
+    assert.equal(shape.shapeIssues.length,0);
+    assert.equal(explicitColumnsInStatement('ALTER TABLE public.a ALTER COLUMN id TYPE text USING id::text',1).rows[0].action,'change-type');
     assert.equal(build([f(1,table),f(2,'ALTER TABLE public.a DROP COLUMN id;','rollback/')]).columnLineage.rollback.length,1);
     assert.equal(explicitColumnsInStatement("CREATE TABLE a (id uuid)",1).rows.length,0);
     const mixed=build([f(1,table),f(2,'CREATE TABLE a (id uuid); ALTER TABLE a ADD COLUMN name text;'),f(3,'ALTER TABLE public.a ADD COLUMN IF NOT EXISTS id uuid;')],
