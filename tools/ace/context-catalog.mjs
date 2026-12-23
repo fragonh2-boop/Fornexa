@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseGitTree } from './context-profiles.mjs';
+import { requireRootAliasProvenance, aliasCacheDigest, ALIAS_FIXTURE_CONFIG, selfTestAliasProvenance } from './context-alias-provenance.mjs';
 import {
   ANALYZER_TS_VERSION,
   buildCatalogFromTree,
@@ -21,6 +22,7 @@ import {
 const SHA_RE = /^[a-f0-9]{40}$/;
 const ANALYZER_RULE_FILES = [
   './context-relations.mjs',
+  './context-alias-provenance.mjs',
   './context-qr-probe.mjs',
   './context-pwa-probe.mjs',
   './context-storage-helper-probe.mjs',
@@ -150,6 +152,8 @@ export function buildGitCatalog({ sha, baseSha = null, cacheDir = null, wmsPhase
     return text;
   };
 
+  // Verify immutable root config before any graph, storage, SQL or cached facts.
+  const aliasProvenance = requireRootAliasProvenance(parseGitTree(rawLsTree), readBlob);
   let baseTreeMap = null;
   let diffChangedSet = null;
   if (baseSha) {
@@ -167,7 +171,7 @@ export function buildGitCatalog({ sha, baseSha = null, cacheDir = null, wmsPhase
   if (cacheDir) {
     const cacheCtrl = createBlobCacheAnalyzer({
       cacheDir,
-      rulesDigest: rulesDigest || computeAnalyzerRulesDigest(),
+      rulesDigest: aliasCacheDigest(rulesDigest || computeAnalyzerRulesDigest(), aliasProvenance),
       baseTreeMap,
       diffChangedSet,
       baseSha,
@@ -183,11 +187,12 @@ export function buildGitCatalog({ sha, baseSha = null, cacheDir = null, wmsPhase
     });
     return {
       ...catalog,
+      aliasProvenance,
       cache: cacheCtrl.getStats(),
     };
   }
 
-  return buildCatalogFromTree({ sha, treeSha, rawLsTree, readBlob, wmsPhase, wmsMode });
+  return { ...buildCatalogFromTree({ sha, treeSha, rawLsTree, readBlob, wmsPhase, wmsMode }), aliasProvenance };
 }
 
 function makeBlobTree(filesObj) {
@@ -315,6 +320,7 @@ function makeWmsReleaseFixture(phase, overrides = {}) {
 }
 
 function selfTest() {
+  selfTestAliasProvenance();
   const shaA = '1'.repeat(40);
   const treeSha = '2'.repeat(40);
 
@@ -767,6 +773,7 @@ function selfTest() {
     }).trim();
     g(['init', '-q']);
     const baseFixtures = makeWmsReleaseFixture('wms-e2', {
+      'tsconfig.json': ALIAS_FIXTURE_CONFIG,
       'app/dashboard/servicios/page.tsx': 'export default function S() { return null; }\n',
       'app/dashboard/clientes/page.tsx': 'export default function C() { return null; }\n',
     });
@@ -816,6 +823,19 @@ function selfTest() {
     const incC3 = buildGitCatalog({ sha: c3, baseSha: c2, cacheDir: tmpGitCache, repoDir: tmpRepo });
     assert.deepEqual(stripCache(fullC3), stripCache(incC3));
     assert.equal(incC3.cache.changedDiffFiles, 2);
+    assert.equal(fullC3.aliasProvenance.status, 'confirmed-static-root-alias');
+    // Same TS paths, root alias config-only change invalidates every cache entry.
+    writeFileSync(join(tmpRepo, 'tsconfig.json'), ALIAS_FIXTURE_CONFIG + '\n');
+    g(['add', 'tsconfig.json']); g(['commit', '--no-verify', '-m', 'config-only whitespace']);
+    const cAlias = g(['rev-parse', 'HEAD']);
+    const aliasChanged=buildGitCatalog({sha:cAlias,baseSha:c3,cacheDir:tmpGitCache,repoDir:tmpRepo});
+    assert.equal(aliasChanged.cache.cacheHits,0);
+    assert.notEqual(aliasChanged.aliasProvenance.blob,fullC3.aliasProvenance.blob);
+    assert.deepEqual(aliasChanged.relations,fullC3.relations);
+    writeFileSync(join(tmpRepo, 'tsconfig.json'), ALIAS_FIXTURE_CONFIG.replace('./*','./src/*'));
+    g(['add', 'tsconfig.json']); g(['commit', '--no-verify', '-m', 'unsupported remap']);
+    assert.throws(()=>buildGitCatalog({sha:g(['rev-parse','HEAD']),cacheDir:tmpGitCache,repoDir:tmpRepo}),/ACE root alias provenance unavailable: unsupported-alias/);
+    g(['reset','--hard',c3]);
 
     // 8. Positive coverage assertions across non-WMS domains: screens (pages), HTTP API methods, and mobile clients.
     assert.ok(catalog.entries.some(e => e.id === 'page:/dashboard/tickets' && e.module === 'tickets' && e.status === 'mapped'));

@@ -9,6 +9,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { createHash } from 'node:crypto';
 import { compareExplicitRlsInventory } from './context-sql-lineage-probe.mjs';
 import { buildGitCatalog, computeAnalyzerRulesDigest } from './context-catalog.mjs';
+import { ALIAS_FIXTURE_CONFIG } from './context-alias-provenance.mjs';
 import { plan as v7BudgetPlan } from './context-budget.mjs';
 import { CATALOG_FORMAT_VERSION, TOOL_VERSION } from './context-relations.mjs';
 import { nativeRootAlternative } from './context-qr-probe.mjs';
@@ -2123,6 +2124,7 @@ function selfTest() {
     const git=(...args)=>execFileSync('git',['-c','user.name=ACE Test','-c','user.email=ace@example.invalid','-c','commit.gpgsign=false',...args],{cwd:dir,encoding:'utf8'}).trim();
     try{
       git('init','-q');mkdirSync(join(dir,'supabase/migrations'),{recursive:true});
+      writeFileSync(join(dir,'tsconfig.json'),ALIAS_FIXTURE_CONFIG);
       const path='supabase/migrations/20260101000000_fk_trigger.sql';
       const source='CREATE TABLE public.b (tenant_id uuid,id uuid);\nCREATE TABLE public.a (tenant_id uuid,id uuid,CONSTRAINT fk FOREIGN KEY (tenant_id,id) REFERENCES public.b(tenant_id,id) ON DELETE SET NULL (id));\nCREATE FUNCTION private.guard() RETURNS trigger AS $$ BEGIN RETURN NEW; END $$ LANGUAGE plpgsql;\nCREATE TRIGGER trg BEFORE UPDATE ON public.a FOR EACH ROW EXECUTE FUNCTION private.guard();';
       writeFileSync(join(dir,path),source);git('add','.');git('commit','-qm','base');const from=git('rev-parse','HEAD');
@@ -2146,6 +2148,7 @@ function selfTest() {
     const git=(...args)=>execFileSync('git',['-c','user.name=ACE Test','-c','user.email=ace@example.invalid','-c','commit.gpgsign=false',...args],{cwd:dir,encoding:'utf8'}).trim();
     try {
       git('init','-q');
+      writeFileSync(join(dir,'tsconfig.json'),ALIAS_FIXTURE_CONFIG);
       mkdirSync(join(dir,'app'),{recursive:true});
       mkdirSync(join(dir,'public'),{recursive:true});
       writeFileSync(join(dir,'app/layout.tsx'),'export const metadata={manifest:"/manifest.webmanifest"};\nexport default function Layout(){return null;}\n');
