@@ -967,7 +967,7 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
   const bootstrapRows=bootstrapComparison?.status==='comparable'?bootstrapComparison.contracts:[];
   const selectedBootstrapRows=[];
   const rlsComparison=contractComparison?.rlsComparison??null;
-  const rlsRows=rlsComparison?.status==='comparable'?[...rlsComparison.contracts.map(row=>({kind:'explicit',row})),...rlsComparison.opaqueChanges.map(row=>({kind:'opaque',row}))]:[];
+  const rlsRows=rlsComparison?.status==='comparable'?[...rlsComparison.contracts.map(row=>({kind:'explicit',row})),...rlsComparison.opaqueChanges.map(row=>({kind:'opaque',row})),...(rlsComparison.finite?.status==='comparable'?rlsComparison.finite.contracts.map(row=>({kind:'finite',row})):[])]:[];
   const selectedRlsRows=[];
   const accessGuardComparison=contractComparison?.accessGuardComparison??null;
   const accessGuardRows=accessGuardComparison?.status==='comparable'?accessGuardComparison.contracts:[];
@@ -1031,6 +1031,8 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
       ...(rlsComparison?{rlsComparison:{
         status:rlsComparison.status,reason:rlsComparison.reason,changedExplicitGroups:rlsRows.filter(r=>r.kind==='explicit').length,
         changedOpaqueGroups:rlsRows.filter(r=>r.kind==='opaque').length,
+        finiteStatus:rlsComparison.finite?.status??'incomparable',finiteReason:rlsComparison.finite?.reason??null,changedFiniteGroups:rlsRows.filter(r=>r.kind==='finite').length,
+        lostFiniteWitnesses:rlsRows.filter(r=>r.kind==='finite').reduce((n,r)=>n+r.row.lostDeclarations,0),newFiniteWitnesses:rlsRows.filter(r=>r.kind==='finite').reduce((n,r)=>n+r.row.newDeclarations,0),
         lostExplicitWitnesses:rlsRows.filter(r=>r.kind==='explicit').reduce((n,r)=>n+r.row.lostDeclarations,0),
         newExplicitWitnesses:rlsRows.filter(r=>r.kind==='explicit').reduce((n,r)=>n+r.row.newDeclarations,0),
         omittedEvidenceCount:rlsRows.length-selectedRlsRows.length,evidence:selectedRlsRows,databaseState:'not-verified',
@@ -1093,7 +1095,7 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
       items,
       relations: rels,
       omitted: omittedList,
-      degraded: Boolean(rlsComparison&&(rlsComparison.status!=='comparable'||rlsRows.length>selectedRlsRows.length)) || Boolean(accessGuardComparison&&(accessGuardComparison.status!=='comparable'||accessGuardRows.length>selectedAccessGuardRows.length)) || Boolean(bootstrapComparison&&(bootstrapComparison.status!=='comparable'||bootstrapRows.length>selectedBootstrapRows.length)) || Boolean(columnEvidence&&(columnEvidence.status!=='static-candidates-only'||columnEvidence.referenceCount>selectedColumnRows.reduce((n,r)=>n+r.columns.length,0))) || Boolean(columnComparison&&(columnComparison.status!=='comparable'||columnComparison.shapeComparisonStatus==='incomparable'||columnComparisonRows.length>selectedColumnComparisonRows.length)) || Boolean(sqlDeclarationComparison&&(sqlDeclarationComparison.status!=='comparable'||sqlDeclEvidenceRows.length>selectedSqlDeclRows.length)) || Boolean(harnessComparison&&(harnessComparison.status!=='comparable'||harnessRows.length>selectedHarnessRows.length)) || Boolean(httpComparison&&(httpComparison.status==='incomparable'||httpRows.length>selectedHttpRows.length)) || Boolean(dataComparison&&(dataComparison.status!=='comparable'||dataComparison.sqlStatus==='incomparable'||dataRows.length>selectedDataRows.length)) || Boolean(lineage&&(lineage.status!=='explicit-order-only'||lineage.deletedMigrationCountRequiringBase>0||lineage.unmatchedRpcNameCount>0||lineage.rows.length>selectedLineageRows.length)) || contractComparison?.status === 'incomparable' || lossRows.length > selectedLossRows.length || omittedList.length > 0 || (status === 'candidate-only' && rels.length < allRelevantRels.filter(r => {
+      degraded: Boolean(rlsComparison&&(rlsComparison.status!=='comparable'||rlsComparison.finite?.status==='incomparable'||rlsRows.length>selectedRlsRows.length)) || Boolean(accessGuardComparison&&(accessGuardComparison.status!=='comparable'||accessGuardRows.length>selectedAccessGuardRows.length)) || Boolean(bootstrapComparison&&(bootstrapComparison.status!=='comparable'||bootstrapRows.length>selectedBootstrapRows.length)) || Boolean(columnEvidence&&(columnEvidence.status!=='static-candidates-only'||columnEvidence.referenceCount>selectedColumnRows.reduce((n,r)=>n+r.columns.length,0))) || Boolean(columnComparison&&(columnComparison.status!=='comparable'||columnComparison.shapeComparisonStatus==='incomparable'||columnComparisonRows.length>selectedColumnComparisonRows.length)) || Boolean(sqlDeclarationComparison&&(sqlDeclarationComparison.status!=='comparable'||sqlDeclEvidenceRows.length>selectedSqlDeclRows.length)) || Boolean(harnessComparison&&(harnessComparison.status!=='comparable'||harnessRows.length>selectedHarnessRows.length)) || Boolean(httpComparison&&(httpComparison.status==='incomparable'||httpRows.length>selectedHttpRows.length)) || Boolean(dataComparison&&(dataComparison.status!=='comparable'||dataComparison.sqlStatus==='incomparable'||dataRows.length>selectedDataRows.length)) || Boolean(lineage&&(lineage.status!=='explicit-order-only'||lineage.deletedMigrationCountRequiringBase>0||lineage.unmatchedRpcNameCount>0||lineage.rows.length>selectedLineageRows.length)) || contractComparison?.status === 'incomparable' || lossRows.length > selectedLossRows.length || omittedList.length > 0 || (status === 'candidate-only' && rels.length < allRelevantRels.filter(r => {
         const ids = new Set(items.map(i => i.id));
         return ids.has(r.from) && ids.has(r.to);
       }).length),
@@ -2058,7 +2060,7 @@ function selfTest() {
   {
     const path='supabase/migrations/20260101000000_rls.sql',blob='1'.repeat(40);
     const e={path,blob,line:3,origin:'standard-migration',kind:'policy-create',schema:'public',table:'jobs',tableIdentity:'public.jobs',name:'tenant_read',statementDigest:'1'.repeat(64)};
-    const side=declarations=>({scope:'explicit-rls-ddl-witnesses',databaseState:'not-verified',declarations,opaque:[],issues:[]});
+    const side=declarations=>({scope:'explicit-rls-ddl-witnesses',databaseState:'not-verified',declarations,opaque:[],issues:[],finite:{expanded:[],unexpanded:[],issues:[]}});
     const b={...validShell,sha:baseSha,sqlLineage:{rlsLineage:side([e])}},h={...validShell,sha:headSha,sqlLineage:{rlsLineage:side([{...e,statementDigest:'2'.repeat(64)}])}};
     const d=[{path,status:'M'}],r=compareRlsEvidence(b,h,d);
     assert.equal(r.status,'comparable');assert.equal(r.contracts.length,1);assert.equal(r.contracts[0].fingerprintChanged,true);
@@ -2068,6 +2070,12 @@ function selfTest() {
     const full=run(65536);assert.equal(full.manifest.rlsComparison.changedExplicitGroups,1);assert.equal(full.manifest.rlsComparison.lostExplicitWitnesses,0);assert.equal(full.manifest.rlsComparison.evidence.length,1);
     const floor=run(1024);assert.equal(floor.exitCode,2);const tight=run(floor.manifest.minimumBytes);
     assert.equal(tight.exitCode,0);assert.equal(tight.manifest.rlsComparison.omittedEvidenceCount,1);assert.ok(tight.manifest.degraded);
+    const expanded={path,blob,line:3,origin:'standard-migration',kind:'rls',tableIdentity:'public.jobs',tableLine:4,templateLine:5,blockOrdinal:0,tableOrdinal:0,templateOrdinal:0,statementDigest:'3'.repeat(64)};
+    const finiteBase={...b,sqlLineage:{rlsLineage:{...side([e]),finite:{expanded:[expanded],unexpanded:[],issues:[]}}}};
+    const finiteHead={...h,sqlLineage:{rlsLineage:{...side([e]),finite:{expanded:[{...expanded,statementDigest:'4'.repeat(64)}],unexpanded:[],issues:[]}}}};
+    const finite=compareRlsEvidence(finiteBase,finiteHead,d);assert.equal(finite.finite.status,'comparable');assert.equal(finite.finite.contracts.length,1);
+    const planned=planChange({catalog:finiteHead,baseSha,headSha,diffEntries:d,budget:65536,contractComparison:{status:'comparable',contracts:[],rlsComparison:finite}});
+    assert.equal(planned.manifest.rlsComparison.changedFiniteGroups,1);assert.equal(planned.manifest.rlsComparison.lostFiniteWitnesses,1);assert.equal(planned.manifest.rlsComparison.newFiniteWitnesses,1);assert.equal(planned.manifest.rlsComparison.evidence[0].kind,'finite');
   }
 
   {

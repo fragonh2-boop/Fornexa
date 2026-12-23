@@ -90,6 +90,15 @@ jobs:
             console.log('- RLS: '+counts.standard+' declaraciones/operaciones estándar, '+counts.bootstrap+' bootstrap, '+counts.unqualified+' sin esquema explícito y '+counts.opaque+' menciones opacas. No se afirma estado aplicado.');
             process.stderr.write('ACE RLS inventory counts: '+JSON.stringify(counts)+'\n');
             if(rls.issues.length)process.stderr.write('::warning::ACE RLS explicit inventory has unsupported evidence.\n');
+            const finite=rls.finite;
+            if(!finite||!Array.isArray(finite.expanded)||!Array.isArray(finite.unexpanded)||!Array.isArray(finite.issues)){
+              process.stderr.write('::warning::ACE finite RLS ledger unavailable.\n');
+            }else{
+              const counts={rls:finite.expanded.filter(e=>e.kind==='rls').length,privileges:finite.expanded.filter(e=>e.kind==='privilege').length,uniqueTables:new Set(finite.expanded.map(e=>e.tableIdentity)).size,unexpanded:finite.unexpanded.length,issues:finite.issues.length,databaseState:'not-verified'};
+              console.log('- Bloques SQL finitos: '+counts.rls+' operaciones RLS, '+counts.privileges+' de permisos, '+counts.uniqueTables+' tablas; '+counts.unexpanded+' sin expansión. Evidencia estática.');
+              process.stderr.write('ACE finite RLS inventory counts: '+JSON.stringify(counts)+'\n');
+              if(counts.unexpanded||counts.issues)process.stderr.write('::warning::ACE finite RLS evidence incomplete.\n');
+            }
           }
           const r16=c.relations.filter(r=>r.rule==='R16 test-harness');
           const r17=c.relations.filter(r=>r.rule==='R17 sql-trigger');
@@ -426,12 +435,15 @@ jobs:
             lines.push('- No comparable; no se puede afirmar conservación de evidencia RLS.');
             process.stderr.write('::warning::ACE RLS comparison unavailable or incomparable.\n');
           } else {
-            for(const k of ['changedExplicitGroups','changedOpaqueGroups','lostExplicitWitnesses','newExplicitWitnesses','omittedEvidenceCount'])assert.ok(Number.isSafeInteger(rlc[k])&&rlc[k]>=0);
-            assert.ok(Array.isArray(rlc.evidence)&&rlc.evidence.length+rlc.omittedEvidenceCount===rlc.changedExplicitGroups+rlc.changedOpaqueGroups);
+            for(const k of ['changedExplicitGroups','changedOpaqueGroups','lostExplicitWitnesses','newExplicitWitnesses','changedFiniteGroups','lostFiniteWitnesses','newFiniteWitnesses','omittedEvidenceCount'])assert.ok(Number.isSafeInteger(rlc[k])&&rlc[k]>=0);
+            assert.ok(Array.isArray(rlc.evidence)&&rlc.evidence.length+rlc.omittedEvidenceCount===rlc.changedExplicitGroups+rlc.changedOpaqueGroups+rlc.changedFiniteGroups);
             lines.push('- Grupos explícitos modificados: '+rlc.changedExplicitGroups+'; grupos opacos modificados: '+rlc.changedOpaqueGroups+
               '; testigos explícitos menos: '+rlc.lostExplicitWitnesses+'; nuevos: '+rlc.newExplicitWitnesses+'; evidencias omitidas: '+rlc.omittedEvidenceCount+'. No implica estado real de BD.');
-            if(rlc.changedExplicitGroups||rlc.changedOpaqueGroups)process.stderr.write('::warning::ACE RLS static evidence changed; review context.\n');
+            if(rlc.changedExplicitGroups||rlc.changedOpaqueGroups||rlc.changedFiniteGroups)process.stderr.write('::warning::ACE RLS static evidence changed; review context.\n');
             if(rlc.omittedEvidenceCount)process.stderr.write('::warning::ACE RLS comparison evidence omitted by budget.\n');
+            lines.push('- Bloques finitos: '+rlc.finiteStatus+'; grupos modificados: '+rlc.changedFiniteGroups+'; testigos menos: '+rlc.lostFiniteWitnesses+'; nuevos: '+rlc.newFiniteWitnesses+'.');
+            if(rlc.finiteStatus!=='comparable')process.stderr.write('::warning::ACE finite RLS comparison incomparable.\n');
+            process.stderr.write('ACE finite RLS comparison counts: '+JSON.stringify({status:rlc.finiteStatus,reason:rlc.finiteReason,changed:rlc.changedFiniteGroups,lost:rlc.lostFiniteWitnesses,added:rlc.newFiniteWitnesses})+'\n');
             process.stderr.write('ACE RLS comparison counts: '+JSON.stringify({status:rlc.status,changedExplicitGroups:rlc.changedExplicitGroups,changedOpaqueGroups:rlc.changedOpaqueGroups,
               lostExplicitWitnesses:rlc.lostExplicitWitnesses,newExplicitWitnesses:rlc.newExplicitWitnesses,omitted:rlc.omittedEvidenceCount})+'\n');
           }

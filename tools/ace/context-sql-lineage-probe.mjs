@@ -463,14 +463,73 @@ export function parseExplicitRls(text){
   if(/^(?:do\b|create\s+(?:or\s+replace\s+)?function\b)/i.test(t)&&/\b(?:(?:create|alter|drop)\s+policy|row\s+level\s+security)\b/i.test(t))return {kind:'opaque-rls-mention',statementDigest:rlsDigest(t)};
   return null;
 }
+// A deliberately narrow source-only expansion. No SQL evaluation or inferred applied state.
+export function parseFiniteRlsBlock(stmt){
+  const source=stmt.text;
+  if(typeof source!=='string'||source.length>64*1024)return null;
+  const block=/^do\s+\$\$\s*declare\s+([a-z_][a-z0-9_]*)\s+text\s*;\s*begin\s+foreach\s+\1\s+in\s+array\s+array\s*\[((?:\s*'[a-z_][a-z0-9_]*'\s*,)*\s*'[a-z_][a-z0-9_]*'\s*)\]\s*loop\s*([\s\S]*?)\s*end\s+loop\s*;\s*end\s*;?\s*\$\$$/id.exec(source);
+  if(!block)return null;
+  const lineAt=offset=>stmt.startLine+source.slice(0,offset).split('\n').length-1;
+  const literals=[...block[2].matchAll(/'([^']+)'/g)].map((m,i)=>({name:m[1],ordinal:i,line:lineAt(block.indices[2][0]+m.index)}));
+  // %I quotes identifiers; never lowercase a quoted literal or infer a computed name.
+  if(!literals.length||literals.length>100||literals.some(e=>!/^[a-z_][a-z0-9_]*$/.test(e.name))||new Set(literals.map(e=>e.name)).size!==literals.length)return null;
+  let rest=block[3],offset=block.indices[3][0];const templates=[];
+  const exec=new RegExp("^\\s*execute\\s+format\\s*\\(\\s*'([^']+)'\\s*,\\s*"+block[1]+"\\s*\\)\\s*;",'i');
+  const privilege=/^(grant)\s+(select|insert|update|delete)(?:\s*,\s*(?:select|insert|update|delete))*\s+on\s+public\.%I\s+to\s+(?:authenticated|service_role)$/i;
+  const revoke=/^revoke\s+(?:all|(?:select|insert|update|delete)(?:\s*,\s*(?:select|insert|update|delete))*)\s+on\s+public\.%I\s+from\s+(?:anon|authenticated)(?:\s*,\s*(?:anon|authenticated))*$/i;
+  // Policy expressions are restricted to the literal tenant-access form used in these migrations.
+  const policy=/^create\s+policy\s+[a-z_][a-z0-9_]*\s+on\s+public\.%I\s+for\s+(?:all|select)\s+to\s+authenticated\s+using\s*\(public\.fornexa_has_tenant_access\(tenant_id\)\)(?:\s+with\s+check\s*\(public\.fornexa_has_tenant_access\(tenant_id\)\))?$/i;
+  const mode=/^alter\s+table\s+public\.%I\s+(?:enable|disable|force|no\s+force)\s+row\s+level\s+security$/i;
+  const drop=/^drop\s+policy(?:\s+if\s+exists)?\s+[a-z_][a-z0-9_]*\s+on\s+public\.%I$/i;
+  while(rest.trim()){
+    const m=exec.exec(rest);if(!m||templates.length>=20)return null;
+    const t=m[1];if((t.match(/%/g)||[]).length!==1||!t.includes('public.%I')||/[;\\]/.test(t))return null;
+    const kind=mode.test(t)||drop.test(t)||policy.test(t)?'rls':privilege.test(t)||revoke.test(t)?'privilege':null;
+    if(!kind)return null;
+    if(kind==='rls'&&!['rls-mode','policy-create','policy-drop'].includes(parseExplicitRls(t.replace('%I','ace_probe'))?.kind))return null;
+    templates.push({kind,text:t,line:lineAt(offset+m[0].indexOf("'")),ordinal:templates.length});
+    offset+=m[0].length;rest=rest.slice(m[0].length);
+  }
+  if(!templates.length||!templates.some(t=>t.kind==='rls'))return null;
+  return literals.flatMap(table=>templates.map(t=>({tableIdentity:'public.'+table.name,tableLine:table.line,tableOrdinal:table.ordinal,templateLine:t.line,templateOrdinal:t.ordinal,kind:t.kind,statementDigest:rlsDigest(t.text.replace('%I',table.name))})));
+}
+
+// Keep the expanded source separate from top-level and opaque ledgers. Every
+// expanded operation has a stable within-block sequence, including same-line entries.
+export function compareFiniteRlsInventory(base,head,diffPaths){
+  const validPoint=e=>e&&typeof e.path==='string'&&/^[a-f0-9]{40}$/.test(e.blob||'')&&Number.isSafeInteger(e.line)&&e.line>0&&typeof e.origin==='string';
+  const valid=x=>x&&Array.isArray(x.expanded)&&Array.isArray(x.unexpanded)&&Array.isArray(x.issues)&&!x.issues.length&&x.expanded.every(e=>validPoint(e)&&/^public\.[a-z_][a-z0-9_]*$/.test(e.tableIdentity||'')&&['rls','privilege'].includes(e.kind)&&/^[a-f0-9]{64}$/.test(e.statementDigest||'')&&[e.tableLine,e.templateLine].every(n=>Number.isSafeInteger(n)&&n>=e.line)&&[e.blockOrdinal,e.tableOrdinal,e.templateOrdinal].every(n=>Number.isSafeInteger(n)&&n>=0))&&x.unexpanded.every(validPoint);
+  if(!valid(base)||!valid(head))return {status:'incomparable',reason:'invalid-or-missing-finite-rls-ledger',contracts:[]};
+  const affected=new Set(diffPaths);
+  if([...base.unexpanded,...head.unexpanded].some(e=>affected.has(e.path)))return {status:'incomparable',reason:'changed-path-has-unexpanded-rls-block',contracts:[]};
+  const key=e=>JSON.stringify([e.origin,e.path]);
+  const group=rows=>{const m=new Map();for(const e of rows){const k=key(e);if(!m.has(k))m.set(k,[]);m.get(k).push(e);}return m;};
+  const sorted=rows=>[...rows].sort((a,b)=>a.blockOrdinal-b.blockOrdinal||a.tableOrdinal-b.tableOrdinal||a.templateOrdinal-b.templateOrdinal);
+  const signature=rows=>JSON.stringify(sorted(rows).map(e=>[e.blockOrdinal,e.tableOrdinal,e.templateOrdinal,e.tableIdentity,e.kind,e.statementDigest]));
+  const b=group(base.expanded),h=group(head.expanded),contracts=[];
+  for(const k of [...new Set([...b.keys(),...h.keys()])].sort()){
+    const old=b.get(k)||[],next=h.get(k)||[],[,path]=JSON.parse(k);
+    if(!affected.has(path)||signature(old)===signature(next))continue;
+    const counts=rows=>({rls:rows.filter(e=>e.kind==='rls').length,privilege:rows.filter(e=>e.kind==='privilege').length});
+    const before=counts(old),after=counts(next);
+    // Multiset loss/addition captures actual removed or edited operations, not just net counts.
+    const multiset=rows=>{const m=new Map();for(const e of rows){const k=JSON.stringify([e.tableIdentity,e.kind,e.statementDigest]);m.set(k,(m.get(k)||0)+1);}return m;};
+    const bm=multiset(old),hm=multiset(next),lost=Math.max(0,[...bm].reduce((n,[k,v])=>n+Math.max(0,v-(hm.get(k)||0)),0)),added=Math.max(0,[...hm].reduce((n,[k,v])=>n+Math.max(0,v-(bm.get(k)||0)),0));
+    contracts.push({identity:JSON.parse(k),changedEvidence:[path],baseCount:old.length,headCount:next.length,lostDeclarations:lost,newDeclarations:added,fingerprintChanged:true,baseCounts:before,headCounts:after,baseEvidence:sorted(old),headEvidence:sorted(next)});
+  }
+  return {status:'comparable',reason:null,contracts};
+}
+
 export function buildExplicitRlsInventory(files){
-  const declarations=[],opaque=[],issues=[];
+  const declarations=[],opaque=[],issues=[],expanded=[],unexpanded=[];
   for(const f of [...files].sort((a,b)=>a.path.localeCompare(b.path))){if(!/^[a-f0-9]{40}$/.test(f.blob)||typeof f.code!=='string'){issues.push({path:f.path,reason:'unreadable-source'});continue;}
     const statements=scanStatements(f.code);if(!statements){issues.push({path:f.path,blob:f.blob,reason:'unterminated-sql-lexical-state'});continue;}
+    let blockOrdinal=0;
     for(const stmt of statements){const r=parseExplicitRls(stmt.text);if(!r)continue;const e={path:f.path,blob:f.blob,line:stmt.startLine,origin:f.origin,...r};
-      if(r.kind==='opaque-rls-mention')opaque.push(e);else if(r.kind==='unsupported-explicit-rls')issues.push(e);else declarations.push(e);}
+      if(r.kind==='opaque-rls-mention'){opaque.push(e);const rows=parseFiniteRlsBlock(stmt);if(rows)expanded.push(...rows.map(row=>({...e,...row,blockOrdinal})));else unexpanded.push({...e,blockOrdinal});blockOrdinal++;}
+      else if(r.kind==='unsupported-explicit-rls')issues.push(e);else declarations.push(e);}
   }
-  return {scope:'explicit-rls-ddl-witnesses',databaseState:'not-verified',declarations,opaque,issues};
+  return {scope:'explicit-rls-ddl-witnesses',databaseState:'not-verified',declarations,opaque,issues,finite:{expanded,unexpanded,issues}};
 }
 
 // Compare exact static witnesses only, not active policy state or SQL execution.
@@ -514,7 +573,7 @@ export function compareExplicitRlsInventory(base,head,diffPaths){
       baseEvidence:old,headEvidence:next});
   }
   contracts.sort((a,b)=>JSON.stringify(a.identity).localeCompare(JSON.stringify(b.identity)));
-  return {status:'comparable',reason:null,contracts,opaqueChanges:compare(base.opaque,head.opaque,e=>JSON.stringify([e.origin,e.path]))};
+  return {status:'comparable',reason:null,contracts,opaqueChanges:compare(base.opaque,head.opaque,e=>JSON.stringify([e.origin,e.path])),finite:compareFiniteRlsInventory(base.finite,head.finite,diffPaths)};
 }
 
 
@@ -558,6 +617,23 @@ export function selfTestSqlLineage(assert) {
     const unsupported=build([f(1,'CREATE POLICY "bad name" ON public.a USING (true);')]).rlsLineage;
     assert.equal(compareExplicitRlsInventory(before,unsupported,[source.path]).status,'incomparable');
     assert.equal(parseExplicitRls('ALTER TABLE a ENABLE ROW LEVEL SECURITY').tableIdentity,null);
+  }
+  {
+    const loop="do $$ declare t text; begin\nforeach t in array array['a','b'] loop\nexecute format('alter table public.%I enable row level security',t); execute format('drop policy if exists tenant_read on public.%I',t);\nexecute format('grant select on public.%I to authenticated',t);\nend loop; end; $$;";
+    const file=f(1,loop),inventory=code=>build([{...file,code}]).rlsLineage;
+    const initial=inventory(loop),finite=initial.finite;
+    assert.equal(initial.declarations.length,0);assert.equal(initial.opaque.length,1);assert.equal(finite.unexpanded.length,0);
+    assert.equal(finite.expanded.length,6);assert.equal(finite.expanded.filter(e=>e.kind==='rls').length,4);
+    assert.deepEqual(finite.expanded.map(e=>[e.tableIdentity,e.tableLine,e.templateLine,e.tableOrdinal,e.templateOrdinal]),[['public.a',2,3,0,0],['public.a',2,3,0,1],['public.a',2,4,0,2],['public.b',2,3,1,0],['public.b',2,3,1,1],['public.b',2,4,1,2]]);
+    const compare=(code,paths=[file.path])=>compareExplicitRlsInventory(initial,inventory(code),paths).finite;
+    assert.equal(compare(loop).contracts.length,0);
+    const removed=compare(loop.replace("'a','b'","'a'"));assert.equal(removed.contracts[0].lostDeclarations,3);assert.equal(removed.contracts[0].newDeclarations,0);
+    const altered=compare(loop.replace('enable row','disable row'));assert.equal(altered.contracts[0].lostDeclarations,2);assert.equal(altered.contracts[0].newDeclarations,2);
+    const reordered=compare(loop.replace("'a','b'","'b','a'"));assert.equal(reordered.contracts.length,1);assert.equal(reordered.contracts[0].lostDeclarations,0);assert.equal(reordered.contracts[0].newDeclarations,0);
+    assert.equal(compare(loop.replace('enable row','disable row'),['unrelated.ts']).contracts.length,0);
+    for(const bad of [loop.replace("'a','b'","'a','a'"),loop.replace("'a','b'","'A','b'"),loop.replace("'a','b'","current_setting('x'),'b'"),loop.replace('security\',t','security\',other'),loop.replace('public.%I','public.%s'),loop.replace('enable row','%I enable row'),loop.replace('end loop;','perform 1; end loop;'),loop.replace('grant select','grant truncate')]){
+      const rejected=inventory(bad);assert.equal(rejected.finite.expanded.length,0);assert.equal(rejected.finite.unexpanded.length,1);assert.equal(compare(bad).status,'incomparable');
+    }
   }
   const a=f(1,decl()), b=f(2,decl('public.f','p uuid default null'));
   const c=f(3,decl('private.f','p uuid')+decl('public.f','p text'));
