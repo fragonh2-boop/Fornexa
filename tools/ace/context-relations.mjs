@@ -5464,7 +5464,11 @@ function computeFileAnalyses(treeMap, readBlob, options = {}) {
 
   const tsPathsDigest = createHash('sha256').update([...tsPathsSet].join('\n')).digest('hex').slice(0, 16);
   const analyses = new Map();
-  const skipped = [];
+  const unindexedSourceCandidates=[...treeMap.values()].filter(item=>item.type==='blob'&&/^100(?:644|755)$/.test(item.mode)&&
+    /^(app|lib|mobile-driver)\/.*\.(jsx|mts|cts|cjs)$/.test(item.path)&&!CREDENTIAL_PATH_RE.test(item.path)&&!IGNORED_PATH_RE.test(item.path)&&!isEligibleSourcePath(item.path)&&
+    /^[a-f0-9]{40}$/.test(item.blobSha||item.sha||'')).map(item=>({path:item.path,blob:item.blobSha??item.sha,
+      reason:/^app\/(?:.*\/)?(?:route|page|layout)\.[^.]+$/.test(item.path)?'route-like-source-unindexed':'source-extension-unindexed'})).sort((a,b)=>a.path.localeCompare(b.path));
+  const skipped = unindexedSourceCandidates.map(x=>x.path);
 
   for (const file of eligible) {
     if (file.bytes > MAX_ANALYZED_BYTES) {
@@ -5483,7 +5487,7 @@ function computeFileAnalyses(treeMap, readBlob, options = {}) {
     analyses.set(file.path, facts);
   }
 
-  return { eligible, tsPathsSet, analyses, skipped };
+  return { eligible, tsPathsSet, analyses, skipped:skipped.sort(), unindexedSourceCandidates };
 }
 
 // Enrich fresh or cached per-file facts only after both source blobs have been analyzed.
@@ -7522,7 +7526,7 @@ function buildUnverifiedWmsSummary(wmsMode, reason) {
   };
 }
 
-function buildCoverageSummary({ entries, summary, unresolved, skipped, warnings, wms }) {
+function buildCoverageSummary({ entries, summary, unresolved, skipped, warnings, wms, unindexedSourceCandidates=[] }) {
   const unconfirmedHttpConsumers = entries.filter(e => e.kind === 'handler'
     && HTTP_METHODS.has(e.method) && !['confirmed-internal', 'confirmed-external-contract'].includes(e.callerClassification));
   const entryConfiguration = entries.filter(e => e.kind === 'config' && Array.isArray(e.configReferences));
@@ -7555,6 +7559,7 @@ function buildCoverageSummary({ entries, summary, unresolved, skipped, warnings,
     notAnalyzed: {
       count: skipped.length,
       paths: skipped,
+      extensionCandidates:unindexedSourceCandidates,
     },
     unresolved: {
       count: totalUnresolvedEntries,
@@ -7683,7 +7688,7 @@ function pickNegativeSample(negatives, limit = 20) {
 
 export function buildCatalogFromTree({ sha, treeSha = null, rawLsTree = null, treeMap: suppliedTreeMap = null, readBlob, analyzeBlob = null, wmsPhase = null, wmsMode = 'strict' }) {
   const treeMap = suppliedTreeMap ? normalizeTreeMap(suppliedTreeMap) : parseGitTree(rawLsTree);
-  const { eligible, analyses, skipped } = computeFileAnalyses(treeMap, readBlob, { analyzeBlob });
+  const { eligible, analyses, skipped, unindexedSourceCandidates } = computeFileAnalyses(treeMap, readBlob, { analyzeBlob });
   const effective = addProvenFiniteTableOps(addRegulatoryDownload(resolveTelemetryRpcDispatch(resolveBucketImports(analyses, new Set(treeMap.keys())),new Set(treeMap.keys())), treeMap, readBlob));
   const rawEntries = collectEntriesFromAnalyses(eligible, effective);
   const qrInputs = qrSourcePaths.map(path => [path, treeMap.get(path)]);
@@ -7716,7 +7721,7 @@ export function buildCatalogFromTree({ sha, treeSha = null, rawLsTree = null, tr
       },
     ].sort((a, b) => `${a.path}:${a.reason}`.localeCompare(`${b.path}:${b.reason}`))
     : warnings;
-  const coverage = buildCoverageSummary({ entries, summary, unresolved, skipped, warnings: effectiveWarnings, wms });
+  const coverage = buildCoverageSummary({ entries, summary, unresolved, skipped, warnings: effectiveWarnings, wms, unindexedSourceCandidates });
   const columnRows=[];
   const factoryEvidenceByKind={};
   for(const [kind,path] of [['admin','lib/supabase-admin.ts'],['ssr','lib/supabase/server.ts']]){
@@ -7899,6 +7904,18 @@ function buildSyntheticCatalog(files) {
 
 function runSelfTests() {
   selfTestSqlLineage(assert);
+  {
+    const c=buildSyntheticCatalog({'app/legacy/page.jsx':'export default function Page(){return null;}',
+      'app/api/new/route.jsx':'export async function GET(){return Response.json({});}',
+      'lib/helper.mts':'export const x=1;','app/secrets/hidden.jsx':'ignored',
+      'app/ok/page.tsx':'export default function Page(){return null;}'});
+    assert.equal(c.coverage.complete,false);assert.equal(c.coverage.status,'incomplete-diagnostic');
+    assert.equal(c.coverage.notAnalyzed.count,3);
+    assert.deepEqual(c.coverage.notAnalyzed.extensionCandidates.map(x=>x.path),['app/api/new/route.jsx','app/legacy/page.jsx','lib/helper.mts']);
+    assert.ok(c.coverage.notAnalyzed.extensionCandidates.every(x=>/^[a-f0-9]{40}$/.test(x.blob)));
+    assert.ok(!c.entries.some(e=>e.id==='api:GET /api/new'||e.id==='page:/legacy'));
+    assert.ok(c.entries.some(e=>e.id==='page:/ok'));
+  }
   {
     const boot='supabase/bootstrap/git-only-sql/example.sql',runner='scripts/supabase/bootstrap-empty-db.mjs',route='app/api/example/route.ts';
     const code='import {execFileSync} from "node:child_process";import {dirname,resolve} from "node:path";import {fileURLToPath} from "node:url";const __dirname=dirname(fileURLToPath(import.meta.url));const REPO_ROOT=resolve(__dirname,"../..");const BOOTSTRAP_DIR=resolve(REPO_ROOT,"supabase/bootstrap");const GIT_ONLY_DIR=resolve(BOOTSTRAP_DIR,"git-only-sql");function runPsqlFile(psqlBin,cleanDbUrl,filePath,cleanEnv){execFileSync(psqlBin,["-f",filePath],{});}function main(){runPsqlFile(a,b,resolve(GIT_ONLY_DIR,"example.sql"),c);}';
