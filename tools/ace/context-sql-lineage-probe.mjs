@@ -437,8 +437,86 @@ export function buildExplicitRoutineLineage(files, bootstrapFiles=[]) {
     unmatchedConstraintDrops:fkDrops.filter(x=>!knownNames.has(x.sourceIdentity+'#'+x.constraintName)),rollback:fkRollback,issues:fkIssues,
     tableDeclarations,tableIssues};
   const columnLineage=buildExplicitColumnLineage(ordered,bootstrapFiles,explicitOrderComparable);
-  return {scope:'explicit-top-level-only',databaseState:'not-verified',explicitOrderComparable,triggerLineage,foreignKeyLineage,columnLineage,activeMigrations:files.filter(f=>/^supabase\/migrations\/[^/]+\.sql$/.test(f.path)).length,readableActiveMigrations:ordered.filter(f=>!f.rollback).length,declarationCount,routines,rollback,opaqueStatements:opaque,issues};
+  const rlsLineage=buildExplicitRlsInventory([...files.map(f=>({...f,origin:f.path.includes('/rollback/')?'rollback':'standard-migration'})),
+    ...bootstrapFiles.map(f=>({...f,origin:f.path.includes('/git-only-sql/')?'git-only-bootstrap':'empty-db-bootstrap'}))]);
+  return {scope:'explicit-top-level-only',databaseState:'not-verified',explicitOrderComparable,triggerLineage,foreignKeyLineage,columnLineage,rlsLineage,activeMigrations:files.filter(f=>/^supabase\/migrations\/[^/]+\.sql$/.test(f.path)).length,readableActiveMigrations:ordered.filter(f=>!f.rollback).length,declarationCount,routines,rollback,opaqueStatements:opaque,issues};
 }
+
+const rlsTable='(?:('+ident+')\\.)?('+ident+')',rlsDigest=t=>createHash('sha256').update(t.trim(),'utf8').digest('hex');
+const rlsQualified=(schema,name)=>({schema:schema?.toLowerCase()??null,table:name.toLowerCase(),tableIdentity:schema?schema.toLowerCase()+'.'+name.toLowerCase():null});
+export function parseExplicitRls(text){
+  const t=text.trim();
+  const flag=new RegExp('^alter\\s+table\\s+(?:if\\s+exists\\s+)?(?:only\\s+)?'+rlsTable+'\\s+(enable|disable|force|no\\s+force)\\s+row\\s+level\\s+security$','i').exec(t);
+  if(flag)return {...rlsQualified(flag[1],flag[2]),kind:'rls-mode',action:flag[3].toLowerCase().replace(/\s+/g,'-'),statementDigest:rlsDigest(t)};
+  const drop=new RegExp('^drop\\s+policy\\s+(if\\s+exists\\s+)?('+ident+')\\s+on\\s+'+rlsTable+'(?:\\s+(cascade|restrict))?$','i').exec(t);
+  if(drop)return {...rlsQualified(drop[3],drop[4]),kind:'policy-drop',name:drop[2].toLowerCase(),conditional:!!drop[1],statementDigest:rlsDigest(t)};
+  const create=new RegExp('^create\\s+policy\\s+('+ident+')\\s+on\\s+'+rlsTable+'(?:\\s+([\\s\\S]*))?$','i').exec(t);
+  if(create){
+    const tail=create[4]??'';
+    // Only the leading optional policy modifiers: do not infer keywords inside expressions.
+    const cmd=/^\s*(?:as\s+(?:permissive|restrictive)\s+)?for\s+(all|select|insert|update|delete)(?=\s|$)/i.exec(tail);
+    return {...rlsQualified(create[2],create[3]),kind:'policy-create',name:create[1].toLowerCase(),explicitCommand:cmd?.[1].toLowerCase()??null,statementDigest:rlsDigest(t)};
+  }
+  const alter=new RegExp('^alter\\s+policy\\s+('+ident+')\\s+on\\s+'+rlsTable+'\\s+([\\s\\S]+)$','i').exec(t);
+  if(alter){const rename=new RegExp('^rename\\s+to\\s+('+ident+')$','i').exec(alter[4]);return {...rlsQualified(alter[2],alter[3]),kind:rename?'policy-rename':'policy-alter',name:alter[1].toLowerCase(),...(rename?{newName:rename[1].toLowerCase()}:{}),statementDigest:rlsDigest(t)};}
+  if(/^(?:create|alter|drop)\s+policy\b/i.test(t)||/^alter\s+table\b[\s\S]*\brow\s+level\s+security\b/i.test(t))return {kind:'unsupported-explicit-rls',statementDigest:rlsDigest(t)};
+  if(/^(?:do\b|create\s+(?:or\s+replace\s+)?function\b)/i.test(t)&&/\b(?:(?:create|alter|drop)\s+policy|row\s+level\s+security)\b/i.test(t))return {kind:'opaque-rls-mention',statementDigest:rlsDigest(t)};
+  return null;
+}
+export function buildExplicitRlsInventory(files){
+  const declarations=[],opaque=[],issues=[];
+  for(const f of [...files].sort((a,b)=>a.path.localeCompare(b.path))){if(!/^[a-f0-9]{40}$/.test(f.blob)||typeof f.code!=='string'){issues.push({path:f.path,reason:'unreadable-source'});continue;}
+    const statements=scanStatements(f.code);if(!statements){issues.push({path:f.path,blob:f.blob,reason:'unterminated-sql-lexical-state'});continue;}
+    for(const stmt of statements){const r=parseExplicitRls(stmt.text);if(!r)continue;const e={path:f.path,blob:f.blob,line:stmt.startLine,origin:f.origin,...r};
+      if(r.kind==='opaque-rls-mention')opaque.push(e);else if(r.kind==='unsupported-explicit-rls')issues.push(e);else declarations.push(e);}
+  }
+  return {scope:'explicit-rls-ddl-witnesses',databaseState:'not-verified',declarations,opaque,issues};
+}
+
+// Compare exact static witnesses only, not active policy state or SQL execution.
+export function compareExplicitRlsInventory(base,head,diffPaths){
+  const validPoint=e=>e&&typeof e.path==='string'&&/^[a-f0-9]{40}$/.test(e.blob||'')&&Number.isSafeInteger(e.line)&&e.line>0&&typeof e.origin==='string';
+  const validDigest=e=>/^[a-f0-9]{64}$/.test(e.statementDigest||'');
+  const valid=x=>x?.scope==='explicit-rls-ddl-witnesses'&&x.databaseState==='not-verified'&&Array.isArray(x.declarations)&&Array.isArray(x.opaque)&&Array.isArray(x.issues)&&!x.issues.length&&
+    x.declarations.every(e=>validPoint(e)&&validDigest(e)&&['rls-mode','policy-create','policy-drop','policy-alter','policy-rename'].includes(e.kind)&&
+      /^[a-z_][a-z0-9_]*$/.test(e.table||'')&&(e.schema===null?e.tableIdentity===null:/^[a-z_][a-z0-9_]*$/.test(e.schema||'')&&e.tableIdentity===e.schema+'.'+e.table)&&
+      (e.kind==='rls-mode'?['enable','disable','force','no-force'].includes(e.action):/^[a-z_][a-z0-9_]*$/.test(e.name||'')))&&
+    x.opaque.every(e=>validPoint(e)&&validDigest(e)&&e.kind==='opaque-rls-mention');
+  if(!valid(base)||!valid(head))return {status:'incomparable',reason:'invalid-or-incomplete-explicit-rls-inventory',contracts:[],opaqueChanges:[]};
+  const diff=new Set(diffPaths),key=e=>JSON.stringify([e.origin,e.schema,e.table,e.kind==='rls-mode'?'rls-mode':e.name]);
+  const group=(list,keyFn)=>{const m=new Map();for(const e of list){const k=keyFn(e);if(!m.has(k))m.set(k,[]);m.get(k).push(e);}return m;};
+  const signatures=rows=>JSON.stringify([...rows].sort((a,b)=>a.path.localeCompare(b.path)||a.line-b.line).map(e=>[e.kind,e.statementDigest]));
+  const compare=(x,y,keyFn)=>{
+    const b=group(x,keyFn),h=group(y,keyFn),out=[];
+    for(const k of new Set([...b.keys(),...h.keys()])){
+      const old=b.get(k)||[],next=h.get(k)||[],changed=[...new Set([...old,...next].map(e=>e.path))].filter(p=>diff.has(p)).sort();
+      if(!changed.length||signatures(old)===signatures(next))continue;
+      out.push({identity:JSON.parse(k),changedEvidence:changed,baseCount:old.length,headCount:next.length,
+        lostDeclarations:Math.max(0,old.length-next.length),newDeclarations:Math.max(0,next.length-old.length),
+        fingerprintChanged:old.length>0&&next.length>0,baseEvidence:old,headEvidence:next});
+    }
+    return out.sort((a,b)=>JSON.stringify(a.identity).localeCompare(JSON.stringify(b.identity)));
+  };
+  const contracts=compare(base.declarations,head.declarations,key);
+  const tableKey=e=>JSON.stringify([e.origin,e.schema,e.table]);
+  const tableB=group(base.declarations,tableKey),tableH=group(head.declarations,tableKey);
+  // A rename and a later operation under the new name can change meaning if
+  // reordered, despite unchanged individual policy groups. Preserve the
+  // table-level source order, without asserting runtime execution or identity.
+  const sortedDigests=rows=>JSON.stringify(rows.map(e=>JSON.stringify([e.kind,e.statementDigest])).sort());
+  for(const [k,old] of tableB){
+    const next=tableH.get(k)||[];
+    if(old.length<2||old.length!==next.length||sortedDigests(old)!==sortedDigests(next)||signatures(old)===signatures(next))continue;
+    const changed=[...new Set([...old,...next].map(e=>e.path))].filter(p=>diff.has(p)).sort();
+    if(!changed.length||contracts.some(c=>JSON.stringify(c.identity.slice(0,3))===k))continue;
+    contracts.push({identity:[...JSON.parse(k),'source-order','table'],changeType:'table-order-only',changedEvidence:changed,
+      baseCount:old.length,headCount:next.length,lostDeclarations:0,newDeclarations:0,fingerprintChanged:false,
+      baseEvidence:old,headEvidence:next});
+  }
+  contracts.sort((a,b)=>JSON.stringify(a.identity).localeCompare(JSON.stringify(b.identity)));
+  return {status:'comparable',reason:null,contracts,opaqueChanges:compare(base.opaque,head.opaque,e=>JSON.stringify([e.origin,e.path]))};
+}
+
 
 export function lineageFromTree(treeMap,readBlob) {
   const files=[],bootstrap=[];
@@ -458,6 +536,29 @@ export function selfTestSqlLineage(assert) {
   const f=(i,code,folder='')=>({path:'supabase/migrations/'+folder+'2026010'+i+'000000_x.sql',blob:String(i).repeat(40),code});
   const decl=(id='public.f',arg='p uuid',replace='or replace ')=>"CREATE "+replace+"FUNCTION "+id+"("+arg+") RETURNS text AS $$ SELECT 'x;'; $$ LANGUAGE sql;";
   const build=buildExplicitRoutineLineage;
+  {
+    const source=f(1,'ALTER TABLE public.a ENABLE ROW LEVEL SECURITY;\nDROP POLICY IF EXISTS p ON public.a;\nCREATE POLICY p ON public.a FOR SELECT USING (true);');
+    const before=build([source]).rlsLineage;
+    assert.equal(before.databaseState,'not-verified');assert.equal(before.declarations.length,3);assert.equal(before.declarations[2].explicitCommand,'select');
+    const change=build([{...source,code:source.code.replace('USING (true)','USING (false)')}]).rlsLineage;
+    const different=compareExplicitRlsInventory(before,change,[source.path]);
+    assert.equal(different.status,'comparable');assert.equal(different.contracts.length,1);assert.equal(different.contracts[0].fingerprintChanged,true);
+    const reordered=build([{...source,code:'ALTER TABLE public.a ENABLE ROW LEVEL SECURITY;\nCREATE POLICY p ON public.a FOR SELECT USING (true);\nDROP POLICY IF EXISTS p ON public.a;'}]).rlsLineage;
+    assert.equal(compareExplicitRlsInventory(before,reordered,[source.path]).contracts.length,1);
+    const renameDrop=f(1,'ALTER POLICY p ON public.a RENAME TO q;\nDROP POLICY q ON public.a;');
+    const originalOrder=build([renameDrop]).rlsLineage;
+    const swappedOrder=build([{...renameDrop,code:'DROP POLICY q ON public.a;\nALTER POLICY p ON public.a RENAME TO q;'}]).rlsLineage;
+    const tableOrder=compareExplicitRlsInventory(originalOrder,swappedOrder,[renameDrop.path]);
+    assert.equal(tableOrder.contracts.length,1);assert.equal(tableOrder.contracts[0].changeType,'table-order-only');
+    assert.equal(tableOrder.contracts[0].lostDeclarations,0);assert.equal(tableOrder.contracts[0].newDeclarations,0);
+    assert.equal(compareExplicitRlsInventory(originalOrder,originalOrder,[renameDrop.path]).contracts.length,0);
+    assert.equal(compareExplicitRlsInventory(originalOrder,swappedOrder,['unrelated.ts']).contracts.length,0);
+    const opaque=build([f(1,"DO $$ BEGIN EXECUTE 'CREATE POLICY p ON a'; END $$;")]).rlsLineage;
+    assert.equal(opaque.declarations.length,0);assert.equal(opaque.opaque.length,1);
+    const unsupported=build([f(1,'CREATE POLICY "bad name" ON public.a USING (true);')]).rlsLineage;
+    assert.equal(compareExplicitRlsInventory(before,unsupported,[source.path]).status,'incomparable');
+    assert.equal(parseExplicitRls('ALTER TABLE a ENABLE ROW LEVEL SECURITY').tableIdentity,null);
+  }
   const a=f(1,decl()), b=f(2,decl('public.f','p uuid default null'));
   const c=f(3,decl('private.f','p uuid')+decl('public.f','p text'));
   const rb=f(4,decl('public.f','p uuid default null'),'rollback/');

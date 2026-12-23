@@ -78,6 +78,19 @@ jobs:
           console.log('- Datos R7: ' + r7.length + ' relaciones candidatas (no implica estado real).');
           console.log('- SQL explícito: ' + (sqlCount ?? 'no disponible') + ' identidades; ' + (versioned ?? 'no disponible') + ' versionadas.');
           process.stderr.write('ACE inventory counts: ' + JSON.stringify(inventory) + '\n');
+          const rls=sql?.rlsLineage;
+          if(!rls||rls.scope!=='explicit-rls-ddl-witnesses'||rls.databaseState!=='not-verified'||!Array.isArray(rls.declarations)||!Array.isArray(rls.opaque)||!Array.isArray(rls.issues)||
+            !rls.declarations.every(e=>e&&['standard-migration','rollback','empty-db-bootstrap','git-only-bootstrap'].includes(e.origin)&&
+              ['rls-mode','policy-create','policy-drop','policy-alter','policy-rename'].includes(e.kind)&&/^[a-f0-9]{64}$/.test(e.statementDigest??''))){
+            process.stderr.write('::warning::ACE RLS explicit inventory unavailable or invalid.\n');
+          } else {
+            const counts={standard:rls.declarations.filter(e=>e.origin==='standard-migration').length,
+              bootstrap:rls.declarations.filter(e=>e.origin.endsWith('bootstrap')).length,rollback:rls.declarations.filter(e=>e.origin==='rollback').length,
+              unqualified:rls.declarations.filter(e=>!e.tableIdentity).length,opaque:rls.opaque.length,issues:rls.issues.length,databaseState:'not-verified'};
+            console.log('- RLS: '+counts.standard+' declaraciones/operaciones estándar, '+counts.bootstrap+' bootstrap, '+counts.unqualified+' sin esquema explícito y '+counts.opaque+' menciones opacas. No se afirma estado aplicado.');
+            process.stderr.write('ACE RLS inventory counts: '+JSON.stringify(counts)+'\n');
+            if(rls.issues.length)process.stderr.write('::warning::ACE RLS explicit inventory has unsupported evidence.\n');
+          }
           const r16=c.relations.filter(r=>r.rule==='R16 test-harness');
           const r17=c.relations.filter(r=>r.rule==='R17 sql-trigger');
           const r18=c.relations.filter(r=>r.rule==='R18 sql-fk');
@@ -406,6 +419,21 @@ jobs:
             if(ac.omittedEvidenceCount>0)process.stderr.write('::warning::ACE access guard comparison evidence omitted by budget.\n');
             process.stderr.write('ACE access guard comparison counts: '+JSON.stringify({status:ac.status,changedMethods:ac.changedMethods,lostWitnesses:ac.lostWitnesses,
               changedProviderRevisions:ac.changedProviderRevisions,newUnverifiedMethods:ac.newUnverifiedMethods,omitted:ac.omittedEvidenceCount})+'\n');
+          }
+          const rlc=m.rlsComparison;
+          lines.push('', '### ACE v8: comparación de evidencia RLS');
+          if(!rlc||rlc.status!=='comparable'||rlc.databaseState!=='not-verified'){
+            lines.push('- No comparable; no se puede afirmar conservación de evidencia RLS.');
+            process.stderr.write('::warning::ACE RLS comparison unavailable or incomparable.\n');
+          } else {
+            for(const k of ['changedExplicitGroups','changedOpaqueGroups','lostExplicitWitnesses','newExplicitWitnesses','omittedEvidenceCount'])assert.ok(Number.isSafeInteger(rlc[k])&&rlc[k]>=0);
+            assert.ok(Array.isArray(rlc.evidence)&&rlc.evidence.length+rlc.omittedEvidenceCount===rlc.changedExplicitGroups+rlc.changedOpaqueGroups);
+            lines.push('- Grupos explícitos modificados: '+rlc.changedExplicitGroups+'; grupos opacos modificados: '+rlc.changedOpaqueGroups+
+              '; testigos explícitos menos: '+rlc.lostExplicitWitnesses+'; nuevos: '+rlc.newExplicitWitnesses+'; evidencias omitidas: '+rlc.omittedEvidenceCount+'. No implica estado real de BD.');
+            if(rlc.changedExplicitGroups||rlc.changedOpaqueGroups)process.stderr.write('::warning::ACE RLS static evidence changed; review context.\n');
+            if(rlc.omittedEvidenceCount)process.stderr.write('::warning::ACE RLS comparison evidence omitted by budget.\n');
+            process.stderr.write('ACE RLS comparison counts: '+JSON.stringify({status:rlc.status,changedExplicitGroups:rlc.changedExplicitGroups,changedOpaqueGroups:rlc.changedOpaqueGroups,
+              lostExplicitWitnesses:rlc.lostExplicitWitnesses,newExplicitWitnesses:rlc.newExplicitWitnesses,omitted:rlc.omittedEvidenceCount})+'\n');
           }
           const bc=m.bootstrapComparison;
           lines.push('', '### ACE v8: comparación de preparación de base vacía');
