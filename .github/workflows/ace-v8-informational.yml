@@ -99,6 +99,15 @@ jobs:
               process.stderr.write('ACE finite RLS inventory counts: '+JSON.stringify(counts)+'\n');
               if(counts.unexpanded||counts.issues)process.stderr.write('::warning::ACE finite RLS evidence incomplete.\n');
             }
+            const privileges=rls.privileges;
+            if(!privileges||privileges.scope!=='explicit-top-level-privilege-witnesses'||!Array.isArray(privileges.declarations)||!Array.isArray(privileges.opaque)||!Array.isArray(privileges.issues)){
+              process.stderr.write('::warning::ACE explicit privilege ledger unavailable.\n');
+            }else{
+              const counts={standard:privileges.declarations.filter(e=>e.origin==='standard-migration').length,rollback:privileges.declarations.filter(e=>e.origin==='rollback').length,bootstrap:privileges.declarations.filter(e=>e.origin.endsWith('bootstrap')).length,functions:privileges.declarations.filter(e=>e.targetKind==='function').length,relations:privileges.declarations.filter(e=>e.targetKind==='relation').length,schemas:privileges.declarations.filter(e=>e.targetKind==='schema').length,schemaAllTables:privileges.declarations.filter(e=>e.targetKind==='schema-all-tables').length,sequences:privileges.declarations.filter(e=>e.targetKind==='sequence').length,columns:privileges.declarations.reduce((n,e)=>n+e.privileges.reduce((k,p)=>k+p.columns.length,0),0),unclassifiedMentions:privileges.opaque.length,issues:privileges.issues.length,databaseState:'not-verified'};
+              console.log('- Permisos SQL explícitos: '+(counts.standard+counts.rollback+counts.bootstrap)+' instrucciones; '+counts.columns+' columnas específicas; '+counts.unclassifiedMentions+' menciones no clasificadas. Evidencia estática, no certifica ACL efectiva.');
+              process.stderr.write('ACE explicit privilege inventory counts: '+JSON.stringify(counts)+'\n');
+              if(counts.issues)process.stderr.write('::warning::ACE explicit privilege evidence incomplete.\n');
+            }
           }
           const r16=c.relations.filter(r=>r.rule==='R16 test-harness');
           const r17=c.relations.filter(r=>r.rule==='R17 sql-trigger');
@@ -435,8 +444,8 @@ jobs:
             lines.push('- No comparable; no se puede afirmar conservación de evidencia RLS.');
             process.stderr.write('::warning::ACE RLS comparison unavailable or incomparable.\n');
           } else {
-            for(const k of ['changedExplicitGroups','changedOpaqueGroups','lostExplicitWitnesses','newExplicitWitnesses','changedFiniteGroups','lostFiniteWitnesses','newFiniteWitnesses','omittedEvidenceCount'])assert.ok(Number.isSafeInteger(rlc[k])&&rlc[k]>=0);
-            assert.ok(Array.isArray(rlc.evidence)&&rlc.evidence.length+rlc.omittedEvidenceCount===rlc.changedExplicitGroups+rlc.changedOpaqueGroups+rlc.changedFiniteGroups);
+            for(const k of ['changedExplicitGroups','changedOpaqueGroups','lostExplicitWitnesses','newExplicitWitnesses','changedFiniteGroups','lostFiniteWitnesses','newFiniteWitnesses','changedPrivilegeGroups','changedPrivilegeOpaqueGroups','lostPrivilegeWitnesses','newPrivilegeWitnesses','omittedEvidenceCount'])assert.ok(Number.isSafeInteger(rlc[k])&&rlc[k]>=0);
+            assert.ok(Array.isArray(rlc.evidence)&&rlc.evidence.length+rlc.omittedEvidenceCount===rlc.changedExplicitGroups+rlc.changedOpaqueGroups+rlc.changedFiniteGroups+rlc.changedPrivilegeGroups+rlc.changedPrivilegeOpaqueGroups);
             lines.push('- Grupos explícitos modificados: '+rlc.changedExplicitGroups+'; grupos opacos modificados: '+rlc.changedOpaqueGroups+
               '; testigos explícitos menos: '+rlc.lostExplicitWitnesses+'; nuevos: '+rlc.newExplicitWitnesses+'; evidencias omitidas: '+rlc.omittedEvidenceCount+'. No implica estado real de BD.');
             if(rlc.changedExplicitGroups||rlc.changedOpaqueGroups||rlc.changedFiniteGroups)process.stderr.write('::warning::ACE RLS static evidence changed; review context.\n');
@@ -444,6 +453,9 @@ jobs:
             lines.push('- Bloques finitos: '+rlc.finiteStatus+'; grupos modificados: '+rlc.changedFiniteGroups+'; testigos menos: '+rlc.lostFiniteWitnesses+'; nuevos: '+rlc.newFiniteWitnesses+'.');
             if(rlc.finiteStatus!=='comparable')process.stderr.write('::warning::ACE finite RLS comparison incomparable.\n');
             process.stderr.write('ACE finite RLS comparison counts: '+JSON.stringify({status:rlc.finiteStatus,reason:rlc.finiteReason,changed:rlc.changedFiniteGroups,lost:rlc.lostFiniteWitnesses,added:rlc.newFiniteWitnesses})+'\n');
+            lines.push('- Permisos SQL explícitos: '+rlc.privilegeStatus+'; grupos modificados: '+rlc.changedPrivilegeGroups+'; menciones modificadas: '+rlc.changedPrivilegeOpaqueGroups+'; testigos menos: '+rlc.lostPrivilegeWitnesses+'; nuevos: '+rlc.newPrivilegeWitnesses+'.');
+            if(rlc.privilegeStatus!=='comparable'||rlc.changedPrivilegeGroups||rlc.changedPrivilegeOpaqueGroups)process.stderr.write('::warning::ACE explicit privilege comparison needs review.\n');
+            process.stderr.write('ACE explicit privilege comparison counts: '+JSON.stringify({status:rlc.privilegeStatus,reason:rlc.privilegeReason,changed:rlc.changedPrivilegeGroups,opaqueChanged:rlc.changedPrivilegeOpaqueGroups,lost:rlc.lostPrivilegeWitnesses,added:rlc.newPrivilegeWitnesses})+'\n');
             process.stderr.write('ACE RLS comparison counts: '+JSON.stringify({status:rlc.status,changedExplicitGroups:rlc.changedExplicitGroups,changedOpaqueGroups:rlc.changedOpaqueGroups,
               lostExplicitWitnesses:rlc.lostExplicitWitnesses,newExplicitWitnesses:rlc.newExplicitWitnesses,omitted:rlc.omittedEvidenceCount})+'\n');
           }
