@@ -351,10 +351,80 @@ function compareCheckDropEvidence(base,head,diffEntries) {
   return {status:'comparable',reason:null,lost,added};
 }
 
+// Compare source declarations and separate VALIDATE operations, not live constraints.
+// Predicate and flags are independent source witnesses; keep multiplicity and unnamed columns.
+function compareCheckInventory(base,head,diffEntries){
+  const fail=reason=>({status:'incomparable',reason,lost:[],added:[],orderChanges:[]});
+  const ident=s=>typeof s==='string'&&/^[a-z_][a-z0-9_]*$/.test(s);
+  const nat=n=>Number.isSafeInteger(n)&&n>=0,positive=n=>nat(n)&&n>0;
+  const order=(a,b)=>a.statementOrdinal-b.statementOrdinal||a.clauseIndex-b.clauseIndex||(a.checkIndex??0)-(b.checkIndex??0);
+  const group=c=>{
+    const inv=c.sqlLineage?.checkInventory;
+    if(!inv)return {reason:'missing-check-inventory'};
+    if(inv.scope!=='explicit-active-migration-check-declarations-and-validate-operations-only'||inv.databaseState!=='not-verified'||
+      inv.coverageComplete!==false||!Array.isArray(inv.rows)||!Array.isArray(inv.issues))return {reason:'invalid-check-inventory'};
+    if(inv.status!=='source-witnesses-only'||inv.issues.length)return {reason:'partial-check-inventory'};
+    const variants=new Map(),namedHistory=new Map(),points=new Set(),blobs=new Map(),statements=new Map();
+    const seen=(m,k,r)=>{if(!m.has(k))m.set(k,[]);m.get(k).push(r);};
+    let prior=null;
+    for(const r of inv.rows){
+      if(!r||!ident(r.table)||!(r.schema===null||ident(r.schema))||r.sourceIdentity!==(r.schema===null?null:r.schema+'.'+r.table)||
+        !(r.constraintName===null||ident(r.constraintName))||typeof r.path!=='string'||!/^supabase\/migrations\/(?:\d{8}|\d{14})_[^/]+\.sql$/.test(r.path)||
+        !SHA_RE.test(r.blob||'')||!positive(r.line)||!positive(r.statementOrdinal)||!nat(r.clauseIndex))return {reason:'invalid-check-source-point'};
+      if(blobs.has(r.path)&&blobs.get(r.path)!==r.blob)return {reason:'conflicting-check-blob'};
+      blobs.set(r.path,r.blob);
+      const sqlStatement=r.statementOrdinal;
+      if(statements.has(sqlStatement)&&statements.get(sqlStatement)!==r.path)return {reason:'conflicting-check-statement'};
+      statements.set(sqlStatement,r.path);
+      let key;
+      if(r.kind==='check-declaration'){
+        if(!(r.column===null||ident(r.column))||!['create-table','alter-table'].includes(r.form)||!nat(r.checkIndex)||
+          typeof r.notValid!=='boolean'||typeof r.noInherit!=='boolean'||!/^[a-f0-9]{64}$/.test(r.predicateDigest||'')||
+          (r.notValid&&(r.form!=='alter-table'||r.column!==null)))return {reason:'invalid-check-declaration'};
+        key=[r.kind,r.path,r.schema,r.table,r.constraintName,r.column,r.form,r.predicateDigest,r.notValid,r.noInherit];
+      }else if(r.kind==='validate-constraint'){
+        if(!ident(r.constraintName)||r.constraintType!=='not-verified'||r.checkIndex!==undefined)return {reason:'invalid-validate-operation'};
+        key=[r.kind,r.path,r.schema,r.table,r.constraintName,r.constraintType];
+      }else return {reason:'unknown-check-inventory-row'};
+      const point=JSON.stringify([r.statementOrdinal,r.clauseIndex,r.checkIndex??0]);
+      if(points.has(point)||prior&&order(prior,r)>=0)return {reason:'invalid-check-inventory-order'};
+      points.add(point);prior=r;
+      const variant=JSON.stringify(key);seen(variants,variant,r);
+      if(r.constraintName!==null){
+        // No cross-file identity inference for unqualified names.
+        const identity=JSON.stringify([r.schema,r.table,r.constraintName,r.schema===null?r.path:null]);
+        seen(namedHistory,identity,{variant,row:r});
+      }
+    }
+    return {variants,namedHistory};
+  };
+  const b=group(base),h=group(head);if(b.reason||h.reason)return fail(b.reason?'base:'+b.reason:'head:'+h.reason);
+  const changed=new Set(diffEntries.map(x=>x.path)),lost=[],added=[],orderChanges=[];
+  const compact=r=>({path:r.path,blob:r.blob,line:r.line,statementOrdinal:r.statementOrdinal,clauseIndex:r.clauseIndex,
+    ...(r.kind==='check-declaration'?{checkIndex:r.checkIndex,form:r.form,column:r.column,predicateDigest:r.predicateDigest,notValid:r.notValid,noInherit:r.noInherit}:{constraintType:r.constraintType}),kind:r.kind});
+  const emit=(from,to,out,side)=>{
+    for(const [key,rows] of from.variants){
+      const other=to.variants.get(key)||[];if(rows.length<=other.length)continue;
+      const r=rows[0];out.push({kind:r.kind,schema:r.schema,table:r.table,constraintName:r.constraintName,path:r.path,
+        baseCount:side==='base'?rows.length:other.length,headCount:side==='head'?rows.length:other.length,count:rows.length-other.length,
+        changedEvidence:changed.has(r.path)?[r.path]:[],evidence:rows.map(compact)});
+    }
+  };
+  emit(b,h,lost,'base');emit(h,b,added,'head');
+  for(const [id,rows] of b.namedHistory){
+    const next=h.namedHistory.get(id)||[],before=rows.map(x=>x.variant),after=next.map(x=>x.variant);
+    if(before.length!==after.length||JSON.stringify([...before].sort())!==JSON.stringify([...after].sort())||JSON.stringify(before)===JSON.stringify(after))continue;
+    const r=rows[0].row,paths=[...new Set([...rows,...next].map(x=>x.row.path))];
+    orderChanges.push({schema:r.schema,table:r.table,constraintName:r.constraintName,changedEvidence:paths.filter(p=>changed.has(p)).sort(),
+      baseEvidence:rows.map(x=>compact(x.row)),headEvidence:next.map(x=>compact(x.row))});
+  }
+  return {status:'comparable',reason:null,lost,added,orderChanges};
+}
+
 // Compare explicit SQL declarations and linked graph evidence separately; never verify applied database state.
 function compareSqlDeclarationEvidence(base,head,diffEntries,targetModule=null) {
-  const checks=compareCheckDropEvidence(base,head,diffEntries);
-  const fail=reason=>({status:'incomparable',reason,declarations:[],graphLinks:[],checks});
+  const checks=compareCheckDropEvidence(base,head,diffEntries),checkInventory=compareCheckInventory(base,head,diffEntries);
+  const fail=reason=>({status:'incomparable',reason,declarations:[],graphLinks:[],checks,checkInventory});
   const validEv=e=>e&&typeof e.path==='string'&&SHA_RE.test(e.blob||'')&&Number.isSafeInteger(e.line)&&e.line>0;
   const compact=e=>({path:e.path,blob:e.blob,line:e.line,...(typeof e.role==='string'?{role:e.role}:{})});
   const qname=s=>typeof s==='string'&&/^[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*$/.test(s);
@@ -403,7 +473,7 @@ function compareSqlDeclarationEvidence(base,head,diffEntries,targetModule=null) 
     return groups;
   };
   const b=group(base),h=group(head);if(!b||!h)return fail('invalid-or-unavailable-sql-declaration-evidence');
-  const diff=new Set(diffEntries.map(x=>x.path)),result={status:'comparable',reason:null,declarations:[],graphLinks:[],checks};
+  const diff=new Set(diffEntries.map(x=>x.path)),result={status:'comparable',reason:null,declarations:[],graphLinks:[],checks,checkInventory};
   for(const kind of ['declarations','graphLinks']){
     for(const [key,rows] of b[kind]){
       const row=rows[0];if(targetModule&&!row.ids.some(e=>isInModuleScope(e,targetModule)))continue;
@@ -1029,8 +1099,14 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
   const checkComparison=sqlDeclarationComparison?.checks??null;
   const checkLost=checkComparison?.status==='comparable'?checkComparison.lost:[];
   const checkAdded=checkComparison?.status==='comparable'?checkComparison.added:[];
+  const checkInventoryComparison=sqlDeclarationComparison?.checkInventory??null;
+  const inventoryLost=checkInventoryComparison?.status==='comparable'?checkInventoryComparison.lost:[];
+  const inventoryAdded=checkInventoryComparison?.status==='comparable'?checkInventoryComparison.added:[];
+  const inventoryOrder=checkInventoryComparison?.status==='comparable'?checkInventoryComparison.orderChanges:[];
   const sqlDeclEvidenceRows=[...sqlDeclRows.map(row=>({kind:'declaration',row})),...sqlLinkRows.map(row=>({kind:'graph-link',row})),
-    ...checkLost.map(row=>({kind:'check-drop-witness-loss',row})),...checkAdded.map(row=>({kind:'check-drop-witness-addition',row}))];
+    ...checkLost.map(row=>({kind:'check-drop-witness-loss',row})),...checkAdded.map(row=>({kind:'check-drop-witness-addition',row})),
+    ...inventoryLost.map(row=>({kind:'check-inventory-loss',row})),...inventoryAdded.map(row=>({kind:'check-inventory-addition',row})),
+    ...inventoryOrder.map(row=>({kind:'check-inventory-order-change',row}))];
   const selectedSqlDeclRows=[];
   const columnEvidence=relevantColumnEvidence(catalog,diffByPath,targetModule),selectedColumnRows=[];
   const columnComparison=contractComparison?.columnComparison??null;
@@ -1146,6 +1222,15 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
           lostVariants:checkLost.reduce((n,r)=>n+r.count,0),addedVariants:checkAdded.reduce((n,r)=>n+r.count,0),
           omittedEvidenceCount:checkLost.length+checkAdded.length-selectedSqlDeclRows.filter(x=>x.kind.startsWith('check-drop-witness-')).length,
         }}:{}),
+        ...(checkInventoryComparison?{checkInventoryComparison:{
+          status:checkInventoryComparison.status,reason:checkInventoryComparison.reason,
+          lostDeclarations:inventoryLost.filter(r=>r.kind==='check-declaration').reduce((n,r)=>n+r.count,0),
+          addedDeclarations:inventoryAdded.filter(r=>r.kind==='check-declaration').reduce((n,r)=>n+r.count,0),
+          lostValidationOperations:inventoryLost.filter(r=>r.kind==='validate-constraint').reduce((n,r)=>n+r.count,0),
+          addedValidationOperations:inventoryAdded.filter(r=>r.kind==='validate-constraint').reduce((n,r)=>n+r.count,0),
+          changedNamedSourceOrder:inventoryOrder.length,
+          omittedEvidenceCount:inventoryLost.length+inventoryAdded.length+inventoryOrder.length-selectedSqlDeclRows.filter(x=>x.kind.startsWith('check-inventory-')).length,
+        }}:{}),
         omittedEvidenceCount:sqlDeclEvidenceRows.length-selectedSqlDeclRows.length,evidence:selectedSqlDeclRows,
       }}:{}),
       ...(harnessComparison ? {harnessComparison:{
@@ -1177,7 +1262,7 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
       items,
       relations: rels,
       omitted: omittedList,
-      degraded: Boolean(rlsComparison&&(rlsComparison.status!=='comparable'||rlsComparison.finite?.status==='incomparable'||rlsComparison.privileges?.status==='incomparable'||rlsComparison.privileges?.conditional?.status==='incomparable'||rlsRows.length>selectedRlsRows.length)) || Boolean(accessGuardComparison&&(accessGuardComparison.status!=='comparable'||accessGuardRows.length>selectedAccessGuardRows.length)) || Boolean(bootstrapComparison&&(bootstrapComparison.status!=='comparable'||bootstrapRows.length>selectedBootstrapRows.length)) || Boolean(columnEvidence&&(columnEvidence.status!=='static-candidates-only'||columnEvidence.referenceCount>selectedColumnRows.reduce((n,r)=>n+r.columns.length,0))) || Boolean(columnComparison&&(columnComparison.status!=='comparable'||columnComparison.shapeComparisonStatus==='incomparable'||columnComparisonRows.length>selectedColumnComparisonRows.length)) || Boolean(sqlDeclarationComparison&&(sqlDeclarationComparison.status!=='comparable'||(checkComparison&&checkComparison.status!=='comparable')||sqlDeclEvidenceRows.length>selectedSqlDeclRows.length)) || Boolean(harnessComparison&&(harnessComparison.status!=='comparable'||harnessRows.length>selectedHarnessRows.length)) || Boolean(httpComparison&&(httpComparison.status==='incomparable'||httpRows.length>selectedHttpRows.length)) || Boolean(dataComparison&&(dataComparison.status!=='comparable'||dataComparison.sqlStatus==='incomparable'||dataRows.length>selectedDataRows.length)) || Boolean(lineage&&(lineage.status!=='explicit-order-only'||lineage.deletedMigrationCountRequiringBase>0||lineage.unmatchedRpcNameCount>0||lineage.rows.length>selectedLineageRows.length)) || contractComparison?.status === 'incomparable' || lossRows.length > selectedLossRows.length || omittedList.length > 0 || (status === 'candidate-only' && rels.length < allRelevantRels.filter(r => {
+      degraded: Boolean(rlsComparison&&(rlsComparison.status!=='comparable'||rlsComparison.finite?.status==='incomparable'||rlsComparison.privileges?.status==='incomparable'||rlsComparison.privileges?.conditional?.status==='incomparable'||rlsRows.length>selectedRlsRows.length)) || Boolean(accessGuardComparison&&(accessGuardComparison.status!=='comparable'||accessGuardRows.length>selectedAccessGuardRows.length)) || Boolean(bootstrapComparison&&(bootstrapComparison.status!=='comparable'||bootstrapRows.length>selectedBootstrapRows.length)) || Boolean(columnEvidence&&(columnEvidence.status!=='static-candidates-only'||columnEvidence.referenceCount>selectedColumnRows.reduce((n,r)=>n+r.columns.length,0))) || Boolean(columnComparison&&(columnComparison.status!=='comparable'||columnComparison.shapeComparisonStatus==='incomparable'||columnComparisonRows.length>selectedColumnComparisonRows.length)) || Boolean(sqlDeclarationComparison&&(sqlDeclarationComparison.status!=='comparable'||(checkComparison&&checkComparison.status!=='comparable')||(checkInventoryComparison&&checkInventoryComparison.status!=='comparable')||sqlDeclEvidenceRows.length>selectedSqlDeclRows.length)) || Boolean(harnessComparison&&(harnessComparison.status!=='comparable'||harnessRows.length>selectedHarnessRows.length)) || Boolean(httpComparison&&(httpComparison.status==='incomparable'||httpRows.length>selectedHttpRows.length)) || Boolean(dataComparison&&(dataComparison.status!=='comparable'||dataComparison.sqlStatus==='incomparable'||dataRows.length>selectedDataRows.length)) || Boolean(lineage&&(lineage.status!=='explicit-order-only'||lineage.deletedMigrationCountRequiringBase>0||lineage.unmatchedRpcNameCount>0||lineage.rows.length>selectedLineageRows.length)) || contractComparison?.status === 'incomparable' || lossRows.length > selectedLossRows.length || omittedList.length > 0 || (status === 'candidate-only' && rels.length < allRelevantRels.filter(r => {
         const ids = new Set(items.map(i => i.id));
         return ids.has(r.from) && ids.has(r.to);
       }).length),
@@ -1381,11 +1466,58 @@ function selfTestCheckDropComparison(assert) {
   return removed;
 }
 
+function selfTestCheckInventoryComparison(assert){
+  const path='supabase/migrations/20260101000000_a.sql',p2='supabase/migrations/20260102000000_b.sql';
+  const decl='ALTER TABLE public.a ADD CONSTRAINT c CHECK(x>0) NOT VALID;',v='ALTER TABLE public.a VALIDATE CONSTRAINT c;';
+  const make=(sql,blob='1'.repeat(40))=>({sqlLineage:buildExplicitRoutineLineage([{path,blob,code:sql}])});
+  const base=make(decl+v),diff=[{path,status:'M'}],compare=(head,from=base)=>compareCheckInventory(from,head,diff);
+  const same=compare(make('-- shift\n'+decl+v,'2'.repeat(40)));
+  assert.equal(same.status,'comparable');assert.equal(same.lost.length,0);assert.equal(same.added.length,0);assert.equal(same.orderChanges.length,0);
+  const changed=compare(make(decl.replace(' NOT VALID','')+v));
+  assert.equal(changed.lost[0].evidence[0].notValid,true);
+  assert.equal(changed.added[0].evidence[0].notValid,false);
+  assert.equal(changed.lost[0].count,1);
+  assert.equal(compare(make(decl.replace('x>0','x>1')+v)).lost[0].count,1);
+  assert.equal(compare(make(decl+v.replace(' c;',' other;'))).lost[0].kind,'validate-constraint');
+  assert.equal(compare(make(decl)).lost[0].evidence[0].constraintType,'not-verified');
+  assert.equal(compare(make(v)).lost[0].kind,'check-declaration');
+  assert.equal(compare(make(v+decl)).orderChanges.length,1);
+  assert.equal(compare(make(v+decl)).lost.length,0);
+  assert.equal(compare(make(decl+decl+v)).added[0].count,1);
+  assert.equal(compare(make(decl+v),make(decl+decl+v)).lost[0].count,1);
+  assert.equal(compare(make(decl.replace('public.a','private.a')+v)).lost.length,1);
+  assert.equal(compare(make(decl.replace('public.a','a')+v)).added[0].schema,null);
+  assert.equal(compare(make('CREATE TABLE public.a(x int CHECK(x>0));'),make('CREATE TABLE public.a(y int CHECK(x>0));')).lost[0].evidence[0].column,'y');
+  assert.equal(compare(make('ALTER TABLE public.a ADD CHECK(x>0) NO INHERIT;'),make('ALTER TABLE public.a ADD CHECK(x>0);')).added[0].evidence[0].noInherit,true);
+  assert.equal(compare({sqlLineage:null}).reason,'head:missing-check-inventory');
+  const malformed=structuredClone(base);malformed.sqlLineage.checkInventory.rows[0].predicateDigest='wrong';
+  assert.equal(compare(malformed).reason,'head:invalid-check-declaration');
+  const partial=structuredClone(base);partial.sqlLineage.checkInventory.status='partial-source-witnesses';
+  assert.equal(compare(partial).reason,'head:partial-check-inventory');
+  assert.equal(compare(make('ALTER TABLE public.a ADD CHECK(x>0) unsupported;')).status,'incomparable');
+  const dup=structuredClone(base);dup.sqlLineage.checkInventory.rows.push(dup.sqlLineage.checkInventory.rows[0]);
+  assert.equal(compare(dup).reason,'head:invalid-check-inventory-order');
+  const schema=structuredClone(base);schema.sqlLineage.checkInventory.rows[0].sourceIdentity='private.a';
+  assert.equal(compare(schema).reason,'head:invalid-check-source-point');
+  const val=structuredClone(base);val.sqlLineage.checkInventory.rows[1].constraintType='check';
+  assert.equal(compare(val).reason,'head:invalid-validate-operation');
+  const blobs=structuredClone(base);blobs.sqlLineage.checkInventory.rows[1].blob='2'.repeat(40);
+  assert.equal(compare(blobs).reason,'head:conflicting-check-blob');
+  assert.equal(compareCheckInventory(base,make(v),[]).lost.length,1);
+  const unq1=make(decl.replace('public.a','a')),unq2={sqlLineage:buildExplicitRoutineLineage([{path:p2,blob:'2'.repeat(40),code:decl.replace('public.a','a')}])};
+  assert.equal(compareCheckInventory(unq1,unq2,[]).lost.length,1);
+  assert.equal(compareCheckInventory(unq1,unq2,[]).added.length,1);
+  const missing=structuredClone(base);delete missing.sqlLineage.checkInventory;
+  assert.equal(compare(missing).status,'incomparable');
+  return changed;
+}
+
 function selfTest() {
   const baseSha = 'a'.repeat(40);
   const headSha = 'b'.repeat(40);
 
   const checkDropTest=selfTestCheckDropComparison(assert);
+  const checkInventoryTest=selfTestCheckInventoryComparison(assert);
 
   // 1. Unidirectional incompatibility checks (v7 <-> v8) and strict catalog.sha validation (QA-1700).
   assert.throws(
@@ -1423,6 +1555,19 @@ function selfTest() {
     assert.ok(tight.manifest.sqlDeclarationComparison.checkDropComparison.omittedEvidenceCount>0);assert.ok(tight.manifest.degraded);
     const invalid=planChange({baseSha,headSha,catalog:validShell,diffEntries:[],budget:65536,contractComparison:{...cc,sqlDeclarationComparison:{...cc.sqlDeclarationComparison,checks:{status:'incomparable',reason:'missing-check-drop-ledger',lost:[],added:[]}}}});
     assert.equal(invalid.manifest.sqlDeclarationComparison.checkDropComparison.status,'incomparable');assert.ok(invalid.manifest.degraded);
+  }
+  {
+    const cc={status:'comparable',contracts:[],sqlDeclarationComparison:{status:'comparable',reason:null,declarations:[],graphLinks:[],checkInventory:checkInventoryTest}};
+    const run=budget=>planChange({baseSha,headSha,catalog:validShell,diffEntries:[],budget,contractComparison:cc});
+    const full=run(65536),counts=full.manifest.sqlDeclarationComparison.checkInventoryComparison;
+    assert.equal(counts.lostDeclarations,1);assert.equal(counts.addedDeclarations,1);
+    assert.equal(counts.omittedEvidenceCount,0);
+    const floor=run(1024);assert.equal(floor.exitCode,2);
+    const tight=run(floor.manifest.minimumBytes);
+    assert.equal(tight.exitCode,0);assert.equal(tight.manifest.sqlDeclarationComparison.checkInventoryComparison.lostDeclarations,1);
+    assert.ok(tight.manifest.sqlDeclarationComparison.checkInventoryComparison.omittedEvidenceCount>0);assert.ok(tight.manifest.degraded);
+    const invalid=planChange({baseSha,headSha,catalog:validShell,diffEntries:[],budget:65536,contractComparison:{...cc,sqlDeclarationComparison:{...cc.sqlDeclarationComparison,checkInventory:{status:'incomparable',reason:'missing-check-inventory',lost:[],added:[],orderChanges:[]}}}});
+    assert.equal(invalid.manifest.sqlDeclarationComparison.checkInventoryComparison.status,'incomparable');assert.ok(invalid.manifest.degraded);
   }
   for (const badSha of [undefined, null, '', 'not-a-sha', 'z'.repeat(40), '1234', 'c'.repeat(40)]) {
     const expectedRe = badSha === 'c'.repeat(40) ? /Catalog SHA mismatch/ : /Invalid or missing catalog\.sha/;
