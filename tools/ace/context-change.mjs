@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { createHash } from 'node:crypto';
-import { compareExplicitRlsInventory } from './context-sql-lineage-probe.mjs';
+import { buildExplicitRoutineLineage, compareExplicitRlsInventory } from './context-sql-lineage-probe.mjs';
 import { buildGitCatalog, computeAnalyzerRulesDigest } from './context-catalog.mjs';
 import { ALIAS_FIXTURE_CONFIG } from './context-alias-provenance.mjs';
 import { plan as v7BudgetPlan } from './context-budget.mjs';
@@ -283,9 +283,78 @@ function compareHarnessEvidence(base,head,diffEntries,targetModule=null) {
   return {status:'comparable',reason:null,contracts:rows};
 }
 
+// Compare qualified unmatched-drop witness histories as source evidence, never as applied CHECK constraints.
+// A row variant retains the drop's path and its ordered witness identities; line/ordinal shifts alone
+// are not semantic losses. Preserve multiplicity when a name is dropped repeatedly.
+function compareCheckDropEvidence(base,head,diffEntries) {
+  const fail=reason=>({status:'incomparable',reason,lost:[],added:[]});
+  const ident=s=>typeof s==='string'&&/^[a-z_][a-z0-9_]*$/.test(s);
+  const validSource=r=>r&&typeof r.sourceIdentity==='string'&&r.sourceIdentity.split('.').length===2&&r.sourceIdentity.split('.').every(ident)&&ident(r.constraintName);
+  const positive=n=>Number.isSafeInteger(n)&&n>0;
+  const point=r=>[r.sourceIdentity,r.constraintName,r.path,r.blob,r.line,r.clauseIndex];
+  const order=(a,b)=>a.statementOrdinal-b.statementOrdinal||a.clauseIndex-b.clauseIndex;
+  const group=c=>{
+    const f=c.sqlLineage?.foreignKeyLineage,l=f?.checkDropEvidence;
+    if(!l)return {reason:'missing-check-drop-ledger'};
+    if(f.databaseState!=='not-verified'||f.explicitOrderComparable!==true||l.status!=='source-witnesses-only')return {reason:'unavailable-check-drop-order'};
+    if(l.scope!=='explicit-qualified-named-check-witnesses-only'||l.databaseState!=='not-verified'||l.complete!==false||
+       !Array.isArray(l.rows)||!Array.isArray(f.unmatchedConstraintDrops)||l.rows.length!==f.unmatchedConstraintDrops.length)return {reason:'invalid-check-drop-ledger'};
+    const blobs=new Map(),drops=new Map(),groups=new Map();
+    const validPoint=r=>{
+      if(!validSource(r)||typeof r.path!=='string'||!/^supabase\/migrations\/(?:\d{8}|\d{14})_[^/]+\.sql$/.test(r.path)||
+         !SHA_RE.test(r.blob||'')||!positive(r.line)||!Number.isSafeInteger(r.clauseIndex)||r.clauseIndex<0)return false;
+      if(blobs.has(r.path)&&blobs.get(r.path)!==r.blob)return false;
+      blobs.set(r.path,r.blob);return true;
+    };
+    for(const d of f.unmatchedConstraintDrops){
+      if(!validPoint(d)||d.kind!=='drop')return {reason:'invalid-unmatched-drop-point'};
+      const key=JSON.stringify(point(d));drops.set(key,(drops.get(key)||0)+1);
+    }
+    const witnessKey=w=>[w.path,w.form,w.definitionDigest];
+    for(const row of l.rows){
+      if(!validPoint(row)||row.kind!=='drop'||!positive(row.statementOrdinal)||row.droppedConstraintType!=='not-verified'||
+         !Array.isArray(row.priorCheckDeclarations)||!Array.isArray(row.subsequentCheckDeclarations))return {reason:'invalid-check-drop-row'};
+      const key=JSON.stringify(point(row)),n=drops.get(key)||0;
+      if(!n)return {reason:'unmatched-check-drop-row'};
+      drops.set(key,n-1);
+      const validWitness=(w,prior)=>validPoint(w)&&positive(w.statementOrdinal)&&w.sourceIdentity===row.sourceIdentity&&w.constraintName===row.constraintName&&
+        w.declarationKind==='named-check'&&['create-table','alter-table'].includes(w.form)&&/^[a-f0-9]{64}$/.test(w.definitionDigest||'')&&
+        (prior?order(w,row)<0:order(w,row)>0);
+      const ordered=ws=>ws.every((w,i)=>!i||order(ws[i-1],w)<=0);
+      if(!row.priorCheckDeclarations.every(w=>validWitness(w,true))||!row.subsequentCheckDeclarations.every(w=>validWitness(w,false))||
+         !ordered(row.priorCheckDeclarations)||!ordered(row.subsequentCheckDeclarations))return {reason:'invalid-check-witness-order-or-identity'};
+      const semantic=JSON.stringify([row.sourceIdentity,row.constraintName,row.path,row.priorCheckDeclarations.map(witnessKey),row.subsequentCheckDeclarations.map(witnessKey)]);
+      if(!groups.has(semantic))groups.set(semantic,[]);
+      groups.get(semantic).push(row);
+    }
+    if([...drops.values()].some(n=>n!==0))return {reason:'unrepresented-unmatched-drop'};
+    return {groups};
+  };
+  const b=group(base),h=group(head);if(b.reason||h.reason)return fail(b.reason?'base:'+b.reason:'head:'+h.reason);
+  const diff=new Set(diffEntries.map(x=>x.path)),lost=[],added=[];
+  const compact=r=>({path:r.path,blob:r.blob,line:r.line,clauseIndex:r.clauseIndex,statementOrdinal:r.statementOrdinal,
+    ...(r.definitionDigest?{form:r.form,definitionDigest:r.definitionDigest}:{})});
+  const emit=(from,to,out,side)=>{
+    for(const [key,rows] of from.groups){
+      const other=to.groups.get(key)||[];
+      if(rows.length<=other.length)continue;
+      const sample=rows[0],paths=[...new Set(rows.flatMap(r=>[r.path,...r.priorCheckDeclarations.map(w=>w.path),...r.subsequentCheckDeclarations.map(w=>w.path)]))];
+      out.push({subject:sample.sourceIdentity+'#'+sample.constraintName,dropPath:sample.path,
+        baseCount:side==='base'?rows.length:other.length,headCount:side==='head'?rows.length:other.length,count:rows.length-other.length,
+        droppedConstraintType:'not-verified',changedEvidence:paths.filter(p=>diff.has(p)).sort(),
+        evidence:rows.map(r=>({drop:compact(r),prior:r.priorCheckDeclarations.map(compact),subsequent:r.subsequentCheckDeclarations.map(compact)}))});
+    }
+    out.sort((a,b)=>a.subject.localeCompare(b.subject)||a.dropPath.localeCompare(b.dropPath)||JSON.stringify(a.evidence).localeCompare(JSON.stringify(b.evidence)));
+  };
+  // Global SQL ledger; do not silently exclude unclassified tables or evidence changes with no changed SQL file.
+  emit(b,h,lost,'base');emit(h,b,added,'head');
+  return {status:'comparable',reason:null,lost,added};
+}
+
 // Compare explicit SQL declarations and linked graph evidence separately; never verify applied database state.
 function compareSqlDeclarationEvidence(base,head,diffEntries,targetModule=null) {
-  const fail=reason=>({status:'incomparable',reason,declarations:[],graphLinks:[]});
+  const checks=compareCheckDropEvidence(base,head,diffEntries);
+  const fail=reason=>({status:'incomparable',reason,declarations:[],graphLinks:[],checks});
   const validEv=e=>e&&typeof e.path==='string'&&SHA_RE.test(e.blob||'')&&Number.isSafeInteger(e.line)&&e.line>0;
   const compact=e=>({path:e.path,blob:e.blob,line:e.line,...(typeof e.role==='string'?{role:e.role}:{})});
   const qname=s=>typeof s==='string'&&/^[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*$/.test(s);
@@ -334,7 +403,7 @@ function compareSqlDeclarationEvidence(base,head,diffEntries,targetModule=null) 
     return groups;
   };
   const b=group(base),h=group(head);if(!b||!h)return fail('invalid-or-unavailable-sql-declaration-evidence');
-  const diff=new Set(diffEntries.map(x=>x.path)),result={status:'comparable',reason:null,declarations:[],graphLinks:[]};
+  const diff=new Set(diffEntries.map(x=>x.path)),result={status:'comparable',reason:null,declarations:[],graphLinks:[],checks};
   for(const kind of ['declarations','graphLinks']){
     for(const [key,rows] of b[kind]){
       const row=rows[0];if(targetModule&&!row.ids.some(e=>isInModuleScope(e,targetModule)))continue;
@@ -957,7 +1026,11 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
   const sqlDeclarationComparison=contractComparison?.sqlDeclarationComparison??null;
   const sqlDeclRows=sqlDeclarationComparison?.status==='comparable'?sqlDeclarationComparison.declarations:[];
   const sqlLinkRows=sqlDeclarationComparison?.status==='comparable'?sqlDeclarationComparison.graphLinks:[];
-  const sqlDeclEvidenceRows=[...sqlDeclRows.map(row=>({kind:'declaration',row})),...sqlLinkRows.map(row=>({kind:'graph-link',row}))];
+  const checkComparison=sqlDeclarationComparison?.checks??null;
+  const checkLost=checkComparison?.status==='comparable'?checkComparison.lost:[];
+  const checkAdded=checkComparison?.status==='comparable'?checkComparison.added:[];
+  const sqlDeclEvidenceRows=[...sqlDeclRows.map(row=>({kind:'declaration',row})),...sqlLinkRows.map(row=>({kind:'graph-link',row})),
+    ...checkLost.map(row=>({kind:'check-drop-witness-loss',row})),...checkAdded.map(row=>({kind:'check-drop-witness-addition',row}))];
   const selectedSqlDeclRows=[];
   const columnEvidence=relevantColumnEvidence(catalog,diffByPath,targetModule),selectedColumnRows=[];
   const columnComparison=contractComparison?.columnComparison??null;
@@ -1068,6 +1141,11 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
         status:sqlDeclarationComparison.status,reason:sqlDeclarationComparison.reason,
         reducedDeclarationGroups:sqlDeclRows.length,lostDeclarations:sqlDeclRows.reduce((n,r)=>n+r.reduction,0),
         reducedGraphLinkGroups:sqlLinkRows.length,lostGraphLinks:sqlLinkRows.reduce((n,r)=>n+r.reduction,0),
+        ...(checkComparison?{checkDropComparison:{
+          status:checkComparison.status,reason:checkComparison.reason,
+          lostVariants:checkLost.reduce((n,r)=>n+r.count,0),addedVariants:checkAdded.reduce((n,r)=>n+r.count,0),
+          omittedEvidenceCount:checkLost.length+checkAdded.length-selectedSqlDeclRows.filter(x=>x.kind.startsWith('check-drop-witness-')).length,
+        }}:{}),
         omittedEvidenceCount:sqlDeclEvidenceRows.length-selectedSqlDeclRows.length,evidence:selectedSqlDeclRows,
       }}:{}),
       ...(harnessComparison ? {harnessComparison:{
@@ -1099,7 +1177,7 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
       items,
       relations: rels,
       omitted: omittedList,
-      degraded: Boolean(rlsComparison&&(rlsComparison.status!=='comparable'||rlsComparison.finite?.status==='incomparable'||rlsComparison.privileges?.status==='incomparable'||rlsComparison.privileges?.conditional?.status==='incomparable'||rlsRows.length>selectedRlsRows.length)) || Boolean(accessGuardComparison&&(accessGuardComparison.status!=='comparable'||accessGuardRows.length>selectedAccessGuardRows.length)) || Boolean(bootstrapComparison&&(bootstrapComparison.status!=='comparable'||bootstrapRows.length>selectedBootstrapRows.length)) || Boolean(columnEvidence&&(columnEvidence.status!=='static-candidates-only'||columnEvidence.referenceCount>selectedColumnRows.reduce((n,r)=>n+r.columns.length,0))) || Boolean(columnComparison&&(columnComparison.status!=='comparable'||columnComparison.shapeComparisonStatus==='incomparable'||columnComparisonRows.length>selectedColumnComparisonRows.length)) || Boolean(sqlDeclarationComparison&&(sqlDeclarationComparison.status!=='comparable'||sqlDeclEvidenceRows.length>selectedSqlDeclRows.length)) || Boolean(harnessComparison&&(harnessComparison.status!=='comparable'||harnessRows.length>selectedHarnessRows.length)) || Boolean(httpComparison&&(httpComparison.status==='incomparable'||httpRows.length>selectedHttpRows.length)) || Boolean(dataComparison&&(dataComparison.status!=='comparable'||dataComparison.sqlStatus==='incomparable'||dataRows.length>selectedDataRows.length)) || Boolean(lineage&&(lineage.status!=='explicit-order-only'||lineage.deletedMigrationCountRequiringBase>0||lineage.unmatchedRpcNameCount>0||lineage.rows.length>selectedLineageRows.length)) || contractComparison?.status === 'incomparable' || lossRows.length > selectedLossRows.length || omittedList.length > 0 || (status === 'candidate-only' && rels.length < allRelevantRels.filter(r => {
+      degraded: Boolean(rlsComparison&&(rlsComparison.status!=='comparable'||rlsComparison.finite?.status==='incomparable'||rlsComparison.privileges?.status==='incomparable'||rlsComparison.privileges?.conditional?.status==='incomparable'||rlsRows.length>selectedRlsRows.length)) || Boolean(accessGuardComparison&&(accessGuardComparison.status!=='comparable'||accessGuardRows.length>selectedAccessGuardRows.length)) || Boolean(bootstrapComparison&&(bootstrapComparison.status!=='comparable'||bootstrapRows.length>selectedBootstrapRows.length)) || Boolean(columnEvidence&&(columnEvidence.status!=='static-candidates-only'||columnEvidence.referenceCount>selectedColumnRows.reduce((n,r)=>n+r.columns.length,0))) || Boolean(columnComparison&&(columnComparison.status!=='comparable'||columnComparison.shapeComparisonStatus==='incomparable'||columnComparisonRows.length>selectedColumnComparisonRows.length)) || Boolean(sqlDeclarationComparison&&(sqlDeclarationComparison.status!=='comparable'||(checkComparison&&checkComparison.status!=='comparable')||sqlDeclEvidenceRows.length>selectedSqlDeclRows.length)) || Boolean(harnessComparison&&(harnessComparison.status!=='comparable'||harnessRows.length>selectedHarnessRows.length)) || Boolean(httpComparison&&(httpComparison.status==='incomparable'||httpRows.length>selectedHttpRows.length)) || Boolean(dataComparison&&(dataComparison.status!=='comparable'||dataComparison.sqlStatus==='incomparable'||dataRows.length>selectedDataRows.length)) || Boolean(lineage&&(lineage.status!=='explicit-order-only'||lineage.deletedMigrationCountRequiringBase>0||lineage.unmatchedRpcNameCount>0||lineage.rows.length>selectedLineageRows.length)) || contractComparison?.status === 'incomparable' || lossRows.length > selectedLossRows.length || omittedList.length > 0 || (status === 'candidate-only' && rels.length < allRelevantRels.filter(r => {
         const ids = new Set(items.map(i => i.id));
         return ids.has(r.from) && ids.has(r.to);
       }).length),
@@ -1267,9 +1345,47 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
   return { manifest, serialized, exitCode: 0 };
 }
 
+function selfTestCheckDropComparison(assert) {
+  const d='ALTER TABLE public.a DROP CONSTRAINT c;',w='ALTER TABLE public.a ADD CONSTRAINT c CHECK (x > 0);';
+  const path='supabase/migrations/20260101000000_a.sql';
+  const make=(sql,blob='1'.repeat(40))=>({sqlLineage:buildExplicitRoutineLineage([{path,blob,code:sql}])});
+  const base=make(d+w),diff=[{path,status:'M'}],compare=(head,from=base)=>compareCheckDropEvidence(from,head,diff);
+  const same=compare(make('-- line shift\n'+d+w,'2'.repeat(40)));
+  assert.equal(same.status,'comparable');assert.equal(same.lost.length,0);assert.equal(same.added.length,0);
+  const removed=compare(make(d,'2'.repeat(40)));
+  assert.equal(removed.lost[0].count,1);assert.equal(removed.added[0].count,1);
+  assert.equal(removed.lost[0].evidence[0].subsequent.length,1);
+  assert.equal(removed.added[0].evidence[0].subsequent.length,0);
+  assert.equal(removed.lost[0].droppedConstraintType,'not-verified');
+  assert.equal(compare(make(d+w.replace('> 0','> 1'))).lost.length,1);
+  assert.equal(compare(make(w+d)).lost[0].evidence[0].subsequent.length,1);
+  assert.equal(compare(make(w+d)).added[0].evidence[0].prior.length,1);
+  assert.equal(compare(make(d+w.replace('public.a','private.a'))).lost.length,1);
+  assert.equal(compare(make(d+d+w)).added[0].count,1);
+  assert.equal(compare(make(d+w),make(d+d+w)).lost[0].count,1);
+  assert.equal(compare(make('')).lost[0].count,1);
+  assert.equal(compare({sqlLineage:null}).reason,'head:missing-check-drop-ledger');
+  const malformed=structuredClone(base);malformed.sqlLineage.foreignKeyLineage.checkDropEvidence.rows[0].subsequentCheckDeclarations[0].definitionDigest='bad';
+  assert.equal(compare(malformed).status,'incomparable');
+  const wrong=structuredClone(base);wrong.sqlLineage.foreignKeyLineage.checkDropEvidence.rows[0].clauseIndex=99;
+  assert.equal(compare(wrong).reason,'head:unmatched-check-drop-row');
+  const order=structuredClone(base);order.sqlLineage.foreignKeyLineage.checkDropEvidence.rows[0].subsequentCheckDeclarations[0].statementOrdinal=1;
+  assert.equal(compare(order).status,'incomparable');
+  const absent=structuredClone(base);delete absent.sqlLineage.foreignKeyLineage.checkDropEvidence;
+  assert.equal(compare(absent).reason,'head:missing-check-drop-ledger');
+  const unavailable=structuredClone(base);unavailable.sqlLineage.foreignKeyLineage.checkDropEvidence.status='unavailable';
+  assert.equal(compare(unavailable).reason,'head:unavailable-check-drop-order');
+  const missing=structuredClone(base);missing.sqlLineage.foreignKeyLineage.checkDropEvidence.rows=[];
+  assert.equal(compare(missing).status,'incomparable');
+  assert.equal(compareCheckDropEvidence(base,make(d),[]).lost.length,1);
+  return removed;
+}
+
 function selfTest() {
   const baseSha = 'a'.repeat(40);
   const headSha = 'b'.repeat(40);
+
+  const checkDropTest=selfTestCheckDropComparison(assert);
 
   // 1. Unidirectional incompatibility checks (v7 <-> v8) and strict catalog.sha validation (QA-1700).
   assert.throws(
@@ -1296,6 +1412,18 @@ function selfTest() {
     wms: { schemaPhase: 'pre-wms', runtimeGates: [] },
     summary: {},
   };
+  {
+    const cc={status:'comparable',contracts:[],sqlDeclarationComparison:{status:'comparable',reason:null,declarations:[],graphLinks:[],checks:checkDropTest}};
+    const run=budget=>planChange({baseSha,headSha,catalog:validShell,diffEntries:[],budget,contractComparison:cc});
+    const full=run(65536),counts=full.manifest.sqlDeclarationComparison.checkDropComparison;
+    assert.equal(counts.lostVariants,1);assert.equal(counts.addedVariants,1);assert.equal(counts.omittedEvidenceCount,0);
+    const floor=run(1024);assert.equal(floor.exitCode,2);
+    const tight=run(floor.manifest.minimumBytes);
+    assert.equal(tight.exitCode,0);assert.equal(tight.manifest.sqlDeclarationComparison.checkDropComparison.lostVariants,1);
+    assert.ok(tight.manifest.sqlDeclarationComparison.checkDropComparison.omittedEvidenceCount>0);assert.ok(tight.manifest.degraded);
+    const invalid=planChange({baseSha,headSha,catalog:validShell,diffEntries:[],budget:65536,contractComparison:{...cc,sqlDeclarationComparison:{...cc.sqlDeclarationComparison,checks:{status:'incomparable',reason:'missing-check-drop-ledger',lost:[],added:[]}}}});
+    assert.equal(invalid.manifest.sqlDeclarationComparison.checkDropComparison.status,'incomparable');assert.ok(invalid.manifest.degraded);
+  }
   for (const badSha of [undefined, null, '', 'not-a-sha', 'z'.repeat(40), '1234', 'c'.repeat(40)]) {
     const expectedRe = badSha === 'c'.repeat(40) ? /Catalog SHA mismatch/ : /Invalid or missing catalog\.sha/;
     assert.throws(
