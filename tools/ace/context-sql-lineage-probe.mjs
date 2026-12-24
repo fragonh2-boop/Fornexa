@@ -223,15 +223,74 @@ export function explicitNamedChecksInStatement(text,startLine) {
 
 // Source CHECK declaration inventory. No generated names, schema inference or database validation state.
 // VALIDATE CONSTRAINT is an independent named operation; it need not refer to a CHECK constraint.
+// A deliberately small expression grammar for same-statement source identifiers.
+// Never resolves SQL functions/types or infers the current database schema.
+function checkPredicateColumnReferences(predicate, declarations, lineAt) {
+  const unknown=reason=>({status:'unresolved',reason,references:[]});
+  if(predicate.length>16384)return unknown('predicate-budget');
+  const tokens=[];
+  for(let at=0;at<predicate.length;){
+    const tail=predicate.slice(at),space=/^\s+/.exec(tail);
+    if(space){at+=space[0].length;continue;}
+    const m=/^(?:'(?:[^'\\]|'')*'|(?:\d+(?:\.\d+)?)(?:[eE][+-]?\d+)?|[a-z_][a-z0-9_]*|<=|>=|<>|!=|[(),+*/%<>=-])/i.exec(tail);
+    if(!m)return unknown('unsupported-predicate-token');
+    const raw=m[0],value=raw.toLowerCase(),kind=raw[0]==="'"?'string':/^\d/.test(raw)?'number':/^[a-z_]/i.test(raw)?'word':'symbol';
+    tokens.push({value,kind,at});at+=raw.length;
+    if(tokens.length>1024)return unknown('predicate-budget');
+  }
+  let i=0,depth=0,reason='unsupported-predicate-grammar';const found=new Map();
+  const peek=()=>tokens[i]?.value;
+  const take=value=>peek()===value?(i++,true):false;
+  const need=value=>{if(!take(value))throw Error(reason);};
+  const nested=fn=>{if(++depth>64){reason='predicate-budget';throw Error(reason);}try{fn();}finally{depth--;}};
+  const knownFunctions=new Set(['length','char_length','lower','upper','trim','btrim','isfinite','abs','coalesce','greatest','least','round','jsonb_typeof','octet_length']);
+  const reserved=new Set(['and','or','not','is','in','between','null','true','false','interval','case','when','then','else','end','cast','as','select','from','exists','array','distinct','like','ilike','collate','current_date','current_time','current_timestamp','localtime','localtimestamp','session_user','current_user','user','current_role','current_catalog','current_schema']);
+  const primary=()=>{
+    if(take('(')){nested(expression);need(')');return;}
+    const t=tokens[i++];if(!t)throw Error(reason);
+    if(t.kind==='number'||t.kind==='string')return;
+    if(t.kind!=='word')throw Error(reason);
+    if(['null','true','false'].includes(t.value))return;
+    if(t.value==='interval'){if(tokens[i++]?.kind!=='string')throw Error(reason);return;}
+    if(take('(')){
+      if(!knownFunctions.has(t.value)){reason='unsupported-predicate-function';throw Error(reason);}
+      nested(expression);while(take(','))nested(expression);need(')');return;
+    }
+    if(reserved.has(t.value))throw Error(reason);
+    const candidates=declarations.filter(d=>d.column===t.value);
+    if(candidates.length!==1){reason=candidates.length?'ambiguous-same-statement-column':'unknown-same-statement-column';throw Error(reason);}
+    const d=candidates[0];if(!found.has(t.value))found.set(t.value,{column:t.value,declarationLine:d.line,declarationClauseIndex:d.clauseIndex,definitionDigest:d.definitionDigest,conditional:d.conditional,referenceLines:[]});
+    const v=found.get(t.value),line=lineAt(t.at);
+    if(!v.referenceLines.includes(line))v.referenceLines.push(line);
+  };
+  const unary=()=>{if(take('+')||take('-'))nested(unary);else primary();};
+  const product=()=>{unary();while(['*','/','%'].includes(peek())){i++;unary();}};
+  const sum=()=>{product();while(['+','-'].includes(peek())){i++;product();}};
+  const compare=()=>{
+    sum();
+    if(['=','<>','!=','<','>','<=','>='].includes(peek())){i++;sum();return;}
+    if(take('is')){take('not');if(!['null','true','false'].includes(peek()))throw Error(reason);i++;return;}
+    const neg=take('not');
+    if(take('between')){sum();need('and');sum();return;}
+    if(take('in')){need('(');nested(expression);while(take(','))nested(expression);need(')');return;}
+    if(neg)throw Error(reason);
+  };
+  const logicalNot=()=>{if(take('not'))nested(logicalNot);else compare();};
+  const conjunction=()=>{logicalNot();while(take('and'))logicalNot();};
+  function expression(){conjunction();while(take('or'))conjunction();}
+  try{expression();if(i!==tokens.length)throw Error(reason);}catch{return unknown(reason);}
+  return {status:'same-create-source-witnesses',reason:null,references:[...found.values()].sort((a,b)=>a.column.localeCompare(b.column))};
+}
+
 export function explicitCheckInventoryInStatement(text,startLine) {
   const pattern='(?:'+ident+'\\.)?'+ident;
   const create=new RegExp('^create\\s+table\\s+(?:if\\s+not\\s+exists\\s+)?('+pattern+')\\s*\\(','i').exec(text);
   const alter=new RegExp('^alter\\s+table\\s+(?:if\\s+exists\\s+)?(?:only\\s+)?('+pattern+')\\s+','i').exec(text);
-  const head=create??alter,rows=[],issues=[];
+  const head=create??alter,rows=[],issues=[],predicateColumns=[];
   if(!head){
     if(/^(?:create\s+(?:(?:temporary|temp|unlogged)\s+)?table|alter\s+table)\b/i.test(text)&&/\b(?:check|validate\s+constraint)\b/i.test(text))
       issues.push({line:startLine,reason:'unsupported-check-table-header'});
-    return {rows,issues};
+    return {rows,issues,predicateColumns};
   }
   const [schema,table]=head[1].includes('.')?head[1].toLowerCase().split('.'):[null,head[1].toLowerCase()];
   const sourceIdentity=schema?schema+'.'+table:null;
@@ -241,6 +300,7 @@ export function explicitCheckInventoryInStatement(text,startLine) {
   else parts=splitSqlParts(tail,head[0].length);
   if(!parts)return {rows,issues:[{line:startLine,reason:'unsupported-check-table-list'}]};
   const lineAt=offset=>startLine+(text.slice(0,offset).match(/\n/g)||[]).length;
+  const columnSource=create&&schema?explicitColumnsInStatement(text,startLine):null;
   for(const [clauseIndex,part] of parts.entries()){
     const l=lexSqlTopLevel(part.text),base={schema,table,sourceIdentity,clauseIndex};
     if(!l||l.close!==-1){issues.push({line:lineAt(part.offset),reason:'unsupported-check-clause'});continue;}
@@ -281,9 +341,14 @@ export function explicitCheckInventoryInStatement(text,startLine) {
       rows.push({...base,kind:'check-declaration',constraintName:name,column,form:create?'create-table':'alter-table',
         line:lineAt(part.offset+w.at),checkIndex:checkIndex++,notValid,noInherit,
         predicateDigest:createHash('sha256').update(predicate.slice(0,balanced.close),'utf8').digest('hex')});
+      const row=rows.at(-1),reason=!create?'alter-history-not-proven':!schema?'unqualified-table':columnSource.issues.length?'partial-same-statement-columns':null;
+      const evidence=reason?{status:'unresolved',reason,references:[]}:checkPredicateColumnReferences(
+        predicate.slice(0,balanced.close),columnSource.rows.filter(d=>d.kind==='declare'&&d.tableIdentity===sourceIdentity),
+        offset=>lineAt(part.offset+w.end+open[0].length+offset));
+      predicateColumns.push({schema,table,sourceIdentity,clauseIndex,checkIndex:row.checkIndex,line:row.line,predicateDigest:row.predicateDigest,...evidence});
     }
   }
-  return {rows,issues};
+  return {rows,issues,predicateColumns};
 }
 
 // Describe both endpoints independently without choosing between schemas or claiming live DDL.
@@ -463,7 +528,7 @@ export function buildExplicitRoutineLineage(files, bootstrapFiles=[]) {
   let declarationCount=0,triggerDeclarationCount=0;
   const triggerGroups=new Map(),triggerIssues=[],triggerRollback=[],tableDeclarations=[],tableIssues=[];
   const fkDeclarations=[],fkDrops=[],fkIssues=[],fkRollback=[],fkHistories=new Map();
-  const namedChecks=[],dropStatementOrdinals=new Map(),checkRows=[],checkIssues=[];let statementOrdinal=0;
+  const namedChecks=[],dropStatementOrdinals=new Map(),checkRows=[],checkIssues=[],checkPredicateRows=[];let statementOrdinal=0;
   for(const f of ordered) {
     const stmts=scanStatements(f.code);
     if(stmts===null){issues.push({path:f.path,rollback:f.rollback,reason:'unterminated-sql-lexical-state'});continue;}
@@ -481,6 +546,7 @@ export function buildExplicitRoutineLineage(files, bootstrapFiles=[]) {
       if(!f.rollback){
         const check=explicitCheckInventoryInStatement(t,stmt.startLine);
         for(const row of check.rows)checkRows.push({path:f.path,blob:f.blob,...row,statementOrdinal});
+        for(const row of check.predicateColumns??[])checkPredicateRows.push({path:f.path,blob:f.blob,...row,statementOrdinal});
         for(const issue of check.issues)checkIssues.push({path:f.path,blob:f.blob,...issue,statementOrdinal});
       }
       if(/^(?:create\s+table|alter\s+table)\b/i.test(t)){
@@ -567,7 +633,8 @@ export function buildExplicitRoutineLineage(files, bootstrapFiles=[]) {
     tableDeclarations,tableIssues};
   const checkInventory={scope:'explicit-active-migration-check-declarations-and-validate-operations-only',databaseState:'not-verified',
     coverageComplete:false,status:explicitOrderComparable&&!checkIssues.length?'source-witnesses-only':'partial-source-witnesses',
-    rows:checkRows,issues:checkIssues};
+    rows:checkRows,issues:checkIssues,predicateColumnEvidence:{scope:'qualified-same-create-statement-source-only',databaseState:'not-verified',coverageComplete:false,
+       status:explicitOrderComparable&&!checkIssues.length?'source-witnesses-only':'partial-source-witnesses',rows:checkPredicateRows}};
   const columnLineage=buildExplicitColumnLineage(ordered,bootstrapFiles,explicitOrderComparable);
   const rlsLineage=buildExplicitRlsInventory([...files.map(f=>({...f,origin:f.path.includes('/rollback/')?'rollback':'standard-migration'})),
     ...bootstrapFiles.map(f=>({...f,origin:f.path.includes('/git-only-sql/')?'git-only-bootstrap':'empty-db-bootstrap'}))]);
@@ -1024,6 +1091,41 @@ export function selfTestSqlLineage(assert) {
   }
   {
     const inv=sql=>build([f(1,sql)]).checkInventory;
+    const predicate=sql=>inv(sql).predicateColumnEvidence;
+    const witness=sql=>predicate(sql).rows[0];
+    const refs=sql=>witness(sql).references.map(r=>r.column);
+    const example='CREATE TABLE public.a (x int, y int, z text, CHECK (x >= 0 AND y > x AND length(z)>0));';
+    assert.deepEqual(refs(example),['x','y','z']);
+    assert.equal(witness(example).status,'same-create-source-witnesses');
+    assert.equal(predicate(example).coverageComplete,false);
+    assert.equal(predicate(example).databaseState,'not-verified');
+    const multi=witness('CREATE TABLE public.a (\n x int,\n y int,\n CHECK (x <\n y));');
+    assert.deepEqual(multi.references.map(r=>[r.column,r.declarationLine,r.referenceLines]),[['x',2,[4]],['y',3,[5]]]);
+    assert.deepEqual(refs("CREATE TABLE public.a (x int, y text, CHECK (y IN ('x','it''s x')));"),['y']);
+    assert.deepEqual(refs("CREATE TABLE public.a (length int, x text, CHECK (length(x)>length));"),['length','x']);
+    assert.deepEqual(refs("CREATE TABLE public.a (x timestamptz, y timestamptz, CHECK (isfinite(x) AND y <= x + interval '24 hours'));"),['x','y']);
+    assert.deepEqual(refs('CREATE TABLE public.a (x int, y int, CHECK (x NOT BETWEEN 1 AND 10 OR y IS NOT NULL));'),['x','y']);
+    assert.deepEqual(refs('CREATE TABLE public.a (x int, CHECK ((x + 1e3) > 0));'),['x']);
+    assert.deepEqual(refs('CREATE TABLE public.a (x int, CHECK (true));'),[]);
+    assert.equal(witness('CREATE TABLE public.a (x int, CHECK (x::int > 0));').status,'unresolved');
+    assert.equal(witness('CREATE TABLE public.a (x int, CHECK (private.fn(x)));').status,'unresolved');
+    assert.equal(witness('CREATE TABLE public.a (x int, CHECK (fn(x)));').reason,'unsupported-predicate-function');
+    assert.equal(witness('CREATE TABLE public.a (x int, CHECK (x>missing));').reason,'unknown-same-statement-column');
+    assert.deepEqual(refs('CREATE TABLE public.a (x int, CHECK (x>missing));'),[]);
+    assert.equal(witness('CREATE TABLE public.a (x int, x int, CHECK (x>0));').reason,'ambiguous-same-statement-column');
+    assert.equal(witness('CREATE TABLE a (x int, CHECK (x>0));').reason,'unqualified-table');
+    assert.equal(witness('CREATE TABLE public.a (x int); ALTER TABLE public.a ADD CHECK (x>0);').reason,'alter-history-not-proven');
+    const hist=predicate('CREATE TABLE public.a (x int, CHECK (x>0)); ALTER TABLE public.a DROP COLUMN x; ALTER TABLE public.a ADD COLUMN x text;');
+    assert.equal(hist.rows[0].references[0].declarationClauseIndex,0);
+    const repeatedCreate=predicate('CREATE TABLE public.a (x int, CHECK(x>0)); CREATE TABLE public.a (y int, CHECK(x>0));');
+    assert.equal(repeatedCreate.rows[0].status,'same-create-source-witnesses');
+    assert.equal(repeatedCreate.rows[1].reason,'unknown-same-statement-column');
+    assert.notEqual(repeatedCreate.rows[0].statementOrdinal,repeatedCreate.rows[1].statementOrdinal);
+    assert.equal(witness('CREATE TABLE public.a (x int, "y" int, CHECK(x>0));').reason,'partial-same-statement-columns');
+    assert.equal(witness('CREATE TABLE public.a (x int, CHECK (x > '+('('.repeat(70))+'1'+(')'.repeat(70))+'));').reason,'predicate-budget');
+    assert.equal(predicate('CREATE TABLE public.a (x int CHECK(x>0)); ALTER TABLE public.a VALIDATE CONSTRAINT c;').rows.length,1);
+    assert.equal(build([f(1,'CREATE TABLE public.a (x int CHECK(x>0));','rollback/')]).checkInventory.predicateColumnEvidence.rows.length,0);
+    assert.equal(build([f(1,example),f(1,example)]).checkInventory.predicateColumnEvidence.status,'partial-source-witnesses');
     const c=inv("CREATE TABLE public.a (x int CHECK (x>0), y text DEFAULT 'check (false)', CONSTRAINT c CHECK ((x+1)>0));");
     assert.equal(c.rows.length,2);
     assert.equal(c.rows[0].column,'x');
