@@ -221,6 +221,71 @@ export function explicitNamedChecksInStatement(text,startLine) {
   return out;
 }
 
+// Source CHECK declaration inventory. No generated names, schema inference or database validation state.
+// VALIDATE CONSTRAINT is an independent named operation; it need not refer to a CHECK constraint.
+export function explicitCheckInventoryInStatement(text,startLine) {
+  const pattern='(?:'+ident+'\\.)?'+ident;
+  const create=new RegExp('^create\\s+table\\s+(?:if\\s+not\\s+exists\\s+)?('+pattern+')\\s*\\(','i').exec(text);
+  const alter=new RegExp('^alter\\s+table\\s+(?:if\\s+exists\\s+)?(?:only\\s+)?('+pattern+')\\s+','i').exec(text);
+  const head=create??alter,rows=[],issues=[];
+  if(!head){
+    if(/^(?:create\s+(?:(?:temporary|temp|unlogged)\s+)?table|alter\s+table)\b/i.test(text)&&/\b(?:check|validate\s+constraint)\b/i.test(text))
+      issues.push({line:startLine,reason:'unsupported-check-table-header'});
+    return {rows,issues};
+  }
+  const [schema,table]=head[1].includes('.')?head[1].toLowerCase().split('.'):[null,head[1].toLowerCase()];
+  const sourceIdentity=schema?schema+'.'+table:null;
+  const tail=text.slice(head[0].length);
+  let parts;
+  if(create){const l=lexSqlTopLevel(tail);if(l?.close>=0)parts=splitSqlParts(tail.slice(0,l.close),head[0].length);}
+  else parts=splitSqlParts(tail,head[0].length);
+  if(!parts)return {rows,issues:[{line:startLine,reason:'unsupported-check-table-list'}]};
+  const lineAt=offset=>startLine+(text.slice(0,offset).match(/\n/g)||[]).length;
+  for(const [clauseIndex,part] of parts.entries()){
+    const l=lexSqlTopLevel(part.text),base={schema,table,sourceIdentity,clauseIndex};
+    if(!l||l.close!==-1){issues.push({line:lineAt(part.offset),reason:'unsupported-check-clause'});continue;}
+    const issue=(w,reason)=>issues.push({...base,line:lineAt(part.offset+(w?.at??0)),reason});
+    const validate=alter&&new RegExp('^validate\\s+constraint\\s+('+ident+')$','i').exec(part.text);
+    if(validate){rows.push({...base,kind:'validate-constraint',constraintName:validate[1].toLowerCase(),line:lineAt(part.offset),constraintType:'not-verified'});continue;}
+    if(alter&&/^validate\s+constraint\b/i.test(part.text)){issue(null,'unsupported-validate-constraint');continue;}
+    let checkIndex=0;
+    for(const [i,w] of l.words.entries()){
+      if(w.text!=='check')continue;
+      const after=part.text.slice(w.end),open=/^\s*\(/.exec(after);
+      if(!open)continue;
+      const named=l.words[i-2]?.text==='constraint'&&new RegExp('^'+ident+'$','i').test(l.words[i-1]?.text??'');
+      const name=named?l.words[i-1].text:null;
+      if(!named&&l.words[i-1]?.text==='constraint'){issue(w,'unsupported-check-name');continue;}
+      const at=named?l.words[i-2].at:w.at,rawPrefix=part.text.slice(0,at).trim();
+      if(named&&!new RegExp('^constraint\\s+'+ident+'\\s+check$','i').test(part.text.slice(at,w.end))){issue(w,'unsupported-check-name');continue;}
+      let prefix=rawPrefix;
+      if(alter){if(!/^add(?:\s|$)/i.test(prefix)){issue(w,'unsupported-alter-check');continue;}
+        prefix=prefix.replace(/^add(?:\s+|$)/i,'');}
+      let column=null;
+      if(prefix){
+        if(alter)prefix=prefix.replace(/^column\s+(?:if\s+not\s+exists\s+)?/i,'');
+        const col=new RegExp('^('+ident+')\\s+('+pattern+')(?:\\s|\\(|\\[|$)','i').exec(prefix);
+        if(!col||reservedTableParts.has(col[1].toLowerCase())||reservedTableParts.has(col[2].toLowerCase())||
+           /\b(?:default|collate|with|as)\s*$/i.test(prefix)||!/[\w\'\")\]]$/.test(prefix)){issue(w,'unsupported-check-column');continue;}
+        column=col[1].toLowerCase();
+      }
+      const predicate=after.slice(open[0].length),balanced=lexSqlTopLevel(predicate);
+      if(!balanced||balanced.close<0||!predicate.slice(0,balanced.close).trim()){issue(w,'unsupported-check-predicate');continue;}
+      let rest=predicate.slice(balanced.close+1).trim(),noInherit=false,notValid=false;
+      if(/^no\s+inherit(?:\s|$)/i.test(rest)){noInherit=true;rest=rest.replace(/^no\s+inherit\s*/i,'');}
+      if(/^not\s+valid(?:\s|$)/i.test(rest)){notValid=true;rest=rest.replace(/^not\s+valid\s*/i,'');}
+      // A column may have subsequent ordinary column clauses. Unknown suffixes are explicit diagnostics.
+      if((notValid&&(!alter||column!==null))||rest&&(!column||! /^(?:constraint\s|check\s*\(|not\s+null\b|null\b|unique\b|primary\s+key\b|references\s|default\s|collate\s)/i.test(rest))){
+        issue(w,'unsupported-check-suffix');continue;
+      }
+      rows.push({...base,kind:'check-declaration',constraintName:name,column,form:create?'create-table':'alter-table',
+        line:lineAt(part.offset+w.at),checkIndex:checkIndex++,notValid,noInherit,
+        predicateDigest:createHash('sha256').update(predicate.slice(0,balanced.close),'utf8').digest('hex')});
+    }
+  }
+  return {rows,issues};
+}
+
 // Describe both endpoints independently without choosing between schemas or claiming live DDL.
 export function describeForeignKeyEndpoint(identity,tableDeclarations,validEvidence) {
   if(typeof identity!=='string'||!new RegExp('^'+qid+'$','i').test(identity)||!Array.isArray(tableDeclarations))
@@ -398,7 +463,7 @@ export function buildExplicitRoutineLineage(files, bootstrapFiles=[]) {
   let declarationCount=0,triggerDeclarationCount=0;
   const triggerGroups=new Map(),triggerIssues=[],triggerRollback=[],tableDeclarations=[],tableIssues=[];
   const fkDeclarations=[],fkDrops=[],fkIssues=[],fkRollback=[],fkHistories=new Map();
-  const namedChecks=[],dropStatementOrdinals=new Map();let statementOrdinal=0;
+  const namedChecks=[],dropStatementOrdinals=new Map(),checkRows=[],checkIssues=[];let statementOrdinal=0;
   for(const f of ordered) {
     const stmts=scanStatements(f.code);
     if(stmts===null){issues.push({path:f.path,rollback:f.rollback,reason:'unterminated-sql-lexical-state'});continue;}
@@ -412,6 +477,11 @@ export function buildExplicitRoutineLineage(files, bootstrapFiles=[]) {
         const tab=/^create\s+(?:(?:temporary|temp|unlogged)\s+)?table\s+(?:if\s+not\s+exists\s+)?(?:([a-z_][a-z0-9_]*)\.)?([a-z_][a-z0-9_]*)\s*\(/i.exec(t);
         if(!tab)tableIssues.push({...e,reason:'unsupported-table-declaration'});
         else tableDeclarations.push({...e,schema:tab[1]?.toLowerCase()??null,name:tab[2].toLowerCase()});
+      }
+      if(!f.rollback){
+        const check=explicitCheckInventoryInStatement(t,stmt.startLine);
+        for(const row of check.rows)checkRows.push({path:f.path,blob:f.blob,...row,statementOrdinal});
+        for(const issue of check.issues)checkIssues.push({path:f.path,blob:f.blob,...issue,statementOrdinal});
       }
       if(/^(?:create\s+table|alter\s+table)\b/i.test(t)){
         const fk=explicitForeignKeysInStatement(t,stmt.startLine);
@@ -495,10 +565,13 @@ export function buildExplicitRoutineLineage(files, bootstrapFiles=[]) {
     declarations:fkDeclarations,named,unnamedDeclarationCount:fkDeclarations.filter(x=>!x.constraintName).length,
     unmatchedConstraintDrops,checkDropEvidence,rollback:fkRollback,issues:fkIssues,
     tableDeclarations,tableIssues};
+  const checkInventory={scope:'explicit-active-migration-check-declarations-and-validate-operations-only',databaseState:'not-verified',
+    coverageComplete:false,status:explicitOrderComparable&&!checkIssues.length?'source-witnesses-only':'partial-source-witnesses',
+    rows:checkRows,issues:checkIssues};
   const columnLineage=buildExplicitColumnLineage(ordered,bootstrapFiles,explicitOrderComparable);
   const rlsLineage=buildExplicitRlsInventory([...files.map(f=>({...f,origin:f.path.includes('/rollback/')?'rollback':'standard-migration'})),
     ...bootstrapFiles.map(f=>({...f,origin:f.path.includes('/git-only-sql/')?'git-only-bootstrap':'empty-db-bootstrap'}))]);
-  return {scope:'explicit-top-level-only',databaseState:'not-verified',explicitOrderComparable,triggerLineage,foreignKeyLineage,columnLineage,rlsLineage,activeMigrations:files.filter(f=>/^supabase\/migrations\/[^/]+\.sql$/.test(f.path)).length,readableActiveMigrations:ordered.filter(f=>!f.rollback).length,declarationCount,routines,rollback,opaqueStatements:opaque,issues};
+  return {scope:'explicit-top-level-only',databaseState:'not-verified',explicitOrderComparable,triggerLineage,foreignKeyLineage,columnLineage,rlsLineage,checkInventory,activeMigrations:files.filter(f=>/^supabase\/migrations\/[^/]+\.sql$/.test(f.path)).length,readableActiveMigrations:ordered.filter(f=>!f.rollback).length,declarationCount,routines,rollback,opaqueStatements:opaque,issues};
 }
 
 const rlsTable='(?:('+ident+')\\.)?('+ident+')',rlsDigest=t=>createHash('sha256').update(t.trim(),'utf8').digest('hex');
@@ -948,6 +1021,44 @@ export function selfTestSqlLineage(assert) {
     const exact=build([f(1,d+'; '+a+';')]).foreignKeyLineage;
     assert.equal(exact.unmatchedConstraintDrops.length,1);
     assert.equal(exact.checkDropEvidence.rows.length,1);
+  }
+  {
+    const inv=sql=>build([f(1,sql)]).checkInventory;
+    const c=inv("CREATE TABLE public.a (x int CHECK (x>0), y text DEFAULT 'check (false)', CONSTRAINT c CHECK ((x+1)>0));");
+    assert.equal(c.rows.length,2);
+    assert.equal(c.rows[0].column,'x');
+    assert.equal(c.rows[0].constraintName,null);
+    assert.equal(c.rows[1].constraintName,'c');
+    assert.equal(c.rows[1].column,null);
+    assert.equal(c.rows[0].sourceIdentity,'public.a');
+    assert.equal(c.coverageComplete,false);
+    assert.equal(c.databaseState,'not-verified');
+    const u=inv('CREATE TABLE a (x int CONSTRAINT c CHECK(x>0) CHECK(x<10));');
+    assert.equal(u.rows.length,2);
+    assert.equal(u.rows[0].sourceIdentity,null);
+    assert.equal(u.rows[0].schema,null);
+    assert.equal(u.rows[1].checkIndex,1);
+    assert.equal(u.rows[1].column,'x');
+    const m=inv('ALTER TABLE public.a ADD CONSTRAINT c CHECK (x>0) NOT VALID,\n VALIDATE CONSTRAINT c, ADD COLUMN z int CHECK(z>0);');
+    assert.equal(m.rows.length,3);
+    assert.equal(m.rows[0].notValid,true);
+    assert.equal(m.rows[1].kind,'validate-constraint');
+    assert.equal(m.rows[1].constraintType,'not-verified');
+    assert.equal(m.rows[1].line,2);
+    assert.equal(m.rows[2].column,'z');
+    const normal=inv('ALTER TABLE public.a ADD CONSTRAINT c CHECK (x>0);');
+    assert.equal(normal.rows[0].notValid,false);
+    assert.equal(normal.rows[0].predicateDigest,m.rows[0].predicateDigest);
+    assert.equal(inv('ALTER TABLE public.a ADD CHECK (x>0) NO INHERIT;').rows[0].noInherit,true);
+    assert.equal(inv("DO $$ BEGIN EXECUTE 'ALTER TABLE public.a ADD CHECK(x>0)'; END $$;").rows.length,0);
+    assert.equal(inv("CREATE POLICY c ON public.a WITH CHECK (x>0);").rows.length,0);
+    assert.equal(inv("CREATE TABLE public.a (x text DEFAULT 'CHECK(x>0)');").rows.length,0);
+    assert.equal(inv('CREATE TABLE "a" (x int CHECK(x>0));').issues[0].reason,'unsupported-check-table-header');
+    assert.equal(inv('CREATE TABLE public.a (x int CONSTRAINT "c" CHECK(x>0));').issues[0].reason,'unsupported-check-name');
+    assert.equal(inv('ALTER TABLE public.a ADD CHECK (x>0) unexpected;').status,'partial-source-witnesses');
+    assert.equal(inv('ALTER TABLE public.a VALIDATE CONSTRAINT "c";').issues[0].reason,'unsupported-validate-constraint');
+    assert.equal(build([f(1,'CREATE TABLE public.a (x int CHECK(x>0));','rollback/')]).checkInventory.rows.length,0);
+    assert.equal(build([f(1,'CREATE TABLE public.a (x int CHECK(x>0));'),f(1,'CREATE TABLE public.b (x int CHECK(x>0));')]).checkInventory.status,'partial-source-witnesses');
   }
   const trigger="CREATE TRIGGER trg BEFORE INSERT OR UPDATE OF state, status ON public.jobs FOR EACH ROW EXECUTE FUNCTION private.guard()";
   const guard="CREATE FUNCTION private.guard() RETURNS trigger AS $$ BEGIN RETURN NEW; END $$ LANGUAGE plpgsql;";
