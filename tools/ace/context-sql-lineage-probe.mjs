@@ -232,7 +232,7 @@ function checkPredicateColumnReferences(predicate, declarations, lineAt) {
   for(let at=0;at<predicate.length;){
     const tail=predicate.slice(at),space=/^\s+/.exec(tail);
     if(space){at+=space[0].length;continue;}
-    const m=/^(?:'(?:[^'\\]|'')*'|(?:\d+(?:\.\d+)?)(?:[eE][+-]?\d+)?|[a-z_][a-z0-9_]*|<=|>=|<>|!=|[(),+*/%<>=-])/i.exec(tail);
+    const m=/^(?:'(?:[^'\\]|'')*'|(?:\d+(?:\.\d+)?)(?:[eE][+-]?\d+)?|[a-z_][a-z0-9_]*|<=|>=|<>|!=|[(),+*/%<>=~-])/i.exec(tail);
     if(!m)return unknown('unsupported-predicate-token');
     const raw=m[0],value=raw.toLowerCase(),kind=raw[0]==="'"?'string':/^\d/.test(raw)?'number':/^[a-z_]/i.test(raw)?'word':'symbol';
     tokens.push({value,kind,at});at+=raw.length;
@@ -268,7 +268,7 @@ function checkPredicateColumnReferences(predicate, declarations, lineAt) {
   const sum=()=>{product();while(['+','-'].includes(peek())){i++;product();}};
   const compare=()=>{
     sum();
-    if(['=','<>','!=','<','>','<=','>='].includes(peek())){i++;sum();return;}
+    if(['=','<>','!=','<','>','<=','>=','~'].includes(peek())){i++;sum();return;}
     if(take('is')){take('not');if(!['null','true','false'].includes(peek()))throw Error(reason);i++;return;}
     const neg=take('not');
     if(take('between')){sum();need('and');sum();return;}
@@ -1107,6 +1107,15 @@ export function selfTestSqlLineage(assert) {
     assert.deepEqual(refs('CREATE TABLE public.a (x int, y int, CHECK (x NOT BETWEEN 1 AND 10 OR y IS NOT NULL));'),['x','y']);
     assert.deepEqual(refs('CREATE TABLE public.a (x int, CHECK ((x + 1e3) > 0));'),['x']);
     assert.deepEqual(refs('CREATE TABLE public.a (x int, CHECK (true));'),[]);
+    // The simple PostgreSQL regex operator is a lexical witness only; no regex evaluation.
+    const regexCheck=expr=>'CREATE TABLE public.a (x text, y text, CHECK ('+expr+'));';
+    assert.deepEqual(refs(regexCheck("x ~ '^[y]$'")),['x']);
+    assert.deepEqual(refs(regexCheck('x ~ y')),['x','y']);
+    assert.deepEqual(refs(regexCheck("x = '~y'")),['x']);
+    for(const expr of ['x ~ missing',"x ~* 'a'","x !~ 'a'","x !~* 'a'","x ~ 'a' AND y::text = 'b'"]){
+      assert.equal(witness(regexCheck(expr)).status,'unresolved');
+      assert.deepEqual(refs(regexCheck(expr)),[]);
+    }
     assert.equal(witness('CREATE TABLE public.a (x int, CHECK (x::int > 0));').status,'unresolved');
     assert.equal(witness('CREATE TABLE public.a (x int, CHECK (private.fn(x)));').status,'unresolved');
     assert.equal(witness('CREATE TABLE public.a (x int, CHECK (fn(x)));').reason,'unsupported-predicate-function');
