@@ -1174,6 +1174,10 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
     ...inventoryOrder.map(row=>({kind:'check-inventory-order-change',row})),
     ...predicateLost.map(row=>({kind:'check-predicate-column-loss',row})),...predicateAdded.map(row=>({kind:'check-predicate-column-addition',row}))];
   const selectedSqlDeclRows=[];
+  const sqlEvidenceKinds=['declaration','graph-link','check-drop-witness-loss','check-drop-witness-addition',
+    'check-inventory-loss','check-inventory-addition','check-inventory-order-change','check-predicate-column-loss','check-predicate-column-addition'];
+  const sqlEvidenceGroupCounts=(all,selected=[])=>Object.fromEntries(sqlEvidenceKinds.map(k=>[k,
+    all.filter(e=>e.kind===k).length-selected.filter(e=>e.kind===k).length]));
   const columnEvidence=relevantColumnEvidence(catalog,diffByPath,targetModule),selectedColumnRows=[];
   const columnComparison=contractComparison?.columnComparison??null;
   const columnComparisonRows=columnComparison?.status==='comparable'?columnComparison.contracts:[];
@@ -1302,6 +1306,8 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
           lostWitnessVariants:predicateLost.reduce((n,r)=>n+r.count,0),addedWitnessVariants:predicateAdded.reduce((n,r)=>n+r.count,0),
           omittedEvidenceCount:predicateLost.length+predicateAdded.length-selectedSqlDeclRows.filter(x=>x.kind.startsWith('check-predicate-column-')).length,
         }}:{}),
+        evidenceGroupCounts:sqlEvidenceGroupCounts(sqlDeclEvidenceRows),
+        omittedEvidenceGroupCounts:sqlEvidenceGroupCounts(sqlDeclEvidenceRows,selectedSqlDeclRows),
         omittedEvidenceCount:sqlDeclEvidenceRows.length-selectedSqlDeclRows.length,evidence:selectedSqlDeclRows,
       }}:{}),
       ...(harnessComparison ? {harnessComparison:{
@@ -1664,11 +1670,14 @@ function selfTest() {
     const cc={status:'comparable',contracts:[],sqlDeclarationComparison:{status:'comparable',reason:null,declarations:[],graphLinks:[],checks:checkDropTest}};
     const run=budget=>planChange({baseSha,headSha,catalog:validShell,diffEntries:[],budget,contractComparison:cc});
     const full=run(65536),counts=full.manifest.sqlDeclarationComparison.checkDropComparison;
+    assert.ok(full.manifest.sqlDeclarationComparison.evidenceGroupCounts['check-drop-witness-loss']>0);
+    assert.equal(full.manifest.sqlDeclarationComparison.omittedEvidenceGroupCounts['check-drop-witness-loss'],0);
     assert.equal(counts.lostVariants,1);assert.equal(counts.addedVariants,1);assert.equal(counts.omittedEvidenceCount,0);
     const floor=run(1024);assert.equal(floor.exitCode,2);
     const tight=run(floor.manifest.minimumBytes);
     assert.equal(tight.exitCode,0);assert.equal(tight.manifest.sqlDeclarationComparison.checkDropComparison.lostVariants,1);
     assert.ok(tight.manifest.sqlDeclarationComparison.checkDropComparison.omittedEvidenceCount>0);assert.ok(tight.manifest.degraded);
+    assert.deepEqual(tight.manifest.sqlDeclarationComparison.omittedEvidenceGroupCounts,full.manifest.sqlDeclarationComparison.evidenceGroupCounts);
     const invalid=planChange({baseSha,headSha,catalog:validShell,diffEntries:[],budget:65536,contractComparison:{...cc,sqlDeclarationComparison:{...cc.sqlDeclarationComparison,checks:{status:'incomparable',reason:'missing-check-drop-ledger',lost:[],added:[]}}}});
     assert.equal(invalid.manifest.sqlDeclarationComparison.checkDropComparison.status,'incomparable');assert.ok(invalid.manifest.degraded);
   }
@@ -1676,12 +1685,15 @@ function selfTest() {
     const cc={status:'comparable',contracts:[],sqlDeclarationComparison:{status:'comparable',reason:null,declarations:[],graphLinks:[],checkInventory:checkInventoryTest}};
     const run=budget=>planChange({baseSha,headSha,catalog:validShell,diffEntries:[],budget,contractComparison:cc});
     const full=run(65536),counts=full.manifest.sqlDeclarationComparison.checkInventoryComparison;
+    assert.ok(full.manifest.sqlDeclarationComparison.evidenceGroupCounts['check-inventory-loss']>0);
+    assert.equal(full.manifest.sqlDeclarationComparison.omittedEvidenceGroupCounts['check-inventory-loss'],0);
     assert.equal(counts.lostDeclarations,1);assert.equal(counts.addedDeclarations,1);
     assert.equal(counts.omittedEvidenceCount,0);
     const floor=run(1024);assert.equal(floor.exitCode,2);
     const tight=run(floor.manifest.minimumBytes);
     assert.equal(tight.exitCode,0);assert.equal(tight.manifest.sqlDeclarationComparison.checkInventoryComparison.lostDeclarations,1);
     assert.ok(tight.manifest.sqlDeclarationComparison.checkInventoryComparison.omittedEvidenceCount>0);assert.ok(tight.manifest.degraded);
+    assert.deepEqual(tight.manifest.sqlDeclarationComparison.omittedEvidenceGroupCounts,full.manifest.sqlDeclarationComparison.evidenceGroupCounts);
     const invalid=planChange({baseSha,headSha,catalog:validShell,diffEntries:[],budget:65536,contractComparison:{...cc,sqlDeclarationComparison:{...cc.sqlDeclarationComparison,checkInventory:{status:'incomparable',reason:'missing-check-inventory',lost:[],added:[],orderChanges:[]}}}});
     assert.equal(invalid.manifest.sqlDeclarationComparison.checkInventoryComparison.status,'incomparable');assert.ok(invalid.manifest.degraded);
   }
@@ -1689,11 +1701,14 @@ function selfTest() {
     const cc={status:'comparable',contracts:[],sqlDeclarationComparison:{status:'comparable',reason:null,declarations:[],graphLinks:[],predicateColumns:predicateColumnTest}};
     const run=budget=>planChange({baseSha,headSha,catalog:validShell,diffEntries:[],budget,contractComparison:cc});
     const full=run(65536),counts=full.manifest.sqlDeclarationComparison.checkPredicateColumnComparison;
+    assert.ok(full.manifest.sqlDeclarationComparison.evidenceGroupCounts['check-predicate-column-loss']>0);
+    assert.equal(full.manifest.sqlDeclarationComparison.omittedEvidenceGroupCounts['check-predicate-column-loss'],0);
     assert.equal(counts.lostWitnessVariants,1);assert.equal(counts.addedWitnessVariants,1);assert.equal(counts.omittedEvidenceCount,0);
     const floor=run(1024);assert.equal(floor.exitCode,2);
     const tight=run(floor.manifest.minimumBytes);assert.equal(tight.exitCode,0);
     assert.equal(tight.manifest.sqlDeclarationComparison.checkPredicateColumnComparison.lostWitnessVariants,1);
     assert.ok(tight.manifest.sqlDeclarationComparison.checkPredicateColumnComparison.omittedEvidenceCount>0);assert.ok(tight.manifest.degraded);
+    assert.deepEqual(tight.manifest.sqlDeclarationComparison.omittedEvidenceGroupCounts,full.manifest.sqlDeclarationComparison.evidenceGroupCounts);
     const invalid=planChange({baseSha,headSha,catalog:validShell,diffEntries:[],budget:65536,contractComparison:{...cc,sqlDeclarationComparison:{...cc.sqlDeclarationComparison,predicateColumns:{status:'incomparable',reason:'missing-predicate-column-ledger',lost:[],added:[]}}}});
     assert.equal(invalid.manifest.sqlDeclarationComparison.checkPredicateColumnComparison.status,'incomparable');assert.ok(invalid.manifest.degraded);
   }

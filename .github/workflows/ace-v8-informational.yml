@@ -411,25 +411,100 @@ jobs:
           }
           const sd=m.sqlDeclarationComparison;
           lines.push('', '### ACE v8: comparación de relaciones declaradas SQL');
-          if(!sd||sd.status!=='comparable'){
-            lines.push('- No comparable; no se puede afirmar que se conservan todas las declaraciones.');
-            process.stderr.write('::warning::ACE SQL declaration comparison unavailable or incomparable.\n');
+          if(!sd){
+            lines.push('- No disponible; no se puede afirmar que se conservan todas las declaraciones.');
+            process.stderr.write('::warning::ACE SQL declaration comparison unavailable.\n');
           } else {
-            for(const k of ['reducedDeclarationGroups','lostDeclarations','reducedGraphLinkGroups','lostGraphLinks','omittedEvidenceCount'])assert.ok(Number.isSafeInteger(sd[k])&&sd[k]>=0);
-            assert.ok(Array.isArray(sd.evidence)&&sd.evidence.length+sd.omittedEvidenceCount===sd.reducedDeclarationGroups+sd.reducedGraphLinkGroups);
-            lines.push('- Declaraciones estáticas reducidas: '+sd.lostDeclarations+' en '+sd.reducedDeclarationGroups+' grupos.',
-              '- Relaciones del grafo reducidas: '+sd.lostGraphLinks+' en '+sd.reducedGraphLinkGroups+' grupos.',
-              '- Evidencias omitidas por presupuesto: '+sd.omittedEvidenceCount+' (no implica estado real de BD).');
-            if(sd.reducedDeclarationGroups>0)process.stderr.write('::warning::ACE SQL declarations have reduced static evidence.\n');
-            if(sd.reducedGraphLinkGroups>0)process.stderr.write('::warning::ACE SQL declaration graph links have reduced static evidence.\n');
-            if(sd.omittedEvidenceCount>0)process.stderr.write('::warning::ACE SQL declaration comparison evidence omitted by budget.\n');
-            const safe=v=>typeof v==='string'&&/^[A-Za-z0-9 ._:/#()-]+$/.test(v)?v:'[identificador omitido]';
-            for(const e of sd.evidence){
-              assert.ok(e&&e.row&&['declaration','graph-link'].includes(e.kind)&&Number.isSafeInteger(e.row.reduction)&&e.row.reduction>0);
-              lines.push('  - `'+safe(e.row.subject)+'` → `'+safe(e.row.target)+'`: '+safe(e.kind)+'; '+e.row.reduction+' menos.');
+            const kinds=['declaration','graph-link','check-drop-witness-loss','check-drop-witness-addition','check-inventory-loss','check-inventory-addition','check-inventory-order-change','check-predicate-column-loss','check-predicate-column-addition'];
+            const nat=n=>Number.isSafeInteger(n)&&n>=0, pos=n=>nat(n)&&n>0, sum=a=>a.reduce((n,x)=>{assert.ok(nat(x)&&nat(n+x));return n+x},0);
+            const insist=(o,keys)=>{assert.ok(o&&typeof o==='object'&&!Array.isArray(o));assert.deepEqual(Object.keys(o).sort(),[...keys].sort());for(const k of keys)assert.ok(nat(o[k]),k)};
+            const variant=(r,side,countKey)=>{assert.ok(nat(r.baseCount)&&nat(r.headCount)&&pos(r[countKey]));assert.equal(r[countKey],side==='loss'?r.baseCount-r.headCount:r.headCount-r.baseCount)};
+            function validateReport(sd){
+              assert.ok(sd&&['comparable','incomparable'].includes(sd.status));
+              const all=sd.evidenceGroupCounts,omit=sd.omittedEvidenceGroupCounts;
+              insist(all,kinds);insist(omit,kinds);
+              assert.ok(Array.isArray(sd.evidence)&&nat(sd.omittedEvidenceCount));
+              const selected=Object.fromEntries(kinds.map(k=>[k,[]]));
+              for(const e of sd.evidence){
+                assert.ok(e&&Object.hasOwn(selected,e.kind)&&e.row&&typeof e.row==='object'&&!Array.isArray(e.row));
+                const r=e.row;
+                if(e.kind==='declaration'||e.kind==='graph-link')variant(r,'loss','reduction');
+                else if(e.kind==='check-inventory-order-change')assert.ok(Array.isArray(r.baseEvidence)&&Array.isArray(r.headEvidence)&&r.baseEvidence.length>1&&r.baseEvidence.length===r.headEvidence.length);
+                else {
+                  variant(r,e.kind.endsWith('-loss')?'loss':'addition','count');
+                  if(e.kind.startsWith('check-inventory-'))assert.ok(['check-declaration','validate-constraint'].includes(r.kind));
+                }
+                selected[e.kind].push(r);
+              }
+              for(const k of kinds)assert.equal(selected[k].length+omit[k],all[k],k);
+              assert.equal(sum(Object.values(omit)),sd.omittedEvidenceCount);
+              assert.equal(sum(Object.values(all)),sd.evidence.length+sd.omittedEvidenceCount);
+              const occ=(k,field,total,filtered=null)=>{
+                assert.ok(nat(total));const rows=selected[k].filter(r=>!filtered||r.kind===filtered);
+                const included=sum(rows.map(r=>r[field]));assert.ok(included<=total);
+                if(!filtered)assert.ok(total>=included+omit[k]);
+                if(omit[k]===0)assert.equal(included,total);
+              };
+              assert.equal(all.declaration,sd.reducedDeclarationGroups);assert.equal(all['graph-link'],sd.reducedGraphLinkGroups);
+              occ('declaration','reduction',sd.lostDeclarations);occ('graph-link','reduction',sd.lostGraphLinks);
+              assert.ok(sd.lostDeclarations>=all.declaration&&sd.lostGraphLinks>=all['graph-link']);
+              if(sd.status!=='comparable')assert.equal(sum([all.declaration,all['graph-link'],sd.lostDeclarations,sd.lostGraphLinks]),0);
+              const report={parent:sd.status,groups:sum(Object.values(all)),omitted:sd.omittedEvidenceCount,children:{}};
+              const family=(name,ks,counts,visit)=>{
+                const v=sd[name],status=v?.status??'unavailable';assert.ok(['comparable','incomparable','unavailable'].includes(status));
+                if(v){assert.ok(nat(v.omittedEvidenceCount));assert.equal(v.omittedEvidenceCount,sum(ks.map(k=>omit[k])));for(const field of counts)assert.ok(nat(v[field]),field)}
+                if(status!=='comparable'){
+                  assert.equal(sum(ks.map(k=>all[k])),0);
+                  if(v)assert.equal(sum(counts.map(k=>v[k])),0);
+                }else visit(v);
+                report.children[name]={status,groups:sum(ks.map(k=>all[k])),omitted:sum(ks.map(k=>omit[k]))};
+              };
+              family('checkDropComparison',kinds.slice(2,4),['lostVariants','addedVariants'],v=>{
+                occ(kinds[2],'count',v.lostVariants);occ(kinds[3],'count',v.addedVariants);
+                assert.ok(v.lostVariants>=all[kinds[2]]&&v.addedVariants>=all[kinds[3]]);
+              });
+              family('checkInventoryComparison',kinds.slice(4,7),['lostDeclarations','addedDeclarations','lostValidationOperations','addedValidationOperations','changedNamedSourceOrder'],v=>{
+                for(const [k,d,val] of [[kinds[4],v.lostDeclarations,v.lostValidationOperations],[kinds[5],v.addedDeclarations,v.addedValidationOperations]]){
+                  occ(k,'count',d,'check-declaration');occ(k,'count',val,'validate-constraint');assert.ok(sum([d,val])>=sum(selected[k].map(r=>r.count))+omit[k]);
+                }
+                assert.equal(v.changedNamedSourceOrder,all[kinds[6]]);
+              });
+              family('checkPredicateColumnComparison',kinds.slice(7,9),['lostWitnessVariants','addedWitnessVariants'],v=>{
+                occ(kinds[7],'count',v.lostWitnessVariants);occ(kinds[8],'count',v.addedWitnessVariants);
+                assert.ok(v.lostWitnessVariants>=all[kinds[7]]&&v.addedWitnessVariants>=all[kinds[8]]);
+              });
+              return report;
             }
+            const report=validateReport(sd);
+            if(sd.status!=='comparable'){
+              lines.push('- Declaraciones/FK: no comparable; no se puede afirmar su conservación.');
+              process.stderr.write('::warning::ACE SQL declaration comparison incomparable.\n');
+            } else {
+              lines.push('- Declaraciones estáticas reducidas: '+sd.lostDeclarations+' en '+sd.reducedDeclarationGroups+' grupos.',
+                '- Relaciones del grafo reducidas: '+sd.lostGraphLinks+' en '+sd.reducedGraphLinkGroups+' grupos.');
+              if(sd.reducedDeclarationGroups>0)process.stderr.write('::warning::ACE SQL declarations have reduced static evidence.\n');
+              if(sd.reducedGraphLinkGroups>0)process.stderr.write('::warning::ACE SQL declaration graph links have reduced static evidence.\n');
+              const safe=v=>typeof v==='string'&&/^[A-Za-z0-9 ._:/#()-]+$/.test(v)?v:'[identificador omitido]';
+              for(const e of sd.evidence.filter(e=>e.kind==='declaration'||e.kind==='graph-link')){
+                lines.push('  - `'+safe(e.row.subject)+'` → `'+safe(e.row.target)+'`: '+safe(e.kind)+'; '+e.row.reduction+' menos.');
+              }
+            }
+            const descriptions={
+              checkDropComparison:['CHECK: testigos de DROP',[['lostVariants','variantes menos'],['addedVariants','variantes nuevas']]],
+              checkInventoryComparison:['CHECK: inventario',[['lostDeclarations','declaraciones menos'],['addedDeclarations','declaraciones nuevas'],['lostValidationOperations','validaciones menos'],['addedValidationOperations','validaciones nuevas'],['changedNamedSourceOrder','cambios de orden']]],
+              checkPredicateColumnComparison:['CHECK: vínculos predicado-columna', [['lostWitnessVariants','variantes menos'],['addedWitnessVariants','variantes nuevas']]],
+            };
+            for(const [name,[label,fields]] of Object.entries(descriptions)){
+              const child=report.children[name],v=sd[name];
+              const detail=child.status==='comparable'?fields.map(([key,label])=>v[key]+' '+label).join('; '):'no comparable o no disponible; no se puede concluir conservación';
+              lines.push('- '+label+': '+detail+'; grupos '+child.groups+'; omitidos '+child.omitted+'.');
+              if(child.status!=='comparable'||child.groups>0)process.stderr.write('::warning::ACE '+name+' needs review.\n');
+              process.stderr.write('ACE '+name+' counts: '+JSON.stringify({...child,...(v?Object.fromEntries(fields.map(([key])=>[key,v[key]])):{})})+'\n');
+            }
+            lines.push('- Evidencias omitidas por presupuesto: '+sd.omittedEvidenceCount+' de '+report.groups+' grupos (evidencia de código; no implica estado real de BD).');
+            if(sd.omittedEvidenceCount>0)process.stderr.write('::warning::ACE SQL declaration comparison evidence omitted by budget.\n');
             process.stderr.write('ACE SQL declaration comparison counts: '+JSON.stringify({status:sd.status,reducedDeclarations:sd.reducedDeclarationGroups,
-              lostDeclarations:sd.lostDeclarations,reducedGraphLinks:sd.reducedGraphLinkGroups,lostGraphLinks:sd.lostGraphLinks,omitted:sd.omittedEvidenceCount})+'\n');
+              lostDeclarations:sd.lostDeclarations,reducedGraphLinks:sd.reducedGraphLinkGroups,lostGraphLinks:sd.lostGraphLinks,omitted:sd.omittedEvidenceCount,groups:report.groups})+'\n');
           }
           const ac=m.accessGuardComparison;
           lines.push('', '### ACE v8: comparación de testigos estáticos de control de acceso');
