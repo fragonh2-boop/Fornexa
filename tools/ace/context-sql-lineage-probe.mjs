@@ -300,7 +300,7 @@ export function explicitCheckInventoryInStatement(text,startLine) {
   else parts=splitSqlParts(tail,head[0].length);
   if(!parts)return {rows,issues:[{line:startLine,reason:'unsupported-check-table-list'}]};
   const lineAt=offset=>startLine+(text.slice(0,offset).match(/\n/g)||[]).length;
-  const columnSource=create&&schema?explicitColumnsInStatement(text,startLine):null;
+  const columnSource=schema?explicitColumnsInStatement(text,startLine):null;
   for(const [clauseIndex,part] of parts.entries()){
     const l=lexSqlTopLevel(part.text),base={schema,table,sourceIdentity,clauseIndex};
     if(!l||l.close!==-1){issues.push({line:lineAt(part.offset),reason:'unsupported-check-clause'});continue;}
@@ -342,9 +342,34 @@ export function explicitCheckInventoryInStatement(text,startLine) {
         line:lineAt(part.offset+w.at),checkIndex:checkIndex++,notValid,noInherit,
         predicateDigest:createHash('sha256').update(predicate.slice(0,balanced.close),'utf8').digest('hex')});
       const row=rows.at(-1),reason=!create?'alter-history-not-proven':!schema?'unqualified-table':columnSource.issues.length?'partial-same-statement-columns':null;
-      const evidence=reason?{status:'unresolved',reason,references:[]}:checkPredicateColumnReferences(
+      let evidence=reason?{status:'unresolved',reason,references:[]}:checkPredicateColumnReferences(
         predicate.slice(0,balanced.close),columnSource.rows.filter(d=>d.kind==='declare'&&d.tableIdentity===sourceIdentity),
         offset=>lineAt(part.offset+w.end+open[0].length+offset));
+      // A conditional ADD COLUMN can be skipped at runtime. Identify only the
+      // column declared within this very clause; never infer historical binding.
+      if(alter&&schema&&column&&/^add\s+column\s+if\s+not\s+exists\s+/i.test(part.text)&&!columnSource.issues.length){
+        const declarations=columnSource.rows.filter(d=>d.kind==='declare'&&d.form==='add-column'&&
+          d.tableIdentity===sourceIdentity&&d.column===column&&d.clauseIndex===clauseIndex&&d.conditional);
+        if(declarations.length===1){
+          const local=checkPredicateColumnReferences(predicate.slice(0,balanced.close),declarations,
+            offset=>lineAt(part.offset+w.end+open[0].length+offset));
+          if(local.reason===null&&local.references.length===1)
+            evidence={...local,status:'same-conditional-add-column-source-witness'};
+        }
+      }
+      // A local witness for unqualified CREATE does not establish a schema or
+      // any identity shared with another statement, migration or bootstrap.
+      if(create&&!schema&&column&&/^create\s+table\s+if\s+not\s+exists\s+/i.test(head[0])){
+        const localSource=explicitColumnsInStatement(text,startLine,{unqualified:true});
+        const declarations=localSource.rows.filter(d=>d.kind==='declare'&&d.form==='create-table'&&
+          d.tableIdentity===table&&d.column===column&&d.conditional);
+        if(!localSource.issues.length&&declarations.length===1&&declarations[0].clauseIndex===clauseIndex){
+          const local=checkPredicateColumnReferences(predicate.slice(0,balanced.close),declarations,
+            offset=>lineAt(part.offset+w.end+open[0].length+offset));
+          if(local.reason===null&&local.references.length===1)
+            evidence={...local,status:'unqualified-same-create-local-source-witness'};
+        }
+      }
       predicateColumns.push({schema,table,sourceIdentity,clauseIndex,checkIndex:row.checkIndex,line:row.line,predicateDigest:row.predicateDigest,...evidence});
     }
   }
@@ -633,7 +658,7 @@ export function buildExplicitRoutineLineage(files, bootstrapFiles=[]) {
     tableDeclarations,tableIssues};
   const checkInventory={scope:'explicit-active-migration-check-declarations-and-validate-operations-only',databaseState:'not-verified',
     coverageComplete:false,status:explicitOrderComparable&&!checkIssues.length?'source-witnesses-only':'partial-source-witnesses',
-    rows:checkRows,issues:checkIssues,predicateColumnEvidence:{scope:'qualified-same-create-statement-source-only',databaseState:'not-verified',coverageComplete:false,
+    rows:checkRows,issues:checkIssues,predicateColumnEvidence:{scope:'same-create-or-conditional-add-column-source-only-v3',databaseState:'not-verified',coverageComplete:false,
        status:explicitOrderComparable&&!checkIssues.length?'source-witnesses-only':'partial-source-witnesses',rows:checkPredicateRows}};
   const columnLineage=buildExplicitColumnLineage(ordered,bootstrapFiles,explicitOrderComparable);
   const rlsLineage=buildExplicitRlsInventory([...files.map(f=>({...f,origin:f.path.includes('/rollback/')?'rollback':'standard-migration'})),
@@ -1124,6 +1149,31 @@ export function selfTestSqlLineage(assert) {
     assert.equal(witness('CREATE TABLE public.a (x int, x int, CHECK (x>0));').reason,'ambiguous-same-statement-column');
     assert.equal(witness('CREATE TABLE a (x int, CHECK (x>0));').reason,'unqualified-table');
     assert.equal(witness('CREATE TABLE public.a (x int); ALTER TABLE public.a ADD CHECK (x>0);').reason,'alter-history-not-proven');
+    const sameAdd='ALTER TABLE public.a ADD COLUMN IF NOT EXISTS x int CHECK (x>0);';
+    assert.equal(witness(sameAdd).status,'same-conditional-add-column-source-witness');
+    assert.equal(predicate(sameAdd).scope,'same-create-or-conditional-add-column-source-only-v3');
+    assert.deepEqual(refs(sameAdd),['x']);
+    assert.equal(witness(sameAdd).references[0].conditional,true);
+    const multilineAdd=witness('ALTER TABLE public.a ADD COLUMN IF NOT EXISTS x int\n CHECK (x>0);');
+    assert.equal(multilineAdd.references[0].declarationLine,1);
+    assert.deepEqual(multilineAdd.references[0].referenceLines,[2]);
+    for(const sql of [sameAdd.replace('public.a','a'),sameAdd.replace(' IF NOT EXISTS',''),
+      sameAdd.replace('x>0','true'),sameAdd.replace('x>0','x>y'),sameAdd.replace('x>0','x::int>0'),
+      'ALTER TABLE public.a ADD COLUMN IF NOT EXISTS x int, ADD CHECK(x>0);',
+      'ALTER TABLE public.a ADD COLUMN IF NOT EXISTS y int, ADD COLUMN IF NOT EXISTS x int CHECK (x>y);']){
+      assert.equal(witness(sql).reason,'alter-history-not-proven');
+      assert.deepEqual(refs(sql),[]);
+    }
+    const localCreate='CREATE TABLE IF NOT EXISTS a (x int CHECK (x>0));';
+    assert.equal(witness(localCreate).status,'unqualified-same-create-local-source-witness');
+    assert.equal(witness(localCreate).schema,null);assert.equal(witness(localCreate).sourceIdentity,null);
+    assert.deepEqual(refs(localCreate),['x']);
+    for(const sql of [localCreate.replace(' IF NOT EXISTS',''),localCreate.replace('x>0','x>y'),
+      localCreate.replace('x>0','true'),localCreate.replace('x int','x int, x int'),
+      'CREATE TABLE IF NOT EXISTS a (x int, CHECK (x>0));',
+      'CREATE TABLE IF NOT EXISTS a (x int CHECK(x>0), "y" int);']){
+      assert.equal(witness(sql).reason,'unqualified-table');assert.deepEqual(refs(sql),[]);
+    }
     const hist=predicate('CREATE TABLE public.a (x int, CHECK (x>0)); ALTER TABLE public.a DROP COLUMN x; ALTER TABLE public.a ADD COLUMN x text;');
     assert.equal(hist.rows[0].references[0].declarationClauseIndex,0);
     const repeatedCreate=predicate('CREATE TABLE public.a (x int, CHECK(x>0)); CREATE TABLE public.a (y int, CHECK(x>0));');

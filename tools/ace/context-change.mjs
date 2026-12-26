@@ -421,7 +421,7 @@ function compareCheckInventory(base,head,diffEntries){
   return {status:'comparable',reason:null,lost,added,orderChanges};
 }
 
-// Compare the additional same-CREATE source evidence independently of CHECK declarations.
+// Compare same-CREATE and same-conditional-ADD source evidence independently of CHECK declarations.
 // A reference is not proof of a live column or a validated constraint.
 function compareCheckPredicateColumns(base,head,diffEntries){
   const fail=reason=>({status:'incomparable',reason,lost:[],added:[]});
@@ -431,7 +431,9 @@ function compareCheckPredicateColumns(base,head,diffEntries){
   const group=c=>{
     const inv=c.sqlLineage?.checkInventory,ledger=inv?.predicateColumnEvidence;
     if(!ledger)return {reason:'missing-predicate-column-ledger'};
-    if(ledger.scope!=='qualified-same-create-statement-source-only'||ledger.databaseState!=='not-verified'||
+    const supportsUnqualifiedLocal=ledger.scope==='same-create-or-conditional-add-column-source-only-v3';
+    const supportsConditionalAdd=supportsUnqualifiedLocal||ledger.scope==='qualified-same-create-or-conditional-add-column-source-only-v2';
+    if((!supportsConditionalAdd&&ledger.scope!=='qualified-same-create-statement-source-only')||ledger.databaseState!=='not-verified'||
       ledger.coverageComplete!==false||!Array.isArray(ledger.rows))return {reason:'invalid-predicate-column-ledger'};
     if(ledger.status!=='source-witnesses-only'||inv.status!=='source-witnesses-only')return {reason:'partial-predicate-column-ledger'};
     // Reuse the parent validator, including its qualified identities, exact source points and order.
@@ -447,13 +449,18 @@ function compareCheckPredicateColumns(base,head,diffEntries){
         if(typeof r.reason!=='string'||!r.reason||r.references.length||
           (d.form==='alter-table'&&r.reason!=='alter-history-not-proven')||
           (d.form==='create-table'&&d.schema===null&&r.reason!=='unqualified-table'))return {reason:'invalid-unresolved-predicate-columns'};
-      }else if(r.status==='same-create-source-witnesses'){
-        if(r.reason!==null||d.form!=='create-table'||d.schema===null)return {reason:'invalid-resolved-predicate-columns'};
+      }else if(r.status==='same-create-source-witnesses'||r.status==='same-conditional-add-column-source-witness'||r.status==='unqualified-same-create-local-source-witness'){
+        const sameAdd=r.status==='same-conditional-add-column-source-witness',localOnly=r.status==='unqualified-same-create-local-source-witness';
+        if(r.reason!==null||(localOnly?
+          (!supportsUnqualifiedLocal||d.schema!==null||d.sourceIdentity!==null||d.form!=='create-table'||!d.column||r.references.length!==1):
+          (d.schema===null||(sameAdd?
+          (!supportsConditionalAdd||d.form!=='alter-table'||!d.column||r.references.length!==1):
+          d.form!=='create-table'))))return {reason:'invalid-resolved-predicate-columns'};
         const names=new Set(),clauses=new Set();
         for(const ref of r.references){
           if(!ref||!ident(ref.column)||names.has(ref.column)||clauses.has(ref.declarationClauseIndex)||
             !positive(ref.declarationLine)||!nat(ref.declarationClauseIndex)||!/^[a-f0-9]{64}$/.test(ref.definitionDigest||'')||
-            typeof ref.conditional!=='boolean'||!Array.isArray(ref.referenceLines)||!ref.referenceLines.length||
+            typeof ref.conditional!=='boolean'||((sameAdd||localOnly)&&(ref.column!==d.column||ref.declarationClauseIndex!==d.clauseIndex||!ref.conditional||ref.declarationLine>r.line))||!Array.isArray(ref.referenceLines)||!ref.referenceLines.length||
             ref.referenceLines.some((line,j)=>!positive(line)||line<r.line||(j>0&&line<=ref.referenceLines[j-1])))
             return {reason:'invalid-predicate-column-reference'};
           names.add(ref.column);clauses.add(ref.declarationClauseIndex);
@@ -1610,6 +1617,35 @@ function selfTestCheckPredicateColumnComparison(assert){
   assert.equal(compare(make(sql.replace('CREATE TABLE','CREATE TABLE IF NOT EXISTS'))).added[0].evidence[0].references[0].conditional,true);
   const alter=make('ALTER TABLE public.a ADD CHECK (x>0);');
   assert.equal(compare(alter,alter).status,'comparable');
+  const sameAdd=make('ALTER TABLE public.a ADD COLUMN IF NOT EXISTS x int CHECK(x>0);');
+  const sameAddResult=compare(sameAdd,sameAdd);
+  assert.equal(sameAddResult.status,'comparable');assert.equal(sameAddResult.lost.length,0);
+  assert.equal(compare(make('ALTER TABLE public.a ADD COLUMN IF NOT EXISTS x int CHECK(x>1);'),sameAdd).lost.length,1);
+  const old=structuredClone(sameAdd);
+  const oldLedger=old.sqlLineage.checkInventory.predicateColumnEvidence;
+  oldLedger.scope='qualified-same-create-statement-source-only';
+  assert.equal(compare(old,sameAdd).reason,'head:invalid-resolved-predicate-columns');
+  oldLedger.rows[0]={...oldLedger.rows[0],status:'unresolved',reason:'alter-history-not-proven',references:[]};
+  const upgraded=compare(sameAdd,old);
+  assert.equal(upgraded.status,'comparable');
+  assert.equal(upgraded.lost[0].status,'unresolved');assert.equal(upgraded.added[0].status,'same-conditional-add-column-source-witness');
+  for(const malformed of [r=>r.references[0].conditional=false,r=>r.references[0].column='y',
+    r=>r.references[0].declarationClauseIndex=1,r=>r.references[0].declarationLine=2,r=>r.references=[]]){
+    const h=structuredClone(sameAdd);malformed(h.sqlLineage.checkInventory.predicateColumnEvidence.rows[0]);
+    assert.equal(compare(h,sameAdd).status,'incomparable');
+  }
+  const localOnly=make('CREATE TABLE IF NOT EXISTS a (x int CHECK(x>0));');
+  assert.equal(compare(localOnly,localOnly).status,'comparable');
+  assert.equal(compare(make('CREATE TABLE IF NOT EXISTS public.a (x int CHECK(x>0));'),localOnly).lost[0].status,'unqualified-same-create-local-source-witness');
+  for(const scope of ['qualified-same-create-statement-source-only','qualified-same-create-or-conditional-add-column-source-only-v2']){
+    const legacy=structuredClone(localOnly);legacy.sqlLineage.checkInventory.predicateColumnEvidence.scope=scope;
+    assert.equal(compare(legacy,localOnly).reason,'head:invalid-resolved-predicate-columns');
+  }
+  for(const malformed of [r=>r.references[0].conditional=false,r=>r.references[0].column='y',
+    r=>r.references[0].declarationClauseIndex=1,r=>r.references[0].declarationLine=2,r=>r.references=[]]){
+    const h=structuredClone(localOnly);malformed(h.sqlLineage.checkInventory.predicateColumnEvidence.rows[0]);
+    assert.equal(compare(h,localOnly).status,'incomparable');
+  }
   const unq=make(sql.replace('public.a','a'));
   assert.equal(compare(unq,unq).status,'comparable');
   const mutate=fn=>{const h=structuredClone(base);fn(h.sqlLineage.checkInventory.predicateColumnEvidence,h.sqlLineage.checkInventory);return compare(h);};
