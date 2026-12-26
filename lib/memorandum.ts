@@ -23,13 +23,6 @@ export const memorandumCommitCoverage = 691;
 
 export const memorandumPending: MemorandumPending[] = [
   {
-    area: "Funcional",
-    title: "Almacenes — picking por almacén y controles de carga",
-    summary: "Candidatura para mostrar las reservas por el almacén de su inventario, impedir confirmaciones sin datos verificables y aplicar la política vigente de propietario, categoría y producto al picking y del propietario a la carga. Los requisitos de lote, estado y etiqueta se muestran junto a las acciones; se conserva el control del servidor. Pruebas locales enfocadas superadas; pendiente de CI completo, previsualización y validación funcional. Sin cambios en datos, esquema ni activación de reposición.",
-    priority: "Ahora",
-    state: "En seguimiento",
-  },
-  {
     area: "Técnico",
     title: "Autenticación — destinos internos de retorno",
     summary: "Candidatura para unificar la validación del retorno de autenticación con la comprobación de destinos internos ya existente. Se conservan el intercambio de sesión, las cookies, la recuperación y el primer acceso. Pendiente de validación e integración.",
@@ -82,6 +75,13 @@ export const memorandumPending: MemorandumPending[] = [
     area: "Funcional",
     title: "Almacenes — validación de cantidad en Recepción y Playa",
     summary: "La candidatura muestra junto a la confirmación que la cantidad debe ser un número mayor de cero y rechaza con HTTP 422 los valores explícitos no válidos, fuera del rango 0,001–999.999.999,999 o con más de tres decimales. La pantalla conserva la cantidad registrada. El ensayo aislado confirmó cinco rechazos sin alterar el stock y disponibilidad solo tras ubicar las 24 cajas. Pendiente de integración; sin cambios de esquema ni despliegue.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
+    area: "Funcional",
+    title: "Almacenes — picking por almacén y controles de carga",
+    summary: "Candidatura para mostrar las reservas por el almacén de su inventario, impedir confirmaciones sin datos verificables y aplicar la política vigente de propietario, categoría y producto al picking y del propietario a la carga. Los requisitos de lote, estado y etiqueta se muestran junto a las acciones; se conserva el control del servidor. Pruebas locales enfocadas superadas; pendiente de CI completo, previsualización y validación funcional. Sin cambios en datos, esquema ni activación de reposición.",
     priority: "Ahora",
     state: "En seguimiento",
   },
