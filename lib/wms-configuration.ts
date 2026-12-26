@@ -35,7 +35,7 @@ export function makePolicyTarget(warehouseId:string, scope:WmsPolicyScope, owner
   if(scope==="CATEGORY"&&!categoryCode) throw Error("Selecciona la categoría.");
   return {warehouse_id:warehouseId,scope,owner_party_id:ownerId,product_id:productId,category_code:categoryCode};
 }
-export function findActiveWmsPolicy(policies:WmsPolicyRecord[], target:WmsPolicyTarget) {
+export function findActiveWmsPolicy(policies:WmsPolicyRecord[], target:WmsPolicyTarget):WmsPolicyRecord|null {
   const match=policies.filter(p=>p.superseded_at===null&&p.warehouse_id===target.warehouse_id&&p.scope===target.scope&&
     p.owner_party_id===target.owner_party_id&&p.product_id===target.product_id&&p.category_code===target.category_code);
   if(match.length>1) throw Error("Hay más de una política activa para el ámbito. Requiere revisión.");
