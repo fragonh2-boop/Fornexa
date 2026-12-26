@@ -73,3 +73,13 @@ test("TLM-1 never persists regulatory bearer capabilities in path or referrer", 
   assert.match(telemetry, /referrer: normalizeTelemetryReferrer/);
   assert.doesNotMatch(telemetry, /referrer: request\.headers\.get\("referer"\)\?\.split/);
 });
+
+test("DeCA: emisión nativa y acceso temporal comparten validación estricta de timestamps", () => {
+  const nativeRoute = readFileSync("app/api/regulatory/cmr/[cmr]/native/route.ts", "utf8");
+  for (const route of [accessRoute, nativeRoute]) {
+    assert.match(route, /parseRegulatoryInstant\(body\.public_until\)/);
+    assert.match(route, /parseRegulatoryInstant\(body\.service_completed_at\)/);
+    assert.match(route, /fecha ISO válida con zona horaria/);
+    assert.doesNotMatch(route, /function parseIso\(/);
+  }
+});

@@ -5,7 +5,7 @@ import {
   regulatoryPublicUrl,
   sha256Hex,
 } from "@/lib/regulatory-documents";
-import { decaMinimumPublicUntilMs } from "@/lib/regulatory-lifecycle";
+import { decaMinimumPublicUntilMs, parseRegulatoryInstant } from "@/lib/regulatory-lifecycle";
 import { createSupabaseAdmin } from "@/lib/supabase-admin";
 
 export const runtime = "nodejs";
@@ -18,11 +18,6 @@ function errorResponse(message: string, status: number) {
   return Response.json({ error: message }, { status, headers: noStore });
 }
 
-function parseIso(value: unknown) {
-  if (typeof value !== "string" || !value.trim()) return null;
-  const ms = Date.parse(value);
-  return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
-}
 
 export async function POST(request: Request, context: { params: Promise<{ artifact: string }> }) {
   const authenticated = await getAuthenticatedContext();
@@ -38,11 +33,11 @@ export async function POST(request: Request, context: { params: Promise<{ artifa
   }
 
   const body = (payload ?? {}) as Record<string, unknown>;
-  const publicUntil = parseIso(body.public_until);
-  const serviceCompletedAt = body.service_completed_at == null ? null : parseIso(body.service_completed_at);
-  if (!publicUntil) return errorResponse("public_until es obligatorio y debe ser una fecha ISO válida.", 400);
+  const publicUntil = parseRegulatoryInstant(body.public_until);
+  const serviceCompletedAt = body.service_completed_at == null ? null : parseRegulatoryInstant(body.service_completed_at);
+  if (!publicUntil) return errorResponse("public_until es obligatorio y debe ser una fecha ISO válida con zona horaria.", 400);
   if (body.service_completed_at != null && !serviceCompletedAt) {
-    return errorResponse("service_completed_at no es válido.", 400);
+    return errorResponse("service_completed_at debe ser una fecha ISO válida con zona horaria.", 400);
   }
 
   const now = Date.now();

@@ -24,6 +24,13 @@ export const memorandumCommitCoverage = 691;
 export const memorandumPending: MemorandumPending[] = [
   {
     area: "Funcional",
+    title: "DeCA — fechas de emisión y acceso inequívocas",
+    summary: "Candidatura para exigir fechas ISO con zona horaria explícita y rechazar días de calendario imposibles al emitir un PDF DeCA o generar su acceso temporal. Se conserva la comprobación de vigencia existente; no cambia el modelo documental ni los plazos configurados. Pendiente de CI y validación funcional, sin cambios de datos ni esquema.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
+    area: "Funcional",
     title: "Muelles — preservar hora y duración al editar citas",
     summary: "Candidatura para iniciar el editor con la zona horaria del almacén y conservar la ventana almacenada si se editan campos ajenos a la programación. Una cita con duración distinta de la regla no se acorta inadvertidamente; se muestra la zona horaria y se mantienen las validaciones del servidor. Pendiente de CI y previsualización, sin cambios de esquema ni datos.",
     priority: "Ahora",

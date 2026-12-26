@@ -9,7 +9,7 @@ import {
   regulatoryPublicUrl,
   sha256Hex,
 } from "@/lib/regulatory-documents";
-import { decaMinimumPublicUntilMs } from "@/lib/regulatory-lifecycle";
+import { decaMinimumPublicUntilMs, parseRegulatoryInstant } from "@/lib/regulatory-lifecycle";
 import { createSupabaseAdmin } from "@/lib/supabase-admin";
 
 export const runtime = "nodejs";
@@ -34,11 +34,6 @@ function requiredUuid(body: Record<string, unknown>, field: string) {
   return typeof value === "string" && uuidPattern.test(value.trim()) ? value.trim() : null;
 }
 
-function parseIso(value: unknown) {
-  if (typeof value !== "string" || !value.trim()) return null;
-  const parsed = Date.parse(value);
-  return Number.isFinite(parsed) ? new Date(parsed).toISOString() : null;
-}
 
 function parseDateOnly(value: unknown) {
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
@@ -84,8 +79,8 @@ export async function POST(request: Request, context: { params: Promise<{ cmr: s
   const contractualShipperAddressId = requiredUuid(body, "contractual_shipper_address_id");
   const effectiveCarrierPartyId = requiredUuid(body, "effective_carrier_party_id");
   const transportDate = parseDateOnly(body.transport_date);
-  const publicUntil = parseIso(body.public_until);
-  const serviceCompletedAt = body.service_completed_at == null ? null : parseIso(body.service_completed_at);
+  const publicUntil = parseRegulatoryInstant(body.public_until);
+  const serviceCompletedAt = body.service_completed_at == null ? null : parseRegulatoryInstant(body.service_completed_at);
   const articulatedVehicle = body.articulated_vehicle;
   const specialAuthorizationRequired = body.special_circulation_authorization_required;
 
@@ -99,9 +94,9 @@ export async function POST(request: Request, context: { params: Promise<{ cmr: s
   if (typeof specialAuthorizationRequired !== "boolean") {
     return errorResponse("special_circulation_authorization_required debe indicarse explícitamente.", 400);
   }
-  if (!publicUntil) return errorResponse("public_until es obligatorio y debe ser una fecha ISO válida.", 400);
+  if (!publicUntil) return errorResponse("public_until es obligatorio y debe ser una fecha ISO válida con zona horaria.", 400);
   if (body.service_completed_at != null && !serviceCompletedAt) {
-    return errorResponse("service_completed_at no es válido.", 400);
+    return errorResponse("service_completed_at debe ser una fecha ISO válida con zona horaria.", 400);
   }
   if (Date.parse(publicUntil) <= Date.now()) return errorResponse("public_until debe estar en el futuro.", 400);
   if (serviceCompletedAt) {
