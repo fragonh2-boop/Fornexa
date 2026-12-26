@@ -13,15 +13,18 @@ mock.module(new URL("../lib/supabase-admin.ts", import.meta.url).href, {
   namedExports: { createSupabaseAdmin: () => currentRpc },
 });
 let loadedE2: boolean | undefined;
+let stockRead: (tenant: string, warehouse: string) => Promise<unknown> = async () => { throw new Error("Unexpected stock read"); };
 mock.module(new URL("../lib/wms-loader.ts", import.meta.url).href, {
   namedExports: { loadWmsData: async (_tenant: string, _warehouse: string | undefined, options: { includeE2: boolean }) => {
     loadedE2 = options.includeE2;
     return { warehouses: [], proposals: [], replenishmentRules: [] };
-  } },
+  }, loadWmsStock: (tenant: string, warehouse: string) => stockRead(tenant, warehouse) },
 });
+const { GET: GET_STOCK } = await import("../app/api/wms/stock/route.ts");
 const { POST, GET } = await import("../app/api/wms/route.ts");
 beforeEach(() => {
   currentAuth = null;
+  stockRead = async () => { throw new Error("Unexpected stock read"); };
   currentRpc = { rpc: async () => { throw new Error("Unexpected RPC"); } };
 });
 async function postAs(request: Request, dependencies: { auth: AuthenticatedContext | null; rpcClient?: typeof currentRpc }) {
@@ -501,4 +504,30 @@ test("GET derives E2 capability from the server switch and passes it to the load
     if (previous === undefined) delete process.env.FORNEXA_WMS_E2_ENABLED;
     else process.env.FORNEXA_WMS_E2_ENABLED = previous;
   }
+});
+
+test("GET stock: authenticated tenant is authoritative, only warehouse parameter is used", async () => {
+  const warehouse = "70000000-0000-4000-8000-000000000001";
+  const request = new Request("https://localhost/api/wms/stock?warehouse_id=" + warehouse + "&tenant_id=foreign");
+  let calls = 0;
+  stockRead = async (tenantId, warehouseId) => {
+    calls++;
+    assert.equal(tenantId, VIEWER_AUTH.tenantId);
+    assert.equal(warehouseId, warehouse);
+    return { warehouseId, quants: [], partial: false };
+  };
+  assert.equal((await GET_STOCK(request)).status,401);
+  assert.equal(calls,0);
+  currentAuth = VIEWER_AUTH;
+  assert.equal((await GET_STOCK(new Request("https://localhost/api/wms/stock?warehouse_id=bad"))).status,400);
+  assert.equal(calls,0);
+  const response = await GET_STOCK(request);
+  assert.equal(response.status,200);
+  assert.equal(response.headers.get("Cache-Control"),"no-store");
+  assert.deepEqual(await response.json(),{warehouseId:warehouse,quants:[],partial:false});
+  assert.equal(calls,1);
+  stockRead = async () => null;
+  assert.equal((await GET_STOCK(request)).status,404);
+  stockRead = async () => { throw new Error("database denied"); };
+  assert.equal((await GET_STOCK(request)).status,503);
 });

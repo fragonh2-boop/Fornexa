@@ -52,3 +52,21 @@ test("Stock grid: pestaña independiente del mapa, controles y advertencia de al
   assert.match(grid,/aria-sort=/);assert.match(grid,/Filas por página/);assert.match(grid,/1\.000 quants/);
   assert.match(grid,/el servidor valida disponibilidad/);assert.match(grid,/Limpiar filtros/);
 });
+
+test("Stock grid: request scoped to warehouse, never fall back to tenant-wide quants",()=>{
+  const workspace=readFileSync(new URL("../app/dashboard/almacenes/WmsWorkspace.tsx",import.meta.url),"utf8");
+  const grid=readFileSync(new URL("../app/dashboard/almacenes/WmsStockGrid.tsx",import.meta.url),"utf8");
+  const route=readFileSync(new URL("../app/api/wms/stock/route.ts",import.meta.url),"utf8");
+  assert.match(route,/getAuthenticatedContext\(\)/);
+  assert.match(route,/loadWmsStock\(auth\.tenantId, warehouseId\.toLowerCase\(\)\)/);
+  assert.match(route,/if \(!stock\).*404/);
+  assert.match(route,/Cache-Control.*no-store/);
+  assert.doesNotMatch(route,/export async function POST/);
+  assert.match(grid,/fetch\(`\/api\/wms\/stock\?warehouse_id=\$\{encodeURIComponent\(warehouseId\)\}`/);
+  assert.match(grid,/controller\.abort\(\)/);
+  assert.match(grid,/snapshot\?\.source === data && snapshot\.warehouseId === warehouseId/);
+  assert.match(grid,/quants: stock\?\.quants \?\? \[\]/);
+  assert.match(grid,/Carga parcial/);
+  assert.match(grid,/no se puede descartar más stock/);
+  assert.match(workspace,/refreshing=\{loading\}/);
+});
