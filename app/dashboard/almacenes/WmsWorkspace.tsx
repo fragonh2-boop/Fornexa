@@ -1,5 +1,6 @@
 "use client";
 import { useMemo, useState } from "react";
+import Link from "next/link";
 import {
   MetricGrid,
   ScreenHeader,
@@ -19,14 +20,15 @@ import {
 } from "@/lib/wms";
 import { useWmsData, wmsMutation } from "@/lib/wms-client";
 import styles from "./wms.module.css";
+import WmsStockGrid from "./WmsStockGrid";
 
 const TABS = [
   "Mapa y Ubicaciones",
+  "Stock",
   "Recepción y Playa",
   "Ubicación Dirigida",
   "Picking y Tareas",
   "Carga y Expedición",
-  "Recursos y Políticas",
   "Reposición Interna",
 ] as const;
 
@@ -254,6 +256,7 @@ export default function WmsWorkspace({
           >
             Actualizar
           </button>
+          <Link href="/dashboard/integraciones/almacenes" className={screenButton.secondary}>Configurar almacén</Link>
         </div>
       </ScreenHeader>
 
@@ -389,75 +392,10 @@ export default function WmsWorkspace({
               })}
             </div>
 
-            <div className={styles.scroll}>
-              <table className={styles.table}>
-                <thead>
-                  <tr>
-                    <th>Ubicación</th>
-                    <th>Artículo (SKU)</th>
-                    <th>Lote / Caducidad</th>
-                    <th>Stock físico / Reservado</th>
-                    <th>Calidad (stock_status)</th>
-                    <th>Estado de flujo (flow_state)</th>
-                    <th> Elegibilidad Picking</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {quants.map((q) => {
-                    const bin = binById.get(q.bin_id);
-                    const prod = productById.get(q.product_id);
-                    const eligible =
-                      (q.flow_state === "STORED" || q.flow_state === "RESERVED") &&
-                      q.stock_status === "AVAILABLE" &&
-                      q.quantity_on_hand > q.quantity_reserved;
-                    return (
-                      <tr key={q.id}>
-                        <td>
-                          <strong>{bin?.bin_code ?? "—"}</strong>
-                        </td>
-                        <td>
-                          <strong>{prod?.sku ?? "—"}</strong>
-                          <small>{prod?.name ?? ""}</small>
-                        </td>
-                        <td>
-                          {q.batch_number ?? "Sin lote"}
-                          <small>{q.expiry_date ? `Cad: ${q.expiry_date}` : "Sin caducidad"}</small>
-                        </td>
-                        <td>
-                          <strong>
-                            {q.quantity_on_hand} {q.uom}
-                          </strong>
-                          <small>Reservado: {q.quantity_reserved}</small>
-                        </td>
-                        <td>
-                          <span className={styles.badge}>{q.stock_status}</span>
-                        </td>
-                        <td>
-                          <span className={flowBadgeClass(q.flow_state)}>
-                            {q.flow_state
-                              ? FLOW_STATE_LABEL[q.flow_state] ?? q.flow_state
-                              : "NULL · Legado sin estado"}
-                          </span>
-                        </td>
-                        <td>
-                          {eligible ? (
-                            <span className={`${styles.badge} ${styles.badgeOk}`}>
-                              APTO PARA PICKING
-                            </span>
-                          ) : (
-                            <span className={`${styles.badge} ${styles.badgeDanger}`}>
-                              BLOQUEADO (WMS_STOCK_NOT_LOCATED)
-                            </span>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
           </div>
         )}
+
+        {tab === "Stock" && <WmsStockGrid key={activeWarehouseId} data={data} warehouseId={activeWarehouseId} />}
 
         {/* TAB 2: RECEPCIÓN Y PLAYA */}
         {tab === "Recepción y Playa" && (
@@ -1076,107 +1014,6 @@ export default function WmsWorkspace({
                         </tr>
                       );
                     })}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        )}
-
-        {/* TAB 6: RECURSOS Y POLÍTICAS */}
-        {tab === "Recursos y Políticas" && (
-          <div className={styles.panel}>
-            <div className={styles.panelHead}>
-              <div>
-                <p className={styles.eyebrow}>
-                  HERENCIA DE POLÍTICAS (WAREHOUSE → OWNER → CATEGORY → PRODUCT) Y RECURSOS
-                </p>
-                <h2>Política efectiva vigente y parque de recursos del almacén</h2>
-              </div>
-            </div>
-
-            <div className={styles.policyGrid}>
-              <div className={styles.policyItem}>
-                <span>Capturar lote en entrada</span>
-                <strong>{effectivePolicy.capture_lot_on_receipt ? "SÍ" : "NO"}</strong>
-              </div>
-              <div className={styles.policyItem}>
-                <span>Capturar caducidad en entrada</span>
-                <strong>{effectivePolicy.capture_expiry_on_receipt ? "SÍ" : "NO"}</strong>
-              </div>
-              <div className={styles.policyItem}>
-                <span>Estrategia de ubicación (Putaway)</span>
-                <strong>{effectivePolicy.putaway_strategy}</strong>
-              </div>
-              <div className={styles.policyItem}>
-                <span>Permitir mezcla de lotes en hueco</span>
-                <strong>{effectivePolicy.allow_mixed_lots_in_bin ? "SÍ" : "NO"}</strong>
-              </div>
-              <div className={styles.policyItem}>
-                <span>Rotación de salida</span>
-                <strong>{effectivePolicy.rotation}</strong>
-              </div>
-              <div className={styles.policyItem}>
-                <span>Capturar lote en picking</span>
-                <strong>{effectivePolicy.capture_lot_on_pick ? "SÍ" : "NO"}</strong>
-              </div>
-              <div className={styles.policyItem}>
-                <span>Prohibir picking no ubicado (Regla de Oro)</span>
-                <strong>SIEMPRE ACTIVO (TRUE)</strong>
-              </div>
-              <div className={styles.policyItem}>
-                <span>Consolidación de reposiciones</span>
-                <strong>{effectivePolicy.consolidation}</strong>
-              </div>
-              <div className={styles.policyItem}>
-                <span>Lectura de etiqueta en carga</span>
-                <strong>{effectivePolicy.require_label_scan_on_load ? "OBLIGATORIA" : "OPCIONAL"}</strong>
-              </div>
-              <div className={styles.policyItem}>
-                <span>Tolerancia de peso / volumen</span>
-                <strong>
-                  ±{effectivePolicy.weight_tolerance_pct}% / ±{effectivePolicy.volume_tolerance_pct}%
-                </strong>
-              </div>
-            </div>
-
-            <h3>Recursos operativos (carretillas, operarios, AGV, transelevadores)</h3>
-            <div className={styles.scroll}>
-              <table className={styles.table}>
-                <thead>
-                  <tr>
-                    <th>Código</th>
-                    <th>Nombre</th>
-                    <th>Tipo</th>
-                    <th>Estado</th>
-                    <th>Altura / Peso máx.</th>
-                    <th>Certificaciones</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {resources.map((r) => (
-                    <tr key={r.id}>
-                      <td>
-                        <strong>{r.code}</strong>
-                      </td>
-                      <td>{r.name}</td>
-                      <td>{r.resource_type}</td>
-                      <td>
-                        <span
-                          className={
-                            r.is_active && r.status === "AVAILABLE"
-                              ? `${styles.badge} ${styles.badgeOk}`
-                              : `${styles.badge} ${styles.badgeWarn}`
-                          }
-                        >
-                          {r.status}
-                        </span>
-                      </td>
-                      <td>
-                        {r.max_lift_height_m ?? "—"} m · {r.max_weight_kg ?? "—"} kg
-                      </td>
-                      <td>{r.certifications.join(", ") || "—"}</td>
-                    </tr>
-                  ))}
                 </tbody>
               </table>
             </div>

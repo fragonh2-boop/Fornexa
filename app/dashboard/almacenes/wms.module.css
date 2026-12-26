@@ -319,3 +319,66 @@
     max-width: 100%;
   }
 }
+
+.gridSort {
+  background: transparent;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  padding: 0;
+}
+.gridSort:focus-visible {
+  outline: 2px solid var(--ui-accent);
+  outline-offset: 3px;
+}
+
+.stockGridScroll {
+  max-height: 65vh;
+  overflow: auto;
+  border: 1px solid var(--ui-line);
+  border-radius: 9px;
+}
+.stockGrid {
+  min-width: 1280px;
+}
+.stockGrid th {
+  position: sticky;
+  top: 0;
+  background: var(--ui-surface);
+  z-index: 1;
+}
+.stockGrid th:first-child,
+.stockGrid td:first-child {
+  position: sticky;
+  left: 0;
+  background: var(--ui-surface);
+}
+.stockGrid th:first-child {
+  z-index: 2;
+}
+
+.configField {
+  display: grid;
+  align-content: start;
+  gap: 6px;
+  min-width: 0;
+  padding: 12px;
+  background: var(--ui-surface-subtle);
+  border: 1px solid var(--ui-line);
+  border-radius: 9px;
+}
+.configField input:not([type="checkbox"]),
+.configField select {
+  border: 1px solid var(--ui-line);
+  border-radius: 8px;
+  padding: 8px;
+  width: 100%;
+  min-width: 0;
+  color: var(--ui-text);
+  background: var(--ui-surface);
+}
+.configField small {
+  color: var(--ui-muted);
+}
