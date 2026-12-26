@@ -23,6 +23,13 @@ export const memorandumCommitCoverage = 691;
 
 export const memorandumPending: MemorandumPending[] = [
   {
+    area: "Funcional",
+    title: "Muelles — preservar hora y duración al editar citas",
+    summary: "Candidatura para iniciar el editor con la zona horaria del almacén y conservar la ventana almacenada si se editan campos ajenos a la programación. Una cita con duración distinta de la regla no se acorta inadvertidamente; se muestra la zona horaria y se mantienen las validaciones del servidor. Pendiente de CI y previsualización, sin cambios de esquema ni datos.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
     area: "Técnico",
     title: "Autenticación — destinos internos de retorno",
     summary: "Candidatura para unificar la validación del retorno de autenticación con la comprobación de destinos internos ya existente. Se conservan el intercambio de sesión, las cookies, la recuperación y el primer acceso. Pendiente de validación e integración.",

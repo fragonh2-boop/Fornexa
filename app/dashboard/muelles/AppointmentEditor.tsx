@@ -2,6 +2,8 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
   availableDocks,
+  dockEditorInitialClock,
+  dockEditorWindow,
   DIRECTIONS,
   type Appointment,
   type DockData,
@@ -11,7 +13,7 @@ import {
   isWithinOpeningHours,
   validateOpeningHours,
   validateHolidayExceptions,
-  zonedInstant,
+  CalendarValidationError,
 } from "@/lib/operational-calendar";
 import { dockMutation } from "@/lib/dock-client";
 import { screenButton } from "../../components/ScreenChrome";
@@ -34,6 +36,7 @@ export default function AppointmentEditor({
   onClose: () => void;
   onSaved: () => Promise<void>;
 }) {
+  const [initialClock] = useState(() => dockEditorInitialClock(data, warehouseId, date, appointment, slot));
   const [current, setCurrent] = useState(appointment),
     [wid, setWid] = useState(appointment?.warehouse_id ?? warehouseId),
     [rid, setRid] = useState(
@@ -46,20 +49,8 @@ export default function AppointmentEditor({
     [stop, setStop] = useState(appointment?.trip_stop_id ?? ""),
     [order, setOrder] = useState(appointment?.order_id ?? ""),
     [expedition, setExpedition] = useState(appointment?.expedition_id ?? ""),
-    [day, setDay] = useState(
-      appointment
-        ? calendarParts(new Date(appointment.planned_start), "Europe/Madrid")
-            .date
-        : date,
-    ),
-    [time, setTime] = useState(
-      appointment
-        ? calendarParts(new Date(appointment.planned_start), "Europe/Madrid")
-            .time
-        : slot
-          ? calendarParts(new Date(slot.start), "Europe/Madrid").time
-          : "08:00",
-    ),
+    [day, setDay] = useState(initialClock.date),
+    [time, setTime] = useState(initialClock.time),
     [direction, setDirection] = useState(appointment?.direction ?? "INBOUND"),
     [kind, setKind] = useState(appointment?.booking_kind ?? "FIRM"),
     [priority, setPriority] = useState(appointment?.priority ?? "NORMAL"),
@@ -79,20 +70,16 @@ export default function AppointmentEditor({
     );
   let start = "",
     end = "",
-    validation = "";
+    validation = "",
+    warehouseTimezone = "";
   try {
     const opening = validateOpeningHours(profile?.opening_hours),
       holidays = validateHolidayExceptions(profile?.holiday_exceptions);
-    start = zonedInstant(day, time, opening.timezone);
-    end = new Date(
-      Date.parse(start) +
-        (current?.status === "CHECKED_IN"
-          ? (Date.parse(current.planned_end) -
-              Date.parse(current.planned_start)) /
-            60000
-          : (rule?.default_duration_minutes ?? 60)) *
-          60000,
-    ).toISOString();
+    warehouseTimezone = opening.timezone;
+    ({ start, end } = dockEditorWindow({
+      current, warehouseId: wid, ruleId: rid, date: day, time,
+      timezone: warehouseTimezone, defaultDuration: rule?.default_duration_minutes ?? 60,
+    }));
     if (!rule) validation = "Selecciona una regla activa.";
     else if (!isWithinOpeningHours(start, end, opening, holidays) && !override)
       validation = "La ventana está fuera del horario de servicio.";
@@ -109,8 +96,10 @@ export default function AppointmentEditor({
     )
       validation =
         "El muelle no es compatible o hay un conflicto de ventana y buffer.";
-  } catch {
-    validation = "Configura un horario canónico para el almacén.";
+  } catch (error) {
+    validation = warehouseTimezone && error instanceof CalendarValidationError
+      ? error.message
+      : "Configura un horario canónico para el almacén.";
   }
   const free =
     start && end
@@ -253,7 +242,7 @@ export default function AppointmentEditor({
                 />
               </label>
               <label>
-                Inicio
+                Inicio ({warehouseTimezone || "zona horaria no configurada"})
                 <input
                   type="time"
                   value={time}
@@ -262,14 +251,14 @@ export default function AppointmentEditor({
                 />
               </label>
               <label>
-                Fin (regla)
+                Fin planificado
                 <input
                   readOnly
                   value={
                     end
                       ? calendarParts(
                           new Date(end),
-                          validateOpeningHours(profile?.opening_hours).timezone,
+                          warehouseTimezone,
                         ).time
                       : ""
                   }

@@ -2,6 +2,9 @@ import {
   object,
   onlyKeys,
   CalendarValidationError,
+  calendarParts,
+  validateOpeningHours,
+  zonedInstant,
 } from "./operational-calendar.ts";
 export const DOCK_EVENTS = [
   "DOCK_GATE_IN",
@@ -224,6 +227,50 @@ export const EMPTY_DOCK_DATA: DockData = {
   canConfigure: false,
   truncated: false,
 };
+// Initialize the editor in the warehouse's configured civil time, not the
+// planning board display timezone. A missing profile must not guess an instant.
+export function dockEditorInitialClock(
+  data: Pick<DockData, "warehouses" | "profiles">,
+  warehouseId: string,
+  date: string,
+  appointment: Pick<Appointment, "warehouse_id" | "planned_start"> | null,
+  slot: { start: string } | null,
+) {
+  const instant = appointment?.planned_start ?? slot?.start;
+  if (!instant) return { date, time: "08:00" };
+  const id = appointment?.warehouse_id ?? warehouseId;
+  const address = data.warehouses.find(w => w.id === id)?.address_id;
+  const profile = data.profiles.find(p => p.address_id === address);
+  try {
+    const { timezone } = validateOpeningHours(profile?.opening_hours);
+    const parts = calendarParts(new Date(instant), timezone);
+    return { date: parts.date, time: parts.time };
+  } catch {
+    return { date: "", time: "" };
+  }
+}
+
+// Preserve a previously committed window when editing unrelated fields. This
+// also retains the original occurrence of a repeated hour at DST fall-back.
+export function dockEditorWindow({
+  current, warehouseId, ruleId, date, time, timezone, defaultDuration,
+}: {
+  current: Pick<Appointment, "warehouse_id" | "rule_id" | "planned_start" | "planned_end" | "status"> | null;
+  warehouseId: string; ruleId: string; date: string; time: string; timezone: string; defaultDuration: number;
+}) {
+  const sameContext = current !== null && current.warehouse_id === warehouseId && current.rule_id === ruleId;
+  if (sameContext) {
+    const old = calendarParts(new Date(current.planned_start), timezone);
+    if (old.date === date && old.time === time)
+      return { start: current.planned_start, end: current.planned_end };
+  }
+  const start = zonedInstant(date, time, timezone);
+  const duration = current && (sameContext || current.status === "CHECKED_IN")
+    ? (Date.parse(current.planned_end) - Date.parse(current.planned_start)) / 60000
+    : defaultDuration;
+  return { start, end: new Date(Date.parse(start) + duration * 60000).toISOString() };
+}
+
 export function validatePolicy(value: unknown): DockPolicy {
   const row = object(value);
   onlyKeys(row, Object.keys(POLICY_FIELDS));
