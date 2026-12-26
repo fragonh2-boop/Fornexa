@@ -79,6 +79,13 @@ export const memorandumPending: MemorandumPending[] = [
     state: "En seguimiento",
   },
   {
+    area: "Funcional",
+    title: "Almacenes — picking por almacén y controles de carga",
+    summary: "Candidatura para mostrar las reservas por el almacén de su inventario, impedir confirmaciones sin datos verificables y aplicar la política vigente de propietario, categoría y producto al picking y del propietario a la carga. Los requisitos de lote, estado y etiqueta se muestran junto a las acciones; se conserva el control del servidor. Pruebas locales enfocadas superadas; pendiente de CI completo, previsualización y validación funcional. Sin cambios en datos, esquema ni activación de reposición.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
     area: "Técnico",
     title: "Tablas: caja por debajo del pliegue en pantallas bajas",
     summary: "Las cabeceras ya se mantienen fijas y la barra horizontal vive dentro de la caja de la tabla. Aun así, cuando el módulo acumula métricas y filtros por encima, la caja puede empezar por debajo del pliegue en pantallas de poca altura y obliga a desplazar la página antes de llegar a ella. Falta decidir si conviene anclarla también en vertical.",
