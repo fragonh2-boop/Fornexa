@@ -49,7 +49,8 @@ test("Configuración WMS: submenú, permisos, preflight y escrituras via RPC exi
   const config=readFileSync(new URL("../app/dashboard/integraciones/IntegracionesClient.tsx",import.meta.url),"utf8");
   const operational=readFileSync(new URL("../app/dashboard/almacenes/WmsWorkspace.tsx",import.meta.url),"utf8");
   const api=readFileSync(new URL("../app/api/wms/route.ts",import.meta.url),"utf8");
-  assert.match(config,/simulation \? <button[^>]+disabled>Almacenes<\/button> : <Link[^>]+href="\/dashboard\/integraciones\/almacenes"/);
+  assert.match(config,/basePath = "\/dashboard"/);
+  assert.match(config,/simulation \|\| basePath !== "\/dashboard" \? <button[^>]+disabled>Almacenes<\/button> : <Link[^>]+href=\{`\$\{basePath\}\/integraciones\/almacenes`\}>Almacenes<\/Link>/);
   assert.doesNotMatch(operational,/"Recursos y Políticas"/);assert.match(operational,/Configurar almacén/);
   assert.match(route,/data\.canConfigure&&data\.schemaReady/);
   assert.match(route,/signature\(active\)!==/);assert.match(route,/resourceSignature\(matches\[0\]\)!==expectedResource/);
