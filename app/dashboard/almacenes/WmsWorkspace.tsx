@@ -10,6 +10,8 @@ import {
   computePickAllocationProposals,
   computePutawayProposal,
   resolveEffectiveWmsPolicy,
+  selectWmsPickingReservations,
+  wmsPickingConfirmation,
   isPositiveWmsReceiptQuantity,
   WMS_RECEIPT_QUANTITY_RULE,
   type WmsFlowState,
@@ -146,7 +148,7 @@ export default function WmsWorkspace({
       const pol = resolveEffectiveWmsPolicy(
         data.policies,
         activeWarehouseId,
-        hu.owner_party_id,
+        hu.owner_party_id ?? product?.owner_party_id,
         product?.id,
         product?.category_code,
       );
@@ -175,6 +177,8 @@ export default function WmsWorkspace({
       }),
     [activeWarehouseId, quants, data.bins, data.products, tasks, effectivePolicy],
   );
+
+  const pickingReservations = selectWmsPickingReservations(data, activeWarehouseId);
 
   const metrics = useMemo(() => {
     const uncheckedCount = hus.filter((h) => h.state === "STAGING_UNCHECKED").length;
@@ -298,7 +302,7 @@ export default function WmsWorkspace({
             ))}
           </div>
           <span className={styles.badge}>
-            Rotación activa: {effectivePolicy.rotation} · Lote entrada:{" "}
+            Política base · Rotación: {effectivePolicy.rotation} · Lote entrada:{" "}
             {effectivePolicy.capture_lot_on_receipt ? "SÍ" : "NO"} · Escaneo carga:{" "}
             {effectivePolicy.require_label_scan_on_load ? "SÍ" : "NO"}
           </span>
@@ -501,7 +505,7 @@ export default function WmsWorkspace({
                       const pol = resolveEffectiveWmsPolicy(
                         data.policies,
                         activeWarehouseId,
-                        hu.owner_party_id,
+                        hu.owner_party_id ?? prod?.owner_party_id,
                         prod?.id,
                         prod?.category_code,
                       );
@@ -773,6 +777,9 @@ export default function WmsWorkspace({
             </div>
 
             <h3>Reservas activas (ALLOCATED) pendientes de confirmar Picking</h3>
+            {pickingReservations.unresolvedCount > 0 && (
+              <p role="status">No se muestran {pickingReservations.unresolvedCount} reservas sin inventario verificable en los datos cargados. Actualiza los datos antes de operar.</p>
+            )}
             <div className={styles.scroll}>
               <table className={styles.table}>
                 <thead>
@@ -785,17 +792,13 @@ export default function WmsWorkspace({
                   </tr>
                 </thead>
                 <tbody>
-                  {data.reservations
-                    .filter((r) => r.status === "ALLOCATED")
-                    .map((res) => {
+                  {pickingReservations.rows.map(({ reservation: res, policy }) => {
                       const inp = pickInputs[res.id] ?? {
                         scannedBatch: res.batch_number ?? "",
                         resourceId: "",
                       };
-                      const batchMatches =
-                        !effectivePolicy.capture_lot_on_pick ||
-                        !res.batch_number ||
-                        inp.scannedBatch.trim() === res.batch_number;
+                      const { canConfirm: batchMatches, requirement: pickingRule } =
+                        wmsPickingConfirmation(res, policy, inp.scannedBatch);
                       return (
                         <tr key={res.id}>
                           <td>
@@ -831,9 +834,7 @@ export default function WmsWorkspace({
                                 className={screenButton.primary}
                                 disabled={!data.canEdit || busy || !batchMatches}
                                 title={
-                                  !batchMatches
-                                    ? "El lote escaneado debe coincidir con el lote reservado (WMS_LOT_MISMATCH)"
-                                    : "Confirmar picking"
+                                  !batchMatches ? pickingRule : "Confirmar picking"
                                 }
                                 onClick={() =>
                                   void runAction("PICK", {
@@ -845,6 +846,7 @@ export default function WmsWorkspace({
                               >
                                 Confirmar Picking
                               </button>
+                              <small>{pickingRule}</small>
                             </div>
                           </td>
                         </tr>
@@ -887,8 +889,11 @@ export default function WmsWorkspace({
                         volume: "",
                         stateOk: true,
                       };
+                      const loadPolicy = resolveEffectiveWmsPolicy(
+                        data.policies, hu.warehouse_id, hu.owner_party_id,
+                      );
                       const codeMatches =
-                        !effectivePolicy.require_label_scan_on_load ||
+                        !loadPolicy.require_label_scan_on_load ||
                         inp.scannedCode.trim() === hu.code;
                       return (
                         <tr key={hu.id}>
@@ -918,7 +923,7 @@ export default function WmsWorkspace({
                               <small className={styles.controlOk}>
                                 Control OK ({hu.state_controlled_at.slice(11, 19)})
                               </small>
-                            ) : effectivePolicy.require_state_control_on_load && hu.state !== "LOADED" ? (
+                            ) : loadPolicy.require_state_control_on_load && hu.state !== "LOADED" ? (
                               <small className={styles.controlPending}>
                                 Control Pendiente
                               </small>
@@ -1036,10 +1041,10 @@ export default function WmsWorkspace({
                                         !data.canEdit ||
                                         busy ||
                                         !codeMatches ||
-                                        (effectivePolicy.require_state_control_on_load && !hu.state_controlled_at)
+                                        (loadPolicy.require_state_control_on_load && !hu.state_controlled_at)
                                       }
                                       title={
-                                        effectivePolicy.require_state_control_on_load && !hu.state_controlled_at
+                                        loadPolicy.require_state_control_on_load && !hu.state_controlled_at
                                           ? "Requiere superar el control de estado previo a la carga (WMS_CONTROL_PENDING)"
                                           : !codeMatches
                                           ? "Escanea el código exacto de la etiqueta SSCC/LPN antes de cargar (WMS_LABEL_MISMATCH)"
@@ -1054,6 +1059,10 @@ export default function WmsWorkspace({
                                     >
                                       Confirmar Carga (LOAD)
                                     </button>
+                                    <small>
+                                      {loadPolicy.require_state_control_on_load ? "Control de estado obligatorio. " : "Control de estado opcional. "}
+                                      {loadPolicy.require_label_scan_on_load ? "Escanea la etiqueta exacta antes de cargar." : "Escaneo de etiqueta opcional."}
+                                    </small>
                                   </div>
                                 )}
                               </div>

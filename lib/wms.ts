@@ -555,10 +555,13 @@ export function resolveEffectiveWmsPolicy(
   ownerPartyId?: string | null,
   productId?: string | null,
   categoryCode?: string | null,
+  asOf = Date.now(),
 ): WmsBehaviorPolicyParams {
   const applicable = policies
     .filter((p) => {
       if (p.warehouse_id !== warehouseId || p.superseded_at !== null) return false;
+      const effectiveAt = Date.parse(p.effective_from);
+      if (!Number.isFinite(effectiveAt) || effectiveAt > asOf) return false;
       if (p.scope === "WAREHOUSE") return true;
       if (p.scope === "OWNER") return !!ownerPartyId && p.owner_party_id === ownerPartyId;
       if (p.scope === "CATEGORY") {
@@ -592,6 +595,50 @@ export function resolveEffectiveWmsPolicy(
   }
   merged.forbid_picking_unlocated = true;
   return merged;
+}
+
+/**
+ * A reservation belongs to the warehouse of its quant, not to the current
+ * selector by default. Missing quants/products cannot establish row policy;
+ * do not offer a confirmation using a guessed warehouse or product.
+ */
+export function selectWmsPickingReservations(
+  data: Pick<WmsOverviewData, "reservations" | "quants" | "products" | "policies">,
+  warehouseId: string,
+  asOf = Date.now(),
+) {
+  const quantById = new Map(data.quants.map((q) => [q.id, q]));
+  const productById = new Map(data.products.map((p) => [p.id, p]));
+  const rows: Array<{ reservation: WmsReservation; policy: WmsBehaviorPolicyParams | null }> = [];
+  let unresolvedCount = 0;
+  for (const reservation of data.reservations) {
+    if (reservation.status !== "ALLOCATED") continue;
+    const quant = quantById.get(reservation.quant_id);
+    if (!quant) { unresolvedCount++; continue; }
+    if (quant.warehouse_id !== warehouseId) continue;
+    const product = productById.get(quant.product_id);
+    const policy = product ? resolveEffectiveWmsPolicy(
+      data.policies, quant.warehouse_id, quant.owner_party_id ?? product.owner_party_id,
+      product.id, product.category_code, asOf,
+    ) : null;
+    rows.push({ reservation, policy });
+  }
+  return { rows, unresolvedCount };
+}
+
+export function wmsPickingConfirmation(
+  reservation: Pick<WmsReservation, "batch_number">,
+  policy: WmsBehaviorPolicyParams | null,
+  scannedBatch: string,
+) {
+  if (!policy) return { canConfirm: false, requirement: "No se puede confirmar: faltan los datos del producto para verificar la política." };
+  if (policy.capture_lot_on_pick && reservation.batch_number) {
+    return {
+      canConfirm: scannedBatch.trim() === reservation.batch_number,
+      requirement: "El lote escaneado debe coincidir con el lote reservado (WMS_LOT_MISMATCH).",
+    };
+  }
+  return { canConfirm: true, requirement: "La política no exige escanear un lote para esta reserva." };
 }
 
 /**
