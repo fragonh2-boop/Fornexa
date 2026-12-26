@@ -32,7 +32,7 @@ export default function WmsStockGrid({ data, warehouseId, refreshing }: { data: 
     const controller = new AbortController();
     async function readStock() {
       try {
-        const res = await fetch("/api/wms/stock?warehouse_id=" + encodeURIComponent(warehouseId), {
+        const res = await fetch(`/api/wms/stock?warehouse_id=${encodeURIComponent(warehouseId)}`, {
           cache: "no-store", signal: controller.signal,
         });
         const json = await res.json();

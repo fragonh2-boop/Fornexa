@@ -14,23 +14,23 @@ function missingSchemaIdentifier(error: { code?: string; message?: string }, cod
 const STOCK_LIMIT = 1000;
 
 async function queryWmsQuants(
-  db: ReturnType<typeof createSupabaseAdmin>,
   tenantId: string,
   warehouseId?: string,
   countStock = false,
 ) {
+  // The admin factory creates an independent stateless client. Keep its actual
+  // origin local to the two inventory projections, rather than passing it through.
+  const db = createSupabaseAdmin();
   function query(e1: boolean) {
     const options = countStock ? { count: "exact" as const } : undefined;
-    // Keep literal projections for both schema versions (including ACE indexing).
-    let builder = (e1
+    const ordered = e1
       ? db.from("inventory_quants").select(
           "id,warehouse_id,bin_id,product_id,owner_party_id,batch_number,serial_number,expiry_date,quantity_on_hand,quantity_reserved,uom,stock_status,flow_state,hu_id,updated_at", options)
+          .eq("tenant_id", tenantId).order("updated_at", { ascending: false })
       : db.from("inventory_quants").select(
-          "id,warehouse_id,bin_id,product_id,owner_party_id,batch_number,serial_number,expiry_date,quantity_on_hand,quantity_reserved,uom,stock_status,updated_at", options))
-      .eq("tenant_id", tenantId);
-    if (warehouseId) builder = builder.eq("warehouse_id", warehouseId);
-    const ordered = builder.order("updated_at", { ascending: false });
-    return (warehouseId ? ordered.order("id", { ascending: true }) : ordered).limit(STOCK_LIMIT);
+          "id,warehouse_id,bin_id,product_id,owner_party_id,batch_number,serial_number,expiry_date,quantity_on_hand,quantity_reserved,uom,stock_status,updated_at", options)
+          .eq("tenant_id", tenantId).order("updated_at", { ascending: false });
+    return (warehouseId ? ordered.eq("warehouse_id", warehouseId).order("id", { ascending: true }) : ordered).limit(STOCK_LIMIT);
   }
 
   let result = await query(true);
@@ -60,7 +60,7 @@ export async function loadWmsStock(tenantId: string, warehouseId: string) {
     .eq("tenant_id", tenantId).eq("id", warehouseId).limit(1);
   if (warehouse.error) throw new Error("No se pudo verificar el almacén.", { cause: warehouse.error });
   if (!warehouse.data?.length) return null;
-  const { quants, count, schemaReady } = await queryWmsQuants(db, tenantId, warehouseId, true);
+  const { quants, count, schemaReady } = await queryWmsQuants(tenantId, warehouseId, true);
   // Missing count is not evidence that a potentially capped result is complete.
   const partial = count == null || count !== quants.length;
   return { warehouseId, quants, partial, schemaReady };
@@ -142,7 +142,7 @@ export async function loadWmsData(
     throw new Error("No se pudieron cargar los datos maestros de almacenes.");
   }
 
-  const { quants: quantsData, schemaReady: quantSchemaReady } = await queryWmsQuants(db, tenantId, warehouseId);
+  const { quants: quantsData, schemaReady: quantSchemaReady } = await queryWmsQuants(tenantId, warehouseId);
   let schemaReady = quantSchemaReady;
 
   let policies: WmsOverviewData["policies"] = [];

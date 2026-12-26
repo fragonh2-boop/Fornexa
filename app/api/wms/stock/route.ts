@@ -11,7 +11,7 @@ function response(data: unknown, status = 200) {
 
 export async function GET(request: Request) {
   const auth = await getAuthenticatedContext();
-  if (!auth) return response({ error: "No autorizado.", code: "WMS_FORBIDDEN" }, 401);
+  if (!auth) return Response.json({ error: "No autorizado.", code: "WMS_FORBIDDEN" }, { status: 401, headers: { "Cache-Control": "no-store" } });
   const warehouseId = new URL(request.url).searchParams.get("warehouse_id");
   if (!warehouseId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(warehouseId)) {
     return response({ error: "Selecciona un almacén válido." }, 400);

@@ -62,7 +62,7 @@ test("Stock grid: request scoped to warehouse, never fall back to tenant-wide qu
   assert.match(route,/if \(!stock\).*404/);
   assert.match(route,/Cache-Control.*no-store/);
   assert.doesNotMatch(route,/export async function POST/);
-  assert.match(grid,/fetch\("\/api\/wms\/stock\?warehouse_id=" \+ encodeURIComponent\(warehouseId\)/);
+  assert.match(grid,/fetch\(`\/api\/wms\/stock\?warehouse_id=\$\{encodeURIComponent\(warehouseId\)\}`/);
   assert.match(grid,/controller\.abort\(\)/);
   assert.match(grid,/snapshot\?\.source === data && snapshot\.warehouseId === warehouseId/);
   assert.match(grid,/quants: stock\?\.quants \?\? \[\]/);
