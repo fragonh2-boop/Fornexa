@@ -2,35 +2,47 @@ import assert from "node:assert/strict";
 import test, { beforeEach, mock } from "node:test";
 
 type DbError = { code?: string; message: string };
-type Result = { data: Record<string, unknown>[] | null; error: DbError | null };
-type Query = { table: string; columns: string; filters: [string, unknown][] };
+type Result = { data: Record<string, unknown>[] | null; error: DbError | null; count?: number | null };
+type Query = { table: string; columns: string; filters: [string, unknown][]; orders: [string, boolean][]; limit: number; count: boolean };
 let results = new Map<string, Result[]>();
 let queries: Query[] = [];
+let fixture = new Map<string, Record<string, unknown>[]>();
+let simulatedServerLimit = 1000;
 
 mock.module(new URL("../lib/supabase-admin.ts", import.meta.url).href, {
   namedExports: { createSupabaseAdmin: () => ({
     from(table: string) {
-      const query: Query = { table, columns: "", filters: [] };
+      const query: Query = { table, columns: "", filters: [], orders: [], limit: Infinity, count: false };
       queries.push(query);
       const builder = {
-        select(columns: string) { query.columns = columns; return builder; },
+        select(columns: string, opts?: { count: string }) { query.columns = columns; query.count = opts?.count === "exact"; return builder; },
         eq(column: string, value: unknown) { query.filters.push([column, value]); return builder; },
-        order() { return builder; },
-        limit() { return builder; },
+        order(column: string, opts?: { ascending?: boolean }) { query.orders.push([column, opts?.ascending !== false]); return builder; },
+        limit(n: number) { query.limit = n; return builder; },
         in() { return builder; },
         is() { return builder; },
         then(resolve: (value: Result) => unknown) {
-          return Promise.resolve(results.get(table)?.shift() ?? { data: [], error: null }).then(resolve);
+          const scripted = results.get(table)?.shift();
+          if (scripted) return Promise.resolve(scripted).then(resolve);
+          const rows = (fixture.get(table) ?? []).filter(row => query.filters.every(([k,v]) => row[k] === v));
+          rows.sort((a,b) => {
+            for (const [k, asc] of query.orders) {
+              const diff = String(a[k]).localeCompare(String(b[k]));
+              if (diff) return asc ? diff : -diff;
+            }
+            return 0;
+          });
+          return Promise.resolve({ data: rows.slice(0, Math.min(query.limit, simulatedServerLimit)), error: null, count: query.count ? rows.length : null }).then(resolve);
         },
       };
       return builder;
     },
   }) },
 });
-const { loadWmsData } = await import("../lib/wms-loader.ts");
+const { loadWmsData, loadWmsStock } = await import("../lib/wms-loader.ts");
 const tenant = "10000000-0000-4000-8000-000000000001";
 const e1Tables = ["warehouse_behavior_policies", "warehouse_resources", "handling_units", "handling_unit_contents", "stock_reservations", "warehouse_tasks"];
-beforeEach(() => { results = new Map(); queries = []; });
+beforeEach(() => { results = new Map(); queries = []; fixture = new Map(); simulatedServerLimit = 1000; });
 function fail(table: string, error: DbError) { results.set(table, [{ data: null, error }]); }
 
 test("WMS loader propagates RLS, authentication and network errors without empty-stock fallback", async () => {
@@ -93,4 +105,69 @@ test("disabled E2 does not query tables absent from the production schema", asyn
   assert.deepEqual(data.proposals, []);
   assert.deepEqual(data.replenishmentRules, []);
   assert.ok(!queries.some(({ table }) => ["replenishment_rules", "wms_proposals"].includes(table)));
+});
+
+const A = "20000000-0000-4000-8000-000000000001";
+const B = "20000000-0000-4000-8000-000000000002";
+const otherTenant = "10000000-0000-4000-8000-000000000099";
+function stockFixture() {
+  fixture.set("warehouses", [{ id:A, tenant_id:tenant }, { id:B, tenant_id:tenant }, { id:"other", tenant_id:otherTenant }]);
+  fixture.set("inventory_quants", [
+    ...Array.from({ length: 1002 }, (_,i) => ({ id: "A-" + String(i).padStart(4,"0"), tenant_id:tenant, warehouse_id:A, updated_at:"2026-12-26", quantity_on_hand:10, quantity_reserved:2 })).reverse(),
+    { id:"B-before", tenant_id:tenant, warehouse_id:B, updated_at:"2026-12-25", quantity_on_hand:5, quantity_reserved:1 },
+    { id:"foreign", tenant_id:otherTenant, warehouse_id:B, updated_at:"2026-12-27", quantity_on_hand:99, quantity_reserved:0 },
+  ]);
+}
+test("Stock: warehouse filter precedes cap, tenant authority and deterministic order are enforced", async () => {
+  stockFixture();
+  const b = await loadWmsStock(tenant,B);
+  assert.deepEqual(b?.quants.map(q => q.id), ["B-before"]);
+  assert.equal(b?.partial,false);
+  assert.deepEqual(queries.map(q=>q.table),["warehouses","inventory_quants"]);
+  assert.deepEqual(queries[1].filters,[["tenant_id",tenant],["warehouse_id",B]]);
+  assert.deepEqual(queries[1].orders,[["updated_at",false],["id",true]]);
+  assert.equal(queries[1].limit,1000);
+  assert.equal(queries[1].count,true);
+  const a = await loadWmsStock(tenant,A);
+  assert.equal(a?.quants.length,1000);
+  assert.equal(a?.partial,true);
+  assert.equal(a?.quants[0].id,"A-0000");
+  assert.equal(a?.quants.at(-1)?.id,"A-0999");
+  assert.equal((await loadWmsData(tenant)).quants.some(q=>q.id==="B-before"),false,"operational overview remains unchanged");
+  assert.deepEqual((await loadWmsData(tenant,B)).quants.map(q=>q.id),["B-before"]);
+});
+test("Stock: legacy fallback preserves tenant/warehouse scope and count", async () => {
+  stockFixture();
+  fail("inventory_quants",{code:"42703",message:"column inventory_quants.flow_state does not exist"});
+  const result = await loadWmsStock(tenant,B);
+  assert.equal(result?.schemaReady,false);
+  assert.deepEqual(result?.quants.map(q=>q.id),["B-before"]);
+  assert.equal(result?.quants[0].flow_state,null);
+  assert.equal(result?.partial,false);
+  assert.deepEqual(queries[1].filters,queries[2].filters);
+  assert.deepEqual(queries[1].orders,queries[2].orders);
+  assert.equal(queries[2].count,true);
+});
+test("Stock: inaccessible warehouse returns no data, errors propagate, unknown count stays partial", async () => {
+  stockFixture();
+  assert.equal(await loadWmsStock(tenant,"other"),null);
+  assert.equal(queries.some(q=>q.table==="inventory_quants"),false);
+  for (const table of ["warehouses","inventory_quants"]) {
+    const err = {code:"42501",message:"Permission denied: "+table};
+    fail(table,err);
+    await assert.rejects(loadWmsStock(tenant,B),(e:Error)=>e.cause===err);
+  }
+  results.set("inventory_quants",[{data:[],error:null,count:null}]);
+  assert.equal((await loadWmsStock(tenant,B))?.partial,true);
+  fixture.set("inventory_quants",[]);
+  const empty = await loadWmsStock(tenant,B);
+  assert.deepEqual(empty?.quants,[]);
+  assert.equal(empty?.partial,false);
+});
+test("Stock: a server cap below the requested limit is still reported as partial", async () => {
+  stockFixture();
+  simulatedServerLimit=10;
+  const result = await loadWmsStock(tenant,A);
+  assert.equal(result?.quants.length,10);
+  assert.equal(result?.partial,true);
 });

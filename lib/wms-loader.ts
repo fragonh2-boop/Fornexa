@@ -11,6 +11,61 @@ function missingSchemaIdentifier(error: { code?: string; message?: string }, cod
   return names.some((name) => identifiers.includes(name));
 }
 
+const STOCK_LIMIT = 1000;
+
+async function queryWmsQuants(
+  db: ReturnType<typeof createSupabaseAdmin>,
+  tenantId: string,
+  warehouseId?: string,
+  countStock = false,
+) {
+  function query(e1: boolean) {
+    const options = countStock ? { count: "exact" as const } : undefined;
+    // Keep literal projections for both schema versions (including ACE indexing).
+    let builder = (e1
+      ? db.from("inventory_quants").select(
+          "id,warehouse_id,bin_id,product_id,owner_party_id,batch_number,serial_number,expiry_date,quantity_on_hand,quantity_reserved,uom,stock_status,flow_state,hu_id,updated_at", options)
+      : db.from("inventory_quants").select(
+          "id,warehouse_id,bin_id,product_id,owner_party_id,batch_number,serial_number,expiry_date,quantity_on_hand,quantity_reserved,uom,stock_status,updated_at", options))
+      .eq("tenant_id", tenantId);
+    if (warehouseId) builder = builder.eq("warehouse_id", warehouseId);
+    const ordered = builder.order("updated_at", { ascending: false });
+    return (warehouseId ? ordered.order("id", { ascending: true }) : ordered).limit(STOCK_LIMIT);
+  }
+
+  let result = await query(true);
+  let schemaReady = true;
+  if (result.error) {
+    if (!missingSchemaIdentifier(result.error, ["42703", "PGRST204"], ["flow_state", "hu_id"])) {
+      throw new Error("No se pudo cargar el inventario de almacenes.", { cause: result.error });
+    }
+    schemaReady = false;
+    result = await query(false);
+    if (result.error) throw new Error("No se pudo cargar el inventario de almacenes.", { cause: result.error });
+  }
+  const quants: WmsOverviewData["quants"] = (result.data ?? []).map((q: any) => ({
+    ...q,
+    quantity_on_hand: Number(q.quantity_on_hand ?? 0),
+    quantity_reserved: Number(q.quantity_reserved ?? 0),
+    ...(!schemaReady ? { flow_state: null, hu_id: null } : {}),
+  }));
+  return { quants, schemaReady, count: result.count };
+}
+
+// The stock view reads only the selected tenant-owned warehouse. It does not
+// change the operational overview or fetch any unrelated operational tables.
+export async function loadWmsStock(tenantId: string, warehouseId: string) {
+  const db = createSupabaseAdmin();
+  const warehouse = await db.from("warehouses").select("id")
+    .eq("tenant_id", tenantId).eq("id", warehouseId).limit(1);
+  if (warehouse.error) throw new Error("No se pudo verificar el almacén.", { cause: warehouse.error });
+  if (!warehouse.data?.length) return null;
+  const { quants, count, schemaReady } = await queryWmsQuants(db, tenantId, warehouseId, true);
+  // Missing count is not evidence that a potentially capped result is complete.
+  const partial = count == null || count !== quants.length;
+  return { warehouseId, quants, partial, schemaReady };
+}
+
 export async function loadWmsData(
   tenantId: string,
   warehouseId?: string,
@@ -87,49 +142,8 @@ export async function loadWmsData(
     throw new Error("No se pudieron cargar los datos maestros de almacenes.");
   }
 
-  // Query inventory_quants with flow_state & hu_id if migration is applied, fallback to base columns otherwise
-  let quantsData: WmsOverviewData["quants"] = [];
-  let schemaReady = true;
-
-  const quantsE1 = await db
-    .from("inventory_quants")
-    .select(
-      "id,warehouse_id,bin_id,product_id,owner_party_id,batch_number,serial_number,expiry_date,quantity_on_hand,quantity_reserved,uom,stock_status,flow_state,hu_id,updated_at",
-    )
-    .eq("tenant_id", tenantId)
-    .order("updated_at", { ascending: false })
-    .limit(1000);
-
-  if (quantsE1.error) {
-    if (!missingSchemaIdentifier(quantsE1.error, ["42703", "PGRST204"], ["flow_state", "hu_id"])) {
-      throw new Error("No se pudo cargar el inventario de almacenes.", { cause: quantsE1.error });
-    }
-    schemaReady = false;
-    const quantsFallback = await db
-      .from("inventory_quants")
-      .select(
-        "id,warehouse_id,bin_id,product_id,owner_party_id,batch_number,serial_number,expiry_date,quantity_on_hand,quantity_reserved,uom,stock_status,updated_at",
-      )
-      .eq("tenant_id", tenantId)
-      .order("updated_at", { ascending: false })
-      .limit(1000);
-    if (quantsFallback.error) {
-      throw new Error("No se pudo cargar el inventario de almacenes.", { cause: quantsFallback.error });
-    }
-    quantsData = (quantsFallback.data ?? []).map((q: any) => ({
-      ...q,
-      quantity_on_hand: Number(q.quantity_on_hand ?? 0),
-      quantity_reserved: Number(q.quantity_reserved ?? 0),
-      flow_state: null,
-      hu_id: null,
-    }));
-  } else {
-    quantsData = (quantsE1.data ?? []).map((q: any) => ({
-      ...q,
-      quantity_on_hand: Number(q.quantity_on_hand ?? 0),
-      quantity_reserved: Number(q.quantity_reserved ?? 0),
-    }));
-  }
+  const { quants: quantsData, schemaReady: quantSchemaReady } = await queryWmsQuants(db, tenantId, warehouseId);
+  let schemaReady = quantSchemaReady;
 
   let policies: WmsOverviewData["policies"] = [];
   let resources: WmsOverviewData["resources"] = [];

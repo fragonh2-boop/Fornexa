@@ -395,7 +395,7 @@ export default function WmsWorkspace({
           </div>
         )}
 
-        {tab === "Stock" && <WmsStockGrid key={activeWarehouseId} data={data} warehouseId={activeWarehouseId} />}
+        {tab === "Stock" && <WmsStockGrid key={activeWarehouseId + ":" + String(loading)} data={data} warehouseId={activeWarehouseId} refreshing={loading} />}
 
         {/* TAB 2: RECEPCIÓN Y PLAYA */}
         {tab === "Recepción y Playa" && (

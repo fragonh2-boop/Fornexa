@@ -108,6 +108,13 @@ export const memorandumPending: MemorandumPending[] = [
   },
   {
     area: "Funcional",
+    title: "Almacenes — consulta de stock acotada al almacén",
+    summary: "Candidatura para consultar el stock del almacén seleccionado antes de aplicar el límite, con orden estable y aviso de carga parcial. La vista no reutiliza el recorte de inventario global ni presenta un error de consulta como ausencia de stock. Se conserva el control operativo del servidor; pendiente de CI y validación funcional, sin cambios de esquema ni datos.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
+    area: "Funcional",
     title: "Almacenes — submenú de políticas y recursos",
     summary: "Candidatura para trasladar políticas y recursos a Configuración → Almacenes, con formularios por ámbito, requisitos visibles, conservación de parámetros no modificados y comprobación previa de versiones. Se mantiene la regla de oro de picking y permisos de planificación/administración del servidor; no habilita reposición E2. Pendiente de CI y validación funcional, sin cambios de esquema ni datos.",
     priority: "Ahora",
