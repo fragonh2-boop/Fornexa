@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import Link from "next/link";
 import DockConfigWorkspace from "./DockConfigWorkspace";
 import EmailWorkspace, { type EmailEvent } from "./EmailWorkspace";
 import ComboConfigWorkspace from "./ComboConfigWorkspace";
@@ -30,7 +31,7 @@ export type IntegrationsData = {
   eventsToday: string | null;
 };
 
-export default function IntegracionesClient({ data, simulation = false, emailHistory }: { data: IntegrationsData; basePath?: DashboardBasePath; simulation?: boolean; emailHistory?: EmailEvent[] }) {
+export default function IntegracionesClient({ data, basePath = "/dashboard", simulation = false, emailHistory }: { data: IntegrationsData; basePath?: DashboardBasePath; simulation?: boolean; emailHistory?: EmailEvent[] }) {
   const { queue, mappings, eventsToday } = data;
   const [tab, setTab] = useState("Conectores");
   const [search, setSearch] = useState("");
@@ -64,7 +65,7 @@ export default function IntegracionesClient({ data, simulation = false, emailHis
       { label: "Eventos hoy", value: eventsToday ?? "—", detail: "Entrada + salida" },
     ]} />
 
-    <nav className={styles.filters} aria-label="Pestañas de configuración">{["Conectores", "Combos", "Almacenamiento", "Correo", "Muelles", "Interfaz"].map(name => <button type="button" key={name} className={tab === name ? screenButton.primary : screenButton.secondary} aria-pressed={tab === name} onClick={() => setTab(name)}>{name}</button>)}</nav>
+    <nav className={styles.filters} aria-label="Pestañas de configuración">{["Conectores", "Combos", "Almacenamiento", "Correo", "Muelles", "Interfaz"].map(name => <button type="button" key={name} className={tab === name ? screenButton.primary : screenButton.secondary} aria-pressed={tab === name} onClick={() => setTab(name)}>{name}</button>)}{simulation || basePath !== "/dashboard" ? <button type="button" className={screenButton.secondary} disabled>Almacenes</button> : <Link className={screenButton.secondary} href={`${basePath}/integraciones/almacenes`}>Almacenes</Link>}</nav>
     {tab === "Muelles" && !simulation && <DockConfigWorkspace />}
     {tab === "Muelles" && simulation && <p>Configuración de muelles disponible en el entorno autenticado.</p>}
     <div hidden={tab !== "Interfaz"}><InterfaceConfigWorkspace /></div>

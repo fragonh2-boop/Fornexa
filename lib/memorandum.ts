@@ -93,6 +93,20 @@ export const memorandumPending: MemorandumPending[] = [
     state: "En seguimiento",
   },
   {
+    area: "Funcional",
+    title: "Almacenes — grid de stock por registro",
+    summary: "Candidatura para separar la vista física del almacén y el stock en una pestaña independiente, con búsqueda, filtros, ordenación y paginación. Muestra cantidades físicas, reservadas y saldo registrado por unidad de medida, lote, ubicación, propietario y estado, sin confundir el saldo con disponibilidad operativa confirmada. Pendiente de CI y validación visual; sin cambios de esquema ni datos.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
+    area: "Funcional",
+    title: "Almacenes — submenú de políticas y recursos",
+    summary: "Candidatura para trasladar políticas y recursos a Configuración → Almacenes, con formularios por ámbito, requisitos visibles, conservación de parámetros no modificados y comprobación previa de versiones. Se mantiene la regla de oro de picking y permisos de planificación/administración del servidor; no habilita reposición E2. Pendiente de CI y validación funcional, sin cambios de esquema ni datos.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
     area: "Técnico",
     title: "Tablas: caja por debajo del pliegue en pantallas bajas",
     summary: "Las cabeceras ya se mantienen fijas y la barra horizontal vive dentro de la caja de la tabla. Aun así, cuando el módulo acumula métricas y filtros por encima, la caja puede empezar por debajo del pliegue en pantallas de poca altura y obliga a desplazar la página antes de llegar a ella. Falta decidir si conviene anclarla también en vertical.",
