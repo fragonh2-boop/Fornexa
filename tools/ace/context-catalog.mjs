@@ -27,6 +27,7 @@ const ANALYZER_RULE_FILES = [
   './context-pwa-probe.mjs',
   './context-storage-helper-probe.mjs',
   './context-sql-lineage-probe.mjs',
+  './context-sql-check-history.mjs',
   './context-profiles.mjs',
   './context-graph.mjs',
   './context-inventory.mjs',

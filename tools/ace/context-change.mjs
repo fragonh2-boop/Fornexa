@@ -8,6 +8,7 @@ import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { createHash } from 'node:crypto';
 import { buildExplicitRoutineLineage, compareExplicitRlsInventory } from './context-sql-lineage-probe.mjs';
+import { REVIEWED_CHECK_SCOPE, reviewedCheckCandidateFingerprint } from './context-sql-check-history.mjs';
 import { buildGitCatalog, computeAnalyzerRulesDigest } from './context-catalog.mjs';
 import { ALIAS_FIXTURE_CONFIG } from './context-alias-provenance.mjs';
 import { plan as v7BudgetPlan } from './context-budget.mjs';
@@ -431,7 +432,8 @@ function compareCheckPredicateColumns(base,head,diffEntries){
   const group=c=>{
     const inv=c.sqlLineage?.checkInventory,ledger=inv?.predicateColumnEvidence;
     if(!ledger)return {reason:'missing-predicate-column-ledger'};
-    const supportsNearby=ledger.scope==='same-create-conditional-add-or-nearby-source-only-v4';
+    const supportsReviewedHistory=ledger.scope===REVIEWED_CHECK_SCOPE;
+    const supportsNearby=supportsReviewedHistory||ledger.scope==='same-create-conditional-add-or-nearby-source-only-v4';
     const supportsUnqualifiedLocal=supportsNearby||ledger.scope==='same-create-or-conditional-add-column-source-only-v3';
     const supportsConditionalAdd=supportsUnqualifiedLocal||ledger.scope==='qualified-same-create-or-conditional-add-column-source-only-v2';
     if((!supportsConditionalAdd&&ledger.scope!=='qualified-same-create-statement-source-only')||ledger.databaseState!=='not-verified'||
@@ -441,12 +443,18 @@ function compareCheckPredicateColumns(base,head,diffEntries){
     if(compareCheckInventory(c,c,[]).status!=='comparable')return {reason:'invalid-parent-check-inventory'};
     const parents=inv.rows.filter(r=>r.kind==='check-declaration');
     if(ledger.rows.length!==parents.length)return {reason:'predicate-column-row-count'};
-    const variants=new Map();
+    const variants=new Map();let reviewedRows=0,reviewedRefs=0;
     for(const [i,r] of ledger.rows.entries()){
       const d=parents[i];
       if(!r||point(r)!==point(d)||['path','blob','line','schema','table','sourceIdentity','predicateDigest'].some(k=>r[k]!==d[k])||
         !Array.isArray(r.references))return {reason:'predicate-column-parent-mismatch'};
       const nearby=r.status==='nearby-conditional-add-source-witnesses';
+      let historicalFingerprint=null;
+      if(Object.hasOwn(r,'historicalSourceCandidates')){
+        if(!supportsReviewedHistory||r.status!=='unresolved'||d.form!=='alter-table'||d.column!==null||!d.sourceIdentity||!d.constraintName||
+          !(historicalFingerprint=reviewedCheckCandidateFingerprint(r.historicalSourceCandidates,d,c.sqlLineage)))return {reason:'invalid-reviewed-historical-candidates'};
+        reviewedRows++;reviewedRefs+=r.historicalSourceCandidates.references.length;
+      }
       if(!nearby&&Object.hasOwn(r,'nearbyDeclaration'))return {reason:'unexpected-nearby-declaration'};
       if(r.status==='unresolved'){
         if(typeof r.reason!=='string'||!r.reason||r.references.length||
@@ -495,10 +503,11 @@ function compareCheckPredicateColumns(base,head,diffEntries){
       // occurrence multiplicity and the relative lines within the unchanged predicate.
       const refs=r.references.map(x=>[x.column,x.definitionDigest,x.conditional,x.referenceLines.map(line=>line-r.line)])
         .sort((a,b)=>a[0].localeCompare(b[0]));
-      const key=JSON.stringify([d.path,d.schema,d.table,d.constraintName,d.column,d.form,d.predicateDigest,d.notValid,d.noInherit,r.status,r.reason,refs,...(nearby?[!!r.nearbyDeclaration.interveningNamedDrop]:[])]);
+      const key=JSON.stringify([d.path,d.schema,d.table,d.constraintName,d.column,d.form,d.predicateDigest,d.notValid,d.noInherit,r.status,r.reason,refs,...(nearby?[!!r.nearbyDeclaration.interveningNamedDrop]:[]),...(historicalFingerprint?[historicalFingerprint]:[])]);
       if(!variants.has(key))variants.set(key,[]);
       variants.get(key).push({...r,constraintName:d.constraintName,column:d.column,form:d.form,notValid:d.notValid,noInherit:d.noInherit});
     }
+    if(supportsReviewedHistory&&(ledger.reviewedHistoricalCandidates!==reviewedRows||ledger.reviewedHistoricalReferences!==reviewedRefs))return {reason:'invalid-reviewed-historical-counts'};
     return {variants};
   };
   const b=group(base),h=group(head);if(b.reason||h.reason)return fail(b.reason?'base:'+b.reason:'head:'+h.reason);
@@ -508,7 +517,7 @@ function compareCheckPredicateColumns(base,head,diffEntries){
       const other=to.variants.get(key)||[];if(rows.length<=other.length)continue;
       const r=rows[0];out.push({schema:r.schema,table:r.table,constraintName:r.constraintName,path:r.path,status:r.status,reason:r.reason,
         baseCount:side==='base'?rows.length:other.length,headCount:side==='head'?rows.length:other.length,count:rows.length-other.length,
-        changedEvidence:changed.has(r.path)?[r.path]:[],evidence:rows});
+        changedEvidence:[...new Set([r.path,...(r.historicalSourceCandidates?.references??[]).flatMap(x=>[x.source.path,...x.shapeHistory.map(y=>y.path),...x.opaqueFences.map(y=>y.path)])])].filter(p=>changed.has(p)).sort(),evidence:rows});
     }
   };
   emit(b,h,lost,'base');emit(h,b,added,'head');

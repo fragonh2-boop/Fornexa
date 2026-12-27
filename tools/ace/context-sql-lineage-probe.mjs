@@ -1,5 +1,6 @@
 // Static SQL routine history only. This never determines applied database state.
 import { createHash } from 'node:crypto';
+import { attachReviewedCheckCandidates, REVIEWED_CHECK_SCOPE, selfTestReviewedCheckCandidates } from './context-sql-check-history.mjs';
 const activePattern=/^supabase\/migrations\/(\d{8}|\d{14})_[^/]+\.sql$/;
 const rollbackPattern=/^supabase\/migrations\/rollback\/[^/]+\.sql$/;
 const types=new Map(Object.entries({
@@ -225,14 +226,14 @@ export function explicitNamedChecksInStatement(text,startLine) {
 // VALIDATE CONSTRAINT is an independent named operation; it need not refer to a CHECK constraint.
 // A deliberately small expression grammar for same-statement source identifiers.
 // Never resolves SQL functions/types or infers the current database schema.
-function checkPredicateColumnReferences(predicate, declarations, lineAt) {
+function checkPredicateColumnReferences(predicate, declarations, lineAt, historical=false) {
   const unknown=reason=>({status:'unresolved',reason,references:[]});
   if(predicate.length>16384)return unknown('predicate-budget');
   const tokens=[];
   for(let at=0;at<predicate.length;){
     const tail=predicate.slice(at),space=/^\s+/.exec(tail);
     if(space){at+=space[0].length;continue;}
-    const m=/^(?:'(?:[^'\\]|'')*'|(?:\d+(?:\.\d+)?)(?:[eE][+-]?\d+)?|[a-z_][a-z0-9_]*|<=|>=|<>|!=|[(),+*/%<>=~-])/i.exec(tail);
+    const m=(historical?/^(?:'(?:[^'\\]|'')*'|(?:\d+(?:\.\d+)?)(?:[eE][+-]?\d+)?|[a-z_][a-z0-9_]*|<=|>=|<>|!=|::|[(),\[\]+*/%<>=~-])/i:/^(?:'(?:[^'\\]|'')*'|(?:\d+(?:\.\d+)?)(?:[eE][+-]?\d+)?|[a-z_][a-z0-9_]*|<=|>=|<>|!=|[(),+*/%<>=~-])/i).exec(tail);
     if(!m)return unknown('unsupported-predicate-token');
     const raw=m[0],value=raw.toLowerCase(),kind=raw[0]==="'"?'string':/^\d/.test(raw)?'number':/^[a-z_]/i.test(raw)?'word':'symbol';
     tokens.push({value,kind,at});at+=raw.length;
@@ -268,9 +269,18 @@ function checkPredicateColumnReferences(predicate, declarations, lineAt) {
   const sum=()=>{product();while(['+','-'].includes(peek())){i++;product();}};
   const compare=()=>{
     sum();
+    if(historical&&take('=')){
+      if(take('any')) {
+        need('(');need('array');need('[');
+        const item=()=>{if(tokens[i++]?.kind!=='string')throw Error(reason);need('::');need('text');};
+        item();while(take(','))item();need(']');need(')');return;
+      }
+      sum();return;
+    }
     if(['=','<>','!=','<','>','<=','>=','~'].includes(peek())){i++;sum();return;}
-    if(take('is')){take('not');if(!['null','true','false'].includes(peek()))throw Error(reason);i++;return;}
+    if(take('is')){take('not');if(historical&&take('distinct')){need('from');sum();return;}if(!['null','true','false'].includes(peek()))throw Error(reason);i++;return;}
     const neg=take('not');
+    if(historical&&take('like')){if(tokens[i++]?.kind!=='string')throw Error(reason);return;}
     if(take('between')){sum();need('and');sum();return;}
     if(take('in')){need('(');nested(expression);while(take(','))nested(expression);need(')');return;}
     if(neg)throw Error(reason);
@@ -708,9 +718,16 @@ export function buildExplicitRoutineLineage(files, bootstrapFiles=[]) {
     tableDeclarations,tableIssues};
   const checkInventory={scope:'explicit-active-migration-check-declarations-and-validate-operations-only',databaseState:'not-verified',
     coverageComplete:false,status:explicitOrderComparable&&!checkIssues.length?'source-witnesses-only':'partial-source-witnesses',
-    rows:checkRows,issues:checkIssues,predicateColumnEvidence:{scope:'same-create-conditional-add-or-nearby-source-only-v4',databaseState:'not-verified',coverageComplete:false,
+    rows:checkRows,issues:checkIssues,predicateColumnEvidence:{scope:REVIEWED_CHECK_SCOPE,databaseState:'not-verified',coverageComplete:false,
        status:explicitOrderComparable&&!checkIssues.length?'source-witnesses-only':'partial-source-witnesses',rows:checkPredicateRows}};
   const columnLineage=buildExplicitColumnLineage(ordered,bootstrapFiles,explicitOrderComparable);
+  if(explicitOrderComparable&&!checkIssues.length&&columnLineage.explicitOrderComparable){
+    attachReviewedCheckCandidates({ordered,opaque,checkRows,checkPredicateRows,columnLineage,
+      parsers:{scanStatements,explicitColumnsInStatement,explicitCheckInventoryInStatement,splitSqlParts,lexSqlTopLevel,checkPredicateColumnReferences}});
+  }
+  const reviewedRows=checkPredicateRows.filter(r=>r.historicalSourceCandidates);
+  checkInventory.predicateColumnEvidence.reviewedHistoricalCandidates=reviewedRows.length;
+  checkInventory.predicateColumnEvidence.reviewedHistoricalReferences=reviewedRows.reduce((n,r)=>n+r.historicalSourceCandidates.references.length,0);
   const rlsLineage=buildExplicitRlsInventory([...files.map(f=>({...f,origin:f.path.includes('/rollback/')?'rollback':'standard-migration'})),
     ...bootstrapFiles.map(f=>({...f,origin:f.path.includes('/git-only-sql/')?'git-only-bootstrap':'empty-db-bootstrap'}))]);
   return {scope:'explicit-top-level-only',databaseState:'not-verified',explicitOrderComparable,triggerLineage,foreignKeyLineage,columnLineage,rlsLineage,checkInventory,activeMigrations:files.filter(f=>/^supabase\/migrations\/[^/]+\.sql$/.test(f.path)).length,readableActiveMigrations:ordered.filter(f=>!f.rollback).length,declarationCount,routines,rollback,opaqueStatements:opaque,issues};
@@ -966,6 +983,7 @@ export function lineageFromTree(treeMap,readBlob) {
 }
 
 export function selfTestSqlLineage(assert) {
+  selfTestReviewedCheckCandidates(assert,{scanStatements,explicitColumnsInStatement,explicitCheckInventoryInStatement,splitSqlParts,lexSqlTopLevel,checkPredicateColumnReferences});
   const f=(i,code,folder='')=>({path:'supabase/migrations/'+folder+'2026010'+i+'000000_x.sql',blob:String(i).repeat(40),code});
   const decl=(id='public.f',arg='p uuid',replace='or replace ')=>"CREATE "+replace+"FUNCTION "+id+"("+arg+") RETURNS text AS $$ SELECT 'x;'; $$ LANGUAGE sql;";
   const build=buildExplicitRoutineLineage;
@@ -1201,7 +1219,7 @@ export function selfTestSqlLineage(assert) {
     assert.equal(witness('CREATE TABLE public.a (x int); ALTER TABLE public.a ADD CHECK (x>0);').reason,'alter-history-not-proven');
     const sameAdd='ALTER TABLE public.a ADD COLUMN IF NOT EXISTS x int CHECK (x>0);';
     assert.equal(witness(sameAdd).status,'same-conditional-add-column-source-witness');
-    assert.equal(predicate(sameAdd).scope,'same-create-conditional-add-or-nearby-source-only-v4');
+    assert.equal(predicate(sameAdd).scope,REVIEWED_CHECK_SCOPE);
     assert.deepEqual(refs(sameAdd),['x']);
     assert.equal(witness(sameAdd).references[0].conditional,true);
     const multilineAdd=witness('ALTER TABLE public.a ADD COLUMN IF NOT EXISTS x int\n CHECK (x>0);');
