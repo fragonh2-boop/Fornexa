@@ -37,6 +37,13 @@ export const memorandumPending: MemorandumPending[] = [
     state: "En seguimiento",
   },
   {
+    area: "Funcional",
+    title: "Acceso directo a una pantalla después de iniciar sesión",
+    summary: "Candidatura para conservar un único destino de dashboard inequívoco al iniciar sesión con contraseña, incluida la pestaña Stock. Los destinos externos, las rutas ambiguas y las rutas ajenas al dashboard mantienen la vuelta al inicio. No cambia la validación del usuario, permisos, cookies, recuperación ni primer acceso. Pendiente de CI y recorrido autenticado.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
     area: "Técnico",
     title: "Autenticación — destinos internos de retorno",
     summary: "Candidatura para unificar la validación del retorno de autenticación con la comprobación de destinos internos ya existente. Se conservan el intercambio de sesión, las cookies, la recuperación y el primer acceso. Pendiente de validación e integración.",

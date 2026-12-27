@@ -27,6 +27,16 @@ export function safeInternalPath(value: string | null | undefined, fallback: str
     : fallback;
 }
 
+// Only resume a dashboard page after a password sign-in. Keep recovery,
+// callbacks, API routes and any ambiguous encoded path out of this flow.
+export function passwordLoginDestination(values: readonly string[]): string | null {
+  if (values.length !== 1) return null;
+  const destination = safeInternalPath(values[0], "");
+  const pathname = destination.split(/[?#]/, 1)[0];
+  if (!/^\/dashboard(?:\/[A-Za-z0-9_-]+)*\/?$/.test(pathname)) return null;
+  return destination;
+}
+
 export function loginErrorMessage(message: string) {
   const normalized = message.toLowerCase();
 

@@ -6,6 +6,7 @@ import {
   isSafeTokenHash,
   loginErrorMessage,
   parseAuthEmailFlow,
+  passwordLoginDestination,
   recoveryVerificationPath,
   resetPasswordPath,
   safeInternalPath,
@@ -89,4 +90,46 @@ test("first-access email copy is distinct from password recovery", () => {
   assert.equal(authEmailCopy("first-access").tag, "first-access");
   assert.equal(authEmailCopy("recover").tag, "password-recovery");
   assert.notEqual(authEmailCopy("first-access").subject, authEmailCopy("recover").subject);
+});
+
+
+test("password login restores a single unambiguous dashboard deep link", () => {
+  const origin = "https://fornexa.example.invalid";
+  const accepted = [
+    "/dashboard", "/dashboard/", "/dashboard/almacenes?tab=stock",
+    "/dashboard/viajes?today=1#list", "/dashboard/almacenes/123-ab?owner=a%26b",
+    "/dashboard/almacenes?return=https%3A%2F%2Fexample.invalid",
+  ];
+  for (const target of accepted) {
+    const login = new URL("/login", origin);
+    login.searchParams.set("next", target);
+    const destination = passwordLoginDestination(login.searchParams.getAll("next"));
+    assert.equal(destination, target);
+    assert.equal(new URL(destination!, origin).origin, origin);
+  }
+  const rejected = [
+    "", "/login", "/reset-password?firstAccess=1", "/onboarding", "/api/cmr",
+    "//external.example.invalid", "https://external.example.invalid",
+    "/dashboard-evil", "/dashboard//foo", "/dashboard/../api/cmr",
+    "/dashboard/%2e%2e/api/cmr", "/dashboard/%252e%252e/api/cmr",
+    "/dashboard/%2f%2fexternal.example.invalid", "/dashboard/%5cfoo",
+    "/dashboard/\\foo", "/dashboard/\nfoo", "/dashboard?x=\tfoo",
+  ];
+  for (const target of rejected) {
+    assert.equal(passwordLoginDestination([target]), null, JSON.stringify(target));
+  }
+  assert.equal(passwordLoginDestination([]), null);
+  assert.equal(passwordLoginDestination(["/dashboard/almacenes?tab=stock", "/dashboard/viajes"]), null);
+});
+
+test("password login uses the validated destination only after successful sign-in", async () => {
+  const source = await readFile(new URL("../app/login/page.tsx", import.meta.url), "utf8");
+  const signIn = source.indexOf("await supabase.auth.signInWithPassword");
+  const errorBranch = source.indexOf("if (error)", signIn);
+  const success = source.indexOf('emitAuthTelemetry("LOGIN_SUCCESS", email)', errorBranch);
+  const navigate = source.indexOf('const destination = passwordLoginDestination(searchParams.getAll("next"));', success);
+  assert.ok(signIn >= 0 && errorBranch > signIn && success > errorBranch && navigate > success);
+  assert.match(source.slice(errorBranch, success), /return;/);
+  assert.match(source.slice(navigate), /if \(destination\) router\.push\(destination\);\s*else router\.push\("\/dashboard"\);/);
+  assert.equal(source.match(/passwordLoginDestination\(searchParams\.getAll\("next"\)\)/g)?.length, 1);
 });

@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { FormEvent, Suspense, useEffect, useMemo, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
-import { loginErrorMessage, type AuthEmailFlow } from "@/lib/auth-flow";
+import { loginErrorMessage, passwordLoginDestination, type AuthEmailFlow } from "@/lib/auth-flow";
 import FornexaLogo from "../components/FornexaLogo";
 
 type AccessMode = "session" | "first-access" | "recover";
@@ -118,7 +118,9 @@ function LoginForm() {
         return;
       }
       emitAuthTelemetry("LOGIN_SUCCESS", email);
-      router.push("/dashboard");
+      const destination = passwordLoginDestination(searchParams.getAll("next"));
+      if (destination) router.push(destination);
+      else router.push("/dashboard");
       router.refresh();
     } catch {
       emitAuthTelemetry("LOGIN_FAILURE", email, "CLIENT_OR_NETWORK_ERROR");
