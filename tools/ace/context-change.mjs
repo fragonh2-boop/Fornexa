@@ -421,7 +421,7 @@ function compareCheckInventory(base,head,diffEntries){
   return {status:'comparable',reason:null,lost,added,orderChanges};
 }
 
-// Compare same-CREATE and same-conditional-ADD source evidence independently of CHECK declarations.
+// Compare same-statement and bounded nearby source evidence independently of CHECK declarations.
 // A reference is not proof of a live column or a validated constraint.
 function compareCheckPredicateColumns(base,head,diffEntries){
   const fail=reason=>({status:'incomparable',reason,lost:[],added:[]});
@@ -431,7 +431,8 @@ function compareCheckPredicateColumns(base,head,diffEntries){
   const group=c=>{
     const inv=c.sqlLineage?.checkInventory,ledger=inv?.predicateColumnEvidence;
     if(!ledger)return {reason:'missing-predicate-column-ledger'};
-    const supportsUnqualifiedLocal=ledger.scope==='same-create-or-conditional-add-column-source-only-v3';
+    const supportsNearby=ledger.scope==='same-create-conditional-add-or-nearby-source-only-v4';
+    const supportsUnqualifiedLocal=supportsNearby||ledger.scope==='same-create-or-conditional-add-column-source-only-v3';
     const supportsConditionalAdd=supportsUnqualifiedLocal||ledger.scope==='qualified-same-create-or-conditional-add-column-source-only-v2';
     if((!supportsConditionalAdd&&ledger.scope!=='qualified-same-create-statement-source-only')||ledger.databaseState!=='not-verified'||
       ledger.coverageComplete!==false||!Array.isArray(ledger.rows))return {reason:'invalid-predicate-column-ledger'};
@@ -445,17 +446,30 @@ function compareCheckPredicateColumns(base,head,diffEntries){
       const d=parents[i];
       if(!r||point(r)!==point(d)||['path','blob','line','schema','table','sourceIdentity','predicateDigest'].some(k=>r[k]!==d[k])||
         !Array.isArray(r.references))return {reason:'predicate-column-parent-mismatch'};
+      const nearby=r.status==='nearby-conditional-add-source-witnesses';
+      if(!nearby&&Object.hasOwn(r,'nearbyDeclaration'))return {reason:'unexpected-nearby-declaration'};
       if(r.status==='unresolved'){
         if(typeof r.reason!=='string'||!r.reason||r.references.length||
           (d.form==='alter-table'&&r.reason!=='alter-history-not-proven')||
           (d.form==='create-table'&&d.schema===null&&r.reason!=='unqualified-table'))return {reason:'invalid-unresolved-predicate-columns'};
-      }else if(r.status==='same-create-source-witnesses'||r.status==='same-conditional-add-column-source-witness'||r.status==='unqualified-same-create-local-source-witness'){
+      }else if(r.status==='same-create-source-witnesses'||r.status==='same-conditional-add-column-source-witness'||r.status==='unqualified-same-create-local-source-witness'||nearby){
         const sameAdd=r.status==='same-conditional-add-column-source-witness',localOnly=r.status==='unqualified-same-create-local-source-witness';
         if(r.reason!==null||(localOnly?
           (!supportsUnqualifiedLocal||d.schema!==null||d.sourceIdentity!==null||d.form!=='create-table'||!d.column||r.references.length!==1):
           (d.schema===null||(sameAdd?
           (!supportsConditionalAdd||d.form!=='alter-table'||!d.column||r.references.length!==1):
-          d.form!=='create-table'))))return {reason:'invalid-resolved-predicate-columns'};
+          nearby?(!supportsNearby||d.form!=='alter-table'||d.column!==null||!d.constraintName||!r.references.length):d.form!=='create-table'))))return {reason:'invalid-resolved-predicate-columns'};
+        const declaration=r.nearbyDeclaration,drop=declaration?.interveningNamedDrop;
+        if(nearby){
+          const validPoint=p=>p&&p.path===r.path&&p.blob===r.blob&&p.sourceIdentity===r.sourceIdentity&&
+            positive(p.line)&&p.line<=r.line&&positive(p.statementOrdinal);
+          if(!validPoint(declaration)||declaration.historicalBinding!=='not-verified'||
+            !Object.hasOwn(declaration,'interveningNamedDrop')||
+            declaration.statementOrdinal!==r.statementOrdinal-(drop===null?1:2)||
+            (drop!==null&&(!validPoint(drop)||drop.statementOrdinal!==r.statementOrdinal-1||
+              drop.line<declaration.line||drop.constraintName!==d.constraintName)))
+            return {reason:'invalid-nearby-declaration'};
+        }
         const names=new Set(),clauses=new Set();
         for(const ref of r.references){
           if(!ref||!ident(ref.column)||names.has(ref.column)||clauses.has(ref.declarationClauseIndex)||
@@ -463,6 +477,17 @@ function compareCheckPredicateColumns(base,head,diffEntries){
             typeof ref.conditional!=='boolean'||((sameAdd||localOnly)&&(ref.column!==d.column||ref.declarationClauseIndex!==d.clauseIndex||!ref.conditional||ref.declarationLine>r.line))||!Array.isArray(ref.referenceLines)||!ref.referenceLines.length||
             ref.referenceLines.some((line,j)=>!positive(line)||line<r.line||(j>0&&line<=ref.referenceLines[j-1])))
             return {reason:'invalid-predicate-column-reference'};
+          if(nearby){
+            const cols=c.sqlLineage?.columnLineage;
+            const matches=Array.isArray(cols?.columns)?cols.columns.filter(x=>x&&x.identity===r.sourceIdentity+'.'+ref.column&&
+              x.tableIdentity===r.sourceIdentity&&x.column===ref.column):[];
+            const history=matches?.length===1?matches[0].history:null;
+            if(!ref.conditional||ref.declarationLine<declaration.line||ref.declarationLine>(drop?.line??r.line)||
+              !Array.isArray(history)||!history.some(e=>e&&e.path===r.path&&e.blob===r.blob&&e.origin==='standard-migration'&&
+                e.tableIdentity===r.sourceIdentity&&e.column===ref.column&&e.kind==='declare'&&e.form==='add-column'&&
+                e.conditional===true&&e.line===ref.declarationLine&&e.clauseIndex===ref.declarationClauseIndex&&e.definitionDigest===ref.definitionDigest))
+              return {reason:'invalid-nearby-column-reference'};
+          }
           names.add(ref.column);clauses.add(ref.declarationClauseIndex);
         }
       }else return {reason:'unknown-predicate-column-status'};
@@ -470,7 +495,7 @@ function compareCheckPredicateColumns(base,head,diffEntries){
       // occurrence multiplicity and the relative lines within the unchanged predicate.
       const refs=r.references.map(x=>[x.column,x.definitionDigest,x.conditional,x.referenceLines.map(line=>line-r.line)])
         .sort((a,b)=>a[0].localeCompare(b[0]));
-      const key=JSON.stringify([d.path,d.schema,d.table,d.constraintName,d.column,d.form,d.predicateDigest,d.notValid,d.noInherit,r.status,r.reason,refs]);
+      const key=JSON.stringify([d.path,d.schema,d.table,d.constraintName,d.column,d.form,d.predicateDigest,d.notValid,d.noInherit,r.status,r.reason,refs,...(nearby?[!!r.nearbyDeclaration.interveningNamedDrop]:[])]);
       if(!variants.has(key))variants.set(key,[]);
       variants.get(key).push({...r,constraintName:d.constraintName,column:d.column,form:d.form,notValid:d.notValid,noInherit:d.noInherit});
     }
@@ -1645,6 +1670,34 @@ function selfTestCheckPredicateColumnComparison(assert){
     r=>r.references[0].declarationClauseIndex=1,r=>r.references[0].declarationLine=2,r=>r.references=[]]){
     const h=structuredClone(localOnly);malformed(h.sqlLineage.checkInventory.predicateColumnEvidence.rows[0]);
     assert.equal(compare(h,localOnly).status,'incomparable');
+  }
+  const nearAdd='ALTER TABLE public.a ADD COLUMN IF NOT EXISTS x int; ';
+  const nearDrop='ALTER TABLE public.a DROP CONSTRAINT IF EXISTS c; ';
+  const nearCheck='ALTER TABLE public.a ADD CONSTRAINT c CHECK(x>0);';
+  const recent=make(nearAdd+nearDrop+nearCheck),recentRow=c=>c.sqlLineage.checkInventory.predicateColumnEvidence.rows[0];
+  assert.equal(recentRow(recent).status,'nearby-conditional-add-source-witnesses');
+  assert.equal(compare(recent,recent).status,'comparable');
+  assert.equal(compare(make('-- shift\n'+nearAdd+nearDrop+nearCheck,'2'.repeat(40)),recent).lost.length,0);
+  assert.equal(compare(make(nearAdd+nearCheck),recent).lost.length,1);
+  assert.equal(compare(make(nearAdd.replace('x int','x bigint')+nearDrop+nearCheck),recent).added.length,1);
+  const oldNear=structuredClone(recent);
+  oldNear.sqlLineage.checkInventory.predicateColumnEvidence.scope='same-create-or-conditional-add-column-source-only-v3';
+  assert.equal(compare(oldNear,recent).status,'incomparable');
+  delete recentRow(oldNear).nearbyDeclaration;
+  Object.assign(recentRow(oldNear),{status:'unresolved',reason:'alter-history-not-proven',references:[]});
+  assert.equal(compare(recent,oldNear).added[0].status,'nearby-conditional-add-source-witnesses');
+  for(const malformed of [r=>delete r.nearbyDeclaration,r=>r.nearbyDeclaration.historicalBinding='verified',
+    r=>r.nearbyDeclaration.statementOrdinal++,r=>r.nearbyDeclaration.blob='2'.repeat(40),
+    r=>r.nearbyDeclaration.path='other.sql',r=>r.nearbyDeclaration.sourceIdentity='private.a',
+    r=>r.nearbyDeclaration.interveningNamedDrop.constraintName='wrong',
+    r=>r.nearbyDeclaration.interveningNamedDrop.statementOrdinal++,r=>r.references[0].conditional=false,
+    r=>r.references[0].definitionDigest='f'.repeat(64),r=>r.references[0].declarationClauseIndex++,
+    r=>r.references=[],r=>r.nearbyDeclaration.line=999]){
+    const h=structuredClone(recent);malformed(recentRow(h));assert.equal(compare(h,recent).status,'incomparable');
+  }
+  for(const columns of [null,{},[],[null]]){
+    const h=structuredClone(recent);h.sqlLineage.columnLineage.columns=columns;
+    assert.equal(compare(h,recent).status,'incomparable');
   }
   const unq=make(sql.replace('public.a','a'));
   assert.equal(compare(unq,unq).status,'comparable');
