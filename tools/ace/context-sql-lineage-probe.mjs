@@ -282,7 +282,7 @@ function checkPredicateColumnReferences(predicate, declarations, lineAt) {
   return {status:'same-create-source-witnesses',reason:null,references:[...found.values()].sort((a,b)=>a.column.localeCompare(b.column))};
 }
 
-export function explicitCheckInventoryInStatement(text,startLine) {
+export function explicitCheckInventoryInStatement(text,startLine,nearby=null) {
   const pattern='(?:'+ident+'\\.)?'+ident;
   const create=new RegExp('^create\\s+table\\s+(?:if\\s+not\\s+exists\\s+)?('+pattern+')\\s*\\(','i').exec(text);
   const alter=new RegExp('^alter\\s+table\\s+(?:if\\s+exists\\s+)?(?:only\\s+)?('+pattern+')\\s+','i').exec(text);
@@ -370,10 +370,56 @@ export function explicitCheckInventoryInStatement(text,startLine) {
             evidence={...local,status:'unqualified-same-create-local-source-witness'};
         }
       }
+      if(evidence.reason==='alter-history-not-proven'&&nearby&&sourceIdentity===nearby.sourceIdentity&&
+        column===null&&name&&(!nearby.provenance.interveningNamedDrop||nearby.provenance.interveningNamedDrop.constraintName===name)){
+        const local=checkPredicateColumnReferences(predicate.slice(0,balanced.close),nearby.columns,
+          offset=>lineAt(part.offset+w.end+open[0].length+offset));
+        if(local.reason===null&&local.references.length)
+          evidence={...local,status:'nearby-conditional-add-source-witnesses',nearbyDeclaration:nearby.provenance};
+      }
       predicateColumns.push({schema,table,sourceIdentity,clauseIndex,checkIndex:row.checkIndex,line:row.line,predicateDigest:row.predicateDigest,...evidence});
     }
   }
   return {rows,issues,predicateColumns};
+}
+
+// Narrow, same-file, nearby conditional ADD declarations only. Do not bind a
+// historical CHECK to the live schema: IF NOT EXISTS may skip a declaration.
+function nearbyCheckDeclaration(stmts,i,inventory,file,ordinal){
+  if(i<1||inventory.issues.length||!inventory.rows.length)return null;
+  const header=new RegExp('^alter\\s+table\\s+('+qid+')\\s+','i');
+  const drop=new RegExp('^drop\\s+constraint\\s+if\\s+exists\\s+('+ident+')$','i');
+  const check=new RegExp('^add\\s+constraint\\s+('+ident+')\\s+check\\s*\\(','i');
+  const parse=stmt=>{
+    const h=header.exec(stmt?.text??'');if(!h)return null;
+    const parts=splitSqlParts(stmt.text.slice(h[0].length),h[0].length);
+    return parts?{identity:h[1].toLowerCase(),parts}:null;
+  };
+  const target=parse(stmts[i]);if(!target)return null;
+  const names=new Set(inventory.rows.map(r=>r.constraintName));
+  if(names.size!==inventory.rows.length||inventory.rows.some(r=>r.kind!=='check-declaration'||r.form!=='alter-table'||
+    r.column!==null||!r.constraintName||r.sourceIdentity!==target.identity))return null;
+  if(target.parts.some((p,k)=>{
+    const a=check.exec(p.text),d=drop.exec(p.text);
+    return a?!inventory.rows.some(r=>r.clauseIndex===k&&r.constraintName===a[1].toLowerCase()):!d||!names.has(d[1].toLowerCase());
+  }))return null;
+  const point=j=>({path:file.path,blob:file.blob,sourceIdentity:target.identity,line:stmts[j].startLine,statementOrdinal:ordinal-(i-j)});
+  let j=i-1,interveningNamedDrop=null;
+  const prior=parse(stmts[j]);
+  if(prior?.identity===target.identity&&prior.parts.length===1){
+    const d=drop.exec(prior.parts[0].text);
+    if(d&&names.has(d[1].toLowerCase())){
+      interveningNamedDrop={...point(j),constraintName:d[1].toLowerCase()};j--;
+    }
+  }
+  if(j<0)return null;
+  const decl=parse(stmts[j]);
+  if(decl?.identity!==target.identity||decl.parts.some(p=>!/^add\s+column\s+if\s+not\s+exists\s+/i.test(p.text)))return null;
+  const columns=explicitColumnsInStatement(stmts[j].text,stmts[j].startLine);
+  if(columns.issues.length||columns.shapeIssues.length||columns.rows.length!==decl.parts.length||
+    columns.rows.some(d=>d.kind!=='declare'||d.form!=='add-column'||!d.conditional||d.tableIdentity!==target.identity)||
+    new Set(columns.rows.map(d=>d.column)).size!==columns.rows.length)return null;
+  return {sourceIdentity:target.identity,columns:columns.rows,provenance:{...point(j),historicalBinding:'not-verified',interveningNamedDrop}};
 }
 
 // Describe both endpoints independently without choosing between schemas or claiming live DDL.
@@ -557,7 +603,7 @@ export function buildExplicitRoutineLineage(files, bootstrapFiles=[]) {
   for(const f of ordered) {
     const stmts=scanStatements(f.code);
     if(stmts===null){issues.push({path:f.path,rollback:f.rollback,reason:'unterminated-sql-lexical-state'});continue;}
-    for(const stmt of stmts) {
+    for(const [stmtIndex,stmt] of stmts.entries()) {
       statementOrdinal++;
       const t=stmt.text.trim(),e={path:f.path,blob:f.blob,line:stmt.startLine};
       if(/^(?:copy\b|set\s+(?:local\s+|session\s+)?standard_conforming_strings\b)/i.test(t)){
@@ -569,7 +615,11 @@ export function buildExplicitRoutineLineage(files, bootstrapFiles=[]) {
         else tableDeclarations.push({...e,schema:tab[1]?.toLowerCase()??null,name:tab[2].toLowerCase()});
       }
       if(!f.rollback){
-        const check=explicitCheckInventoryInStatement(t,stmt.startLine);
+        let check=explicitCheckInventoryInStatement(t,stmt.startLine);
+        if(check.predicateColumns?.some(r=>r.reason==='alter-history-not-proven')){
+          const nearby=nearbyCheckDeclaration(stmts,stmtIndex,check,f,statementOrdinal);
+          if(nearby)check=explicitCheckInventoryInStatement(t,stmt.startLine,nearby);
+        }
         for(const row of check.rows)checkRows.push({path:f.path,blob:f.blob,...row,statementOrdinal});
         for(const row of check.predicateColumns??[])checkPredicateRows.push({path:f.path,blob:f.blob,...row,statementOrdinal});
         for(const issue of check.issues)checkIssues.push({path:f.path,blob:f.blob,...issue,statementOrdinal});
@@ -658,7 +708,7 @@ export function buildExplicitRoutineLineage(files, bootstrapFiles=[]) {
     tableDeclarations,tableIssues};
   const checkInventory={scope:'explicit-active-migration-check-declarations-and-validate-operations-only',databaseState:'not-verified',
     coverageComplete:false,status:explicitOrderComparable&&!checkIssues.length?'source-witnesses-only':'partial-source-witnesses',
-    rows:checkRows,issues:checkIssues,predicateColumnEvidence:{scope:'same-create-or-conditional-add-column-source-only-v3',databaseState:'not-verified',coverageComplete:false,
+    rows:checkRows,issues:checkIssues,predicateColumnEvidence:{scope:'same-create-conditional-add-or-nearby-source-only-v4',databaseState:'not-verified',coverageComplete:false,
        status:explicitOrderComparable&&!checkIssues.length?'source-witnesses-only':'partial-source-witnesses',rows:checkPredicateRows}};
   const columnLineage=buildExplicitColumnLineage(ordered,bootstrapFiles,explicitOrderComparable);
   const rlsLineage=buildExplicitRlsInventory([...files.map(f=>({...f,origin:f.path.includes('/rollback/')?'rollback':'standard-migration'})),
@@ -1151,7 +1201,7 @@ export function selfTestSqlLineage(assert) {
     assert.equal(witness('CREATE TABLE public.a (x int); ALTER TABLE public.a ADD CHECK (x>0);').reason,'alter-history-not-proven');
     const sameAdd='ALTER TABLE public.a ADD COLUMN IF NOT EXISTS x int CHECK (x>0);';
     assert.equal(witness(sameAdd).status,'same-conditional-add-column-source-witness');
-    assert.equal(predicate(sameAdd).scope,'same-create-or-conditional-add-column-source-only-v3');
+    assert.equal(predicate(sameAdd).scope,'same-create-conditional-add-or-nearby-source-only-v4');
     assert.deepEqual(refs(sameAdd),['x']);
     assert.equal(witness(sameAdd).references[0].conditional,true);
     const multilineAdd=witness('ALTER TABLE public.a ADD COLUMN IF NOT EXISTS x int\n CHECK (x>0);');
@@ -1164,6 +1214,23 @@ export function selfTestSqlLineage(assert) {
       assert.equal(witness(sql).reason,'alter-history-not-proven');
       assert.deepEqual(refs(sql),[]);
     }
+    const nearAdd='ALTER TABLE public.a ADD COLUMN IF NOT EXISTS x int;';
+    const nearDrop='ALTER TABLE public.a DROP CONSTRAINT IF EXISTS c;';
+    const nearCheck='ALTER TABLE public.a ADD CONSTRAINT c CHECK(x>0);';
+    for(const sql of [nearAdd+nearCheck,nearAdd+nearDrop+nearCheck]){
+      const row=witness(sql);assert.equal(row.status,'nearby-conditional-add-source-witnesses');
+      assert.equal(row.nearbyDeclaration.historicalBinding,'not-verified');
+      assert.equal(row.nearbyDeclaration.statementOrdinal,1);assert.deepEqual(row.references.map(r=>r.column),['x']);
+    }
+    for(const sql of [nearAdd+'DO $$ BEGIN NULL; END $$;'+nearCheck,nearAdd+'SELECT 1;'+nearCheck,
+      nearAdd+'ALTER TABLE public.a DROP COLUMN x;'+nearCheck,nearAdd+nearDrop.replace(' c;',' other;')+nearCheck,
+      nearAdd.replace(' IF NOT EXISTS','')+nearCheck,nearAdd.replace('public.a','private.a')+nearCheck,
+      nearAdd+nearCheck.replace('x>0','x>y'),nearAdd+nearCheck.replace('x>0','true'),nearAdd+nearCheck.replace('x>0','x::int>0'),
+      nearAdd.replace('x int','x int, ADD COLUMN IF NOT EXISTS x int')+nearCheck,
+      nearAdd+nearCheck.replace('CHECK(x>0);','CHECK(x>0), DROP COLUMN x;'),nearCheck,nearAdd+nearDrop+nearDrop+nearCheck]){
+      assert.equal(witness(sql).reason,'alter-history-not-proven');assert.deepEqual(refs(sql),[]);
+    }
+    assert.equal(build([f(1,nearAdd),f(2,nearCheck)]).checkInventory.predicateColumnEvidence.rows[0].reason,'alter-history-not-proven');
     const localCreate='CREATE TABLE IF NOT EXISTS a (x int CHECK (x>0));';
     assert.equal(witness(localCreate).status,'unqualified-same-create-local-source-witness');
     assert.equal(witness(localCreate).schema,null);assert.equal(witness(localCreate).sourceIdentity,null);
