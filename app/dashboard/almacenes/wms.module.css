@@ -334,29 +334,321 @@
   outline-offset: 3px;
 }
 
+/* Stock is a workspace, not a card nested under the operational KPI board.
+ * Scope every rule to Stock: other Almacenes tabs keep their existing layout. */
+.stockPage {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  height: 100dvh;
+  min-height: 100dvh;
+  padding: 8px 12px;
+}
+.stockPage:fullscreen {
+  background: var(--ui-page-bg);
+  width: 100%;
+  height: 100dvh;
+  min-height: 0;
+  overflow: auto;
+}
+.stockHeader {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  min-width: 0;
+}
+.stockHeading { flex: 1 1 180px; min-width: 0; }
+.stockHeading h1 { font-size: 22px; margin: 0; overflow-wrap: anywhere; }
+.stockHeading h1 span { color: var(--ui-muted); font-weight: 500; }
+.stockHeader .toolbar { flex: 1 1 auto; justify-content: flex-end; width: auto; }
+.stockHeader select { max-width: min(320px, 42vw); }
+.stockFocusNotice { flex-basis: 100%; margin: 0; color: var(--ui-muted); font-size: 12px; }
+.stockSection {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  gap: 6px;
+}
+.stockNavigation {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 5px 12px;
+  min-width: 0;
+}
+.stockNavigation .toolbar { flex: 1 1 auto; width: auto; gap: 5px; }
+.stockNavigation .toolbar button { padding: 5px 8px; border-radius: 6px; font-size: 12px; }
+.stockIndicators {
+  border: 1px solid var(--ui-line);
+  border-radius: 6px;
+  padding: 5px 8px;
+  background: var(--ui-surface);
+  font-size: 12px;
+  color: var(--ui-muted);
+  min-width: 0;
+  max-width: 100%;
+}
+.stockIndicators[open] { flex-basis: 100%; }
+.stockIndicators summary { cursor: pointer; font-weight: 700; }
+.stockIndicatorLine { display: flex; flex-wrap: wrap; gap: 8px 16px; padding: 6px 0; }
+.stockIndicatorLine strong { color: var(--ui-text); }
+.stockGridPanel {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  background: var(--ui-surface);
+  border: 1px solid var(--ui-line);
+  border-radius: 8px;
+  padding: 7px;
+}
+.stockGridPanel > h2 { font-size: 16px; margin: 4px; }
+.stockToolbar, .stockViewControls, .stockFooter, .stockPagination {
+  display: flex;
+  align-items: center;
+  gap: 6px 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
+}
+.stockToolbar { justify-content: flex-start; }
+.stockViewControls { margin-left: auto; }
+.stockSearch { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1 1 210px; font-size: 12px; font-weight: 700; }
+.stockSearch input, .stockMenuSearch input, .stockPagination select {
+  border: 1px solid var(--ui-line);
+  border-radius: 6px;
+  background: var(--ui-surface);
+  color: var(--ui-text);
+  padding: 5px 8px;
+  min-width: 0;
+  font-size: 12px;
+}
+.stockSearch input { width: 100%; max-width: 400px; }
+.stockToolbar button, .stockPagination button, .stockMenuFooter button { min-height: 29px; padding: 5px 9px; font-size: 12px; }
+.stockToolbar button[aria-pressed="true"] { border-color: var(--ui-accent); color: var(--ui-accent); background: var(--ui-accent-soft); }
+.stockColumnChooser { position: relative; font-size: 12px; min-width: 0; }
+.stockColumnChooser summary { padding: 6px 8px; cursor: pointer; border: 1px solid var(--ui-line); border-radius: 6px; font-weight: 700; }
+.stockColumnChooserList {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 8;
+  width: min(220px, 80vw);
+  max-height: min(360px, 60dvh);
+  overflow: auto;
+  background: var(--ui-surface);
+  border: 1px solid var(--ui-line);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(18, 32, 52, .15);
+  padding: 8px;
+}
+.stockColumnChooserList label, .stockChoice {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  padding: 4px 2px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.stockActiveFilters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.stockActiveFilters button {
+  background: var(--ui-accent-soft);
+  border: 1px solid var(--ui-line);
+  border-radius: 5px;
+  padding: 4px 7px;
+  color: var(--ui-accent);
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.stockActiveFilters button span { margin-left: 4px; }
+.stockStatus {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  min-width: 0;
+  padding: 3px 4px;
+  font-size: 11px;
+  color: var(--ui-muted);
+}
+.stockStatus strong { color: var(--ui-text); }
+.stockWarning { color: var(--ui-warning); background: var(--ui-warning-soft); padding: 3px 5px; border-radius: 4px; }
+.stockGridBody {
+  flex: 1 1 auto;
+  display: grid;
+  min-width: 0;
+  min-height: 0;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+}
+.stockGridWithInspector { grid-template-columns: minmax(0, 1fr) minmax(245px, 285px); gap: 8px; }
 .stockGridScroll {
-  max-height: 65vh;
+  min-height: 0;
   overflow: auto;
   border: 1px solid var(--ui-line);
-  border-radius: 9px;
+  border-radius: 6px;
+  background: var(--ui-surface);
 }
 .stockGrid {
-  min-width: 1280px;
+  table-layout: fixed;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 12px;
+}
+.stockGrid th, .stockGrid td {
+  border-right: 1px solid var(--ui-line);
+  padding: 5px 8px;
+  overflow-wrap: anywhere;
 }
 .stockGrid th {
   position: sticky;
   top: 0;
-  background: var(--ui-surface);
-  z-index: 1;
+  z-index: 2;
+  background: var(--ui-surface-subtle);
+  text-transform: none;
+  color: var(--ui-text);
 }
-.stockGrid th:first-child,
-.stockGrid td:first-child {
+.stockGrid th[data-stock-column="sku"], .stockGrid td[data-stock-column="sku"] {
   position: sticky;
   left: 0;
   background: var(--ui-surface);
+  z-index: 1;
 }
-.stockGrid th:first-child {
-  z-index: 2;
+.stockGrid th[data-stock-column="product"], .stockGrid td[data-stock-column="product"] {
+  position: sticky;
+  left: 145px;
+  background: var(--ui-surface);
+  z-index: 1;
+}
+.stockGrid th[data-stock-column="sku"], .stockGrid th[data-stock-column="product"] {
+  z-index: 3;
+  background: var(--ui-surface-subtle);
+}
+.stockGrid tbody tr:nth-child(even) td { background: var(--ui-surface-subtle); }
+.stockGrid tbody tr[data-selected="true"] td { background: var(--ui-accent-soft); }
+.stockGrid td[data-stock-column="physical"], .stockGrid td[data-stock-column="reserved"], .stockGrid td[data-stock-column="balance"] {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.stockColumnHead { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
+.stockColumnHead .gridSort { flex: 1 1 auto; font-size: 12px; font-weight: 700; min-width: 0; padding: 4px 0; }
+.stockFilterButton, .stockIconButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 25px;
+  min-height: 25px;
+  background: var(--ui-surface);
+  color: var(--ui-muted);
+  border: 1px solid var(--ui-line);
+  border-radius: 4px;
+  cursor: pointer;
+}
+.stockFilterActive { color: var(--ui-accent); background: var(--ui-accent-soft); border-color: var(--ui-accent); }
+.stockFilterButton:focus-visible, .stockIconButton:focus-visible, .stockRowLink:focus-visible,
+.stockColumnChooser summary:focus-visible, .stockIndicators summary:focus-visible { outline: 2px solid var(--ui-focus); outline-offset: 2px; }
+.stockRowLink {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ui-accent);
+  text-align: left;
+  cursor: pointer;
+  font-weight: 750;
+  overflow-wrap: anywhere;
+}
+.stockFilterMenu {
+  position: fixed;
+  z-index: 65;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  background: var(--ui-surface);
+  border: 1px solid var(--ui-line);
+  border-radius: 8px;
+  box-shadow: 0 10px 32px rgba(18, 32, 52, .22);
+  padding: 10px;
+  overflow: auto;
+  font-size: 12px;
+}
+.stockMenuHeading, .stockMenuSort, .stockMenuActions, .stockMenuFooter {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.stockMenuHeading { justify-content: space-between; }
+.stockMenuSort button, .stockMenuActions button {
+  border: 1px solid var(--ui-line);
+  border-radius: 5px;
+  padding: 5px 7px;
+  background: var(--ui-surface-subtle);
+  color: var(--ui-text);
+  cursor: pointer;
+  font-size: 12px;
+}
+.stockMenuSearch { display: grid; gap: 3px; font-weight: 700; }
+.stockMenuSearch input { width: 100%; }
+.stockChoiceList { max-height: 175px; min-height: 48px; overflow: auto; padding: 3px; border: 1px solid var(--ui-line); border-radius: 5px; }
+.stockChoice span { flex: 1 1 auto; min-width: 0; }
+.stockChoice small, .stockMenuCount { color: var(--ui-muted); }
+.stockMenuFooter { justify-content: flex-end; }
+.stockInspector {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  min-width: 0;
+  max-height: 100%;
+  overflow: auto;
+  padding: 12px;
+  border: 1px solid var(--ui-line);
+  border-radius: 6px;
+  background: var(--ui-surface-subtle);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.stockInspectorHeading { display: flex; gap: 6px; align-items: flex-start; justify-content: space-between; }
+.stockInspectorHeading h3 { margin: 3px 0; color: var(--ui-accent); font-size: 17px; }
+.stockInspectorHeading small { color: var(--ui-muted); font-weight: 750; }
+.stockInspector dl { margin: 0; }
+.stockInspector dl div { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 6px; border-top: 1px solid var(--ui-line); padding: 6px 0; }
+.stockInspector dt { color: var(--ui-muted); }
+.stockInspector dd { margin: 0; font-weight: 600; }
+.stockInspectorNotice { margin: 0; color: var(--ui-text); background: var(--ui-accent-soft); padding: 7px; border-radius: 5px; }
+.stockFooter { justify-content: space-between; font-size: 11px; color: var(--ui-muted); }
+.stockFooter > span { flex: 1 1 260px; overflow-wrap: anywhere; }
+.stockPagination label { display: flex; align-items: center; gap: 4px; }
+@media (max-width: 900px) {
+  .stockGridWithInspector { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(240px, 1fr) auto; }
+  .stockInspector { max-height: 36dvh; }
+  .stockHeader .toolbar { justify-content: flex-start; }
+}
+@media (max-width: 760px), (max-height: 600px) {
+  .stockPage { height: auto; min-height: 100dvh; }
+  .stockPage:fullscreen { height: auto; min-height: 100dvh; }
+  .stockGridScroll { height: max(300px, 60dvh); }
+  .stockGridWithInspector { grid-template-rows: auto auto; }
+  /* Leave room for non-pinned columns in a narrow viewport. */
+  .stockGrid th[data-stock-column="product"], .stockGrid td[data-stock-column="product"] { left: auto; }
+  .stockGrid td[data-stock-column="product"] { position: static; }
+  .stockGrid th[data-stock-column="product"] { z-index: 2; }
+  .stockViewControls { margin-left: 0; }
+  .stockColumnChooserList { position: static; max-width: 100%; }
+  .stockHeader select { max-width: 100%; }
 }
 
 .configField {

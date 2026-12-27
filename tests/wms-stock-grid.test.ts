@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { EMPTY_STOCK_FILTERS, filterStockGridRows, initialWmsStockTab, sortStockGridRows, stockGridRows } from "../lib/wms-stock-grid.ts";
+import { EMPTY_STOCK_FILTERS, filterStockGridRows, initialWmsStockTab, sortStockGridRows, stockGridRows,
+  filterStockColumns, stockColumnChoices, stockSetColumnFilter, stockColumnChoiceMatches, stockColumnLabel, stockColumnValue,
+  stockVisibleColumns, STOCK_GRID_ALL_COLUMNS, STOCK_GRID_OPERATION_COLUMNS, type StockGridRow } from "../lib/wms-stock-grid.ts";
 import { EMPTY_WMS_DATA, type WmsBin, type WmsProduct, type WmsQuant, type WmsZone } from "../lib/wms.ts";
 
 const p: WmsProduct = { id:"p", sku:"ART-2", name:"Café molido", category_code:null, uom_base:"KG", gross_weight_kg:null,
@@ -93,4 +95,73 @@ test("Stock grid: incomplete labels qualify empty search even with complete quan
   assert.match(grid,/Referencias incompletas/);
   assert.match(grid,/typeof json\.metadataIncomplete !== "boolean"/);
   assert.doesNotMatch(grid,/stockGridRows\(\{ \.\.\.data/);
+});
+
+test("Excel stock: OR dentro de columna, AND entre columnas, vacío explícito y limpieza",()=>{
+  const filters=stockSetColumnFilter({}, "quality", ["AVAILABLE","DAMAGED"], ["AVAILABLE","DAMAGED","RESERVED"]);
+  assert.deepEqual(filters,{quality:["AVAILABLE","DAMAGED"]});
+  const combined=stockSetColumnFilter(filters,"flow",["STORED"],["STORED","RESERVED","STAGING_CHECKED","NULL · Legado"]);
+  assert.deepEqual(filterStockColumns(rows,combined).map(r=>r.id),["a","b","e","f","g","j"]);
+  assert.deepEqual(filterStockColumns(rows,{quality:[]}),[]);
+  assert.deepEqual(stockSetColumnFilter({quality:[]},"quality",["DAMAGED","AVAILABLE","RESERVED"],["AVAILABLE","DAMAGED","RESERVED"]),{});
+  assert.deepEqual(stockSetColumnFilter({},"quality",["AVAILABLE","AVAILABLE","unknown"],["AVAILABLE","RESERVED"]),{quality:["AVAILABLE"]});
+  assert.deepEqual(stockSetColumnFilter({},"quality",[],["AVAILABLE"]),{quality:[]});
+});
+test("Excel stock: facets preserve loaded values and count against other filters, not themselves",()=>{
+  const searchRows=filterStockGridRows(rows,{...EMPTY_STOCK_FILTERS,search:"LOT-A"});
+  const choices=stockColumnChoices(rows,searchRows,{quality:["DAMAGED"],flow:["STORED"]},"quality");
+  assert.deepEqual(choices.map(c=>[c.value,c.count]),[["AVAILABLE",4],["DAMAGED",1],["RESERVED",0]]);
+  const lotChoices=stockColumnChoices(rows,searchRows,{quality:["DAMAGED"]},"lot");
+  assert.deepEqual(lotChoices.map(c=>[c.value,c.count]),[["LOT-A",1],["LOT-B",0]]);
+  assert.equal(choices.length,3);
+  assert.equal(rows.length,9,"the loaded snapshot must not be changed");
+});
+test("Excel stock: blanks, zero, null and non-finite quantities remain distinct",()=>{
+  const invalid:StockGridRow={...row("a"),id:"invalid",physical:Number.NaN};
+  assert.equal(stockColumnValue(invalid,"physical"),null);
+  assert.equal(stockColumnLabel(0),"0");
+  assert.equal(stockColumnLabel(null),"Sin dato verificado");
+  assert.equal(stockColumnLabel(""),"Vacío");
+  assert.equal(stockColumnChoiceMatches("Café","cafe"),true);
+  assert.equal(stockColumnChoiceMatches(0.2,"0,2"),true);
+  assert.equal(stockColumnChoiceMatches(0.2,"0.2"),true);
+  assert.deepEqual(filterStockColumns(rows,{balance:[0]}).map(r=>r.id),["b"]);
+  assert.deepEqual(filterStockColumns(rows,{balance:[null]}).map(r=>r.id),["g"]);
+  assert.deepEqual(stockColumnChoices([invalid,row("a")],[invalid,row("a")],{},"physical").map(c=>c.value),[10,null]);
+});
+test("Stock views: pinned identifiers cannot be removed, canonical order and no data mutation",()=>{
+  assert.equal(STOCK_GRID_ALL_COLUMNS.length,16);
+  assert.deepEqual(stockVisibleColumns([]).map(c=>c.key),["sku","product"]);
+  assert.deepEqual(stockVisibleColumns(["balance","sku","balance","bin"]).map(c=>c.key),["sku","product","bin","balance"]);
+  assert.equal(stockVisibleColumns(STOCK_GRID_ALL_COLUMNS).length,16);
+  assert.ok(stockVisibleColumns(STOCK_GRID_OPERATION_COLUMNS).length<16);
+  assert.equal(STOCK_GRID_ALL_COLUMNS.length,16);
+  assert.equal(stockVisibleColumns(STOCK_GRID_ALL_COLUMNS)[0].width,145);
+});
+test("Stock focus layout: operational metrics collapse, header contains filters, inspector is read-only",()=>{
+  const workspace=readFileSync(new URL("../app/dashboard/almacenes/WmsWorkspace.tsx",import.meta.url),"utf8");
+  const grid=readFileSync(new URL("../app/dashboard/almacenes/WmsStockGrid.tsx",import.meta.url),"utf8");
+  const css=readFileSync(new URL("../app/dashboard/almacenes/wms.module.css",import.meta.url),"utf8");
+  assert.match(workspace,/!stockTab && <MetricGrid/);
+  assert.match(workspace,/stockTab \? <details className=\{styles.stockIndicators\}/);
+  assert.match(workspace,/requestFullscreen\(\)/);
+  assert.match(workspace,/fullscreenchange/);
+  assert.match(workspace,/document\.exitFullscreen/);
+  assert.match(grid,/<thead>[\s\S]*?aria-expanded=\{menu\?\.key===key\}/);
+  assert.match(grid,/stockColumnChoices\(rows, searchRows, columnFilters, menu\.key\)/);
+  assert.match(grid,/type="checkbox" checked=\{checked\.has\(choice\.value\)\}/);
+  assert.match(grid,/stockActiveFilters/);
+  assert.match(grid,/role="dialog" aria-label=\{/);
+  assert.match(grid,/event\.key === "Escape"/);
+  assert.match(grid,/selectedRow && <StockInspector/);
+  assert.match(grid,/id="wms-stock-inspector"/);
+  assert.doesNotMatch(grid,/wmsMutation|method:\s*"POST"/);
+  assert.doesNotMatch(grid,/localStorage|sessionStorage/);
+  assert.match(css,/\.stockPage\s*\{[^}]*height:\s*100dvh/);
+  assert.match(css,/\.stockGridBody\s*\{[^}]*flex:\s*1 1 auto/);
+  assert.match(css,/\.stockGridWithInspector\s*\{[^}]*grid-template-columns/);
+  assert.match(css,/\.stockGridScroll\s*\{[^}]*overflow:\s*auto/);
+  assert.doesNotMatch(css,/max-height:\s*65vh/);
+  assert.match(css,/data-stock-column="product"[^}]*left:\s*145px/);
+  assert.match(css,/max-width:\s*760px\),\s*\(max-height:\s*600px\)/);
 });

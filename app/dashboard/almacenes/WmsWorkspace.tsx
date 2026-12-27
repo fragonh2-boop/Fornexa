@@ -1,5 +1,5 @@
 "use client";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   MetricGrid,
@@ -59,6 +59,32 @@ export default function WmsWorkspace({
 }: { defaultTab?: TabKey } = {}) {
   const { data, loading, error, setError, load } = useWmsData();
   const [tab, setTab] = useState<TabKey>(defaultTab);
+  const workspaceRef = useRef<HTMLElement>(null);
+  const [focusMode, setFocusMode] = useState(false);
+  const [focusNotice, setFocusNotice] = useState("");
+  useEffect(() => {
+    const update = () => setFocusMode(document.fullscreenElement === workspaceRef.current);
+    document.addEventListener("fullscreenchange", update);
+    return () => document.removeEventListener("fullscreenchange", update);
+  }, []);
+  async function toggleStockFocus() {
+    const workspace = workspaceRef.current;
+    try {
+      if (workspace && document.fullscreenElement === workspace) await document.exitFullscreen();
+      else if (workspace?.requestFullscreen && document.fullscreenEnabled) await workspace.requestFullscreen();
+      else throw new Error("Fullscreen unavailable");
+      setFocusNotice("");
+    } catch {
+      setFocusNotice("La pantalla completa no está disponible en este navegador; el grid mantiene el diseño ampliado.");
+    }
+  }
+  function changeTab(next: TabKey) {
+    setTab(next);
+    setFocusNotice("");
+    if (next !== "Stock" && document.fullscreenElement === workspaceRef.current) {
+      void document.exitFullscreen().catch(() => undefined);
+    }
+  }
   const [warehouseId, setWarehouseId] = useState<string>("");
   const [zoneFilter, setZoneFilter] = useState<string>("");
   const [tempFilter, setTempFilter] = useState<string>("");
@@ -222,14 +248,8 @@ export default function WmsWorkspace({
   const binById = useMemo(() => new Map(data.bins.map((b) => [b.id, b])), [data.bins]);
   const zoneById = useMemo(() => new Map(data.zones.map((z) => [z.id, z])), [data.zones]);
 
-  return (
-    <main className={styles.page}>
-      <ScreenHeader
-        eyebrow="WMS · OPERATIVA TRANSACCIONAL"
-        title="Almacenes"
-        description="Control de zonas, ubicaciones, unidades de manipulación (LPN/SSCC), recepción y chequeo en playa, ubicación dirigida, reservas y picking FEFO/FIFO, y expedición con lectura de etiqueta."
-      >
-        <div className={styles.toolbar}>
+  const warehouseControls = (
+    <div className={styles.toolbar}>
           <label htmlFor="wms-wh-select" className={styles.eyebrow}>
             Almacén
           </label>
@@ -258,9 +278,30 @@ export default function WmsWorkspace({
           </button>
           <Link href="/dashboard/integraciones/almacenes" className={screenButton.secondary}>Configurar almacén</Link>
         </div>
-      </ScreenHeader>
+  );
+  const stockTab = tab === "Stock";
 
-      <MetricGrid items={metrics} />
+  return (
+    <main ref={workspaceRef} className={stockTab ? `${styles.page} ${styles.stockPage}` : styles.page}>
+      {stockTab ? (
+        <header className={styles.stockHeader}>
+          <div className={styles.stockHeading}><h1>Almacenes <span> / Stock</span></h1></div>
+          {warehouseControls}
+          <button type="button" className={screenButton.secondary} aria-pressed={focusMode} onClick={() => void toggleStockFocus()}>
+            {focusMode ? "Salir de enfoque" : "Modo enfoque"}
+          </button>
+          {focusNotice && <p className={styles.stockFocusNotice} role="status">{focusNotice}</p>}
+        </header>
+      ) : (
+        <ScreenHeader
+          eyebrow="WMS · OPERATIVA TRANSACCIONAL"
+          title="Almacenes"
+          description="Control de zonas, ubicaciones, unidades de manipulación (LPN/SSCC), recepción y chequeo en playa, ubicación dirigida, reservas y picking FEFO/FIFO, y expedición con lectura de etiqueta."
+        >
+          {warehouseControls}
+        </ScreenHeader>
+      )}
+      {!stockTab && <MetricGrid items={metrics} />}
 
       {error && (
         <div role="alert" className={styles.errorBanner}>
@@ -288,8 +329,8 @@ export default function WmsWorkspace({
         </div>
       )}
 
-      <section className={`${screenPanelClass} ${styles.panel}`}>
-        <div className={styles.panelHead}>
+      <section className={stockTab ? `${styles.panel} ${styles.stockSection}` : `${screenPanelClass} ${styles.panel}`}>
+        <div className={stockTab ? styles.stockNavigation : styles.panelHead}>
           <div className={styles.toolbar} role="tablist" aria-label="Vistas de almacén">
             {TABS.filter((t) => t !== "Reposición Interna" || data.e2Enabled === true).map((t) => (
               <button
@@ -298,17 +339,24 @@ export default function WmsWorkspace({
                 role="tab"
                 aria-selected={tab === t}
                 className={tab === t ? styles.selected : ""}
-                onClick={() => setTab(t)}
+                onClick={() => changeTab(t)}
               >
                 {t}
               </button>
             ))}
           </div>
-          <span className={styles.badge}>
+          {stockTab ? <details className={styles.stockIndicators}>
+            <summary>Indicadores y política</summary>
+            <div className={styles.stockIndicatorLine}>
+              {metrics.map(metric => <span key={metric.label}>{metric.label}: <strong>{metric.value}</strong></span>)}
+              <span>Política base · Rotación: <strong>{effectivePolicy.rotation}</strong> · Lote entrada: {effectivePolicy.capture_lot_on_receipt ? "SÍ" : "NO"} · Escaneo carga: {effectivePolicy.require_label_scan_on_load ? "SÍ" : "NO"}</span>
+            </div>
+            <small>Indicadores de la vista operativa cargada; no representan el inventario completo.</small>
+          </details> : <span className={styles.badge}>
             Política base · Rotación: {effectivePolicy.rotation} · Lote entrada:{" "}
             {effectivePolicy.capture_lot_on_receipt ? "SÍ" : "NO"} · Escaneo carga:{" "}
             {effectivePolicy.require_label_scan_on_load ? "SÍ" : "NO"}
-          </span>
+          </span>}
         </div>
 
         {/* TAB 1: MAPA Y UBICACIONES */}
