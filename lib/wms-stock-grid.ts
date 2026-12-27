@@ -1,5 +1,21 @@
 import type { WmsOverviewData, WmsQuant } from "./wms.ts";
 
+// Minimal read model for the scoped Stock endpoint; operational masters stay separate.
+export type StockGridData = {
+  quants: WmsQuant[];
+  products: Array<Pick<WmsOverviewData["products"][number], "id" | "sku" | "name">>;
+  bins: Array<Pick<WmsOverviewData["bins"][number], "id" | "warehouse_id" | "zone_id" | "bin_code">>;
+  zones: Array<Pick<WmsOverviewData["zones"][number], "id" | "warehouse_id" | "zone_code">>;
+  parties: WmsOverviewData["parties"];
+  handlingUnits: Array<Pick<WmsOverviewData["handlingUnits"][number], "id" | "warehouse_id" | "code">>;
+};
+export type ScopedStock = StockGridData & {
+  warehouseId: string;
+  partial: boolean;
+  metadataIncomplete: boolean;
+  schemaReady: boolean;
+};
+
 export type StockGridRow = {
   id: string;
   sku: string;
@@ -32,7 +48,7 @@ export function initialWmsStockTab(tab: string | string[] | undefined): "Stock" 
 }
 
 export function stockGridRows(
-  data: Pick<WmsOverviewData, "quants" | "products" | "bins" | "zones" | "parties" | "handlingUnits">,
+  data: StockGridData,
   warehouseId: string,
 ): StockGridRow[] {
   const productById = new Map(data.products.map(p => [p.id, p]));
@@ -61,7 +77,7 @@ export function stockGridRows(
     const balance = valid ? Math.round((q.quantity_on_hand - q.quantity_reserved) * 1000) / 1000 : null;
     return {
       id: q.id, sku: product?.sku ?? "Sin artículo cargado", product: product?.name ?? "",
-      bin: bin?.bin_code ?? "Ubicación no cargada", zone: zone?.zone_code ?? "Sin zona",
+      bin: bin?.bin_code ?? "Ubicación no cargada", zone: zone?.zone_code ?? (bin && !bin.zone_id ? "Sin zona" : "Zona no cargada"),
       owner: owner ? `${owner.code} · ${owner.legal_name}` : q.owner_party_id ? "Propietario no cargado" : "Sin propietario",
       lot: q.batch_number ?? "", serial: q.serial_number ?? "", expiry: q.expiry_date ?? "",
       hu: hu?.code ?? (q.hu_id ? "HU no cargada" : ""), physical: q.quantity_on_hand,

@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 import { screenButton } from "../../components/ScreenChrome";
 import {
   EMPTY_STOCK_FILTERS, STOCK_GRID_PAGE_SIZES, filterStockGridRows, sortStockGridRows,
-  stockGridRows, type StockGridFilters, type StockGridSortKey,
+  stockGridRows, type ScopedStock, type StockGridFilters, type StockGridSortKey,
 } from "@/lib/wms-stock-grid";
 import type { WmsOverviewData, WmsQuant } from "@/lib/wms";
 import styles from "./wms.module.css";
@@ -22,7 +22,6 @@ const filters: Array<{ key: Exclude<keyof StockGridFilters, "search">; label: st
 ];
 const amount = new Intl.NumberFormat("es-ES", { maximumFractionDigits: 3 });
 
-type ScopedStock = { warehouseId: string; quants: WmsQuant[]; partial: boolean };
 type StockSnapshot = { source: WmsOverviewData; warehouseId: string; result: ScopedStock | null; error: string | null };
 
 export default function WmsStockGrid({ data, warehouseId, refreshing }: { data: WmsOverviewData; warehouseId: string; refreshing: boolean }) {
@@ -37,7 +36,11 @@ export default function WmsStockGrid({ data, warehouseId, refreshing }: { data: 
         });
         const json = await res.json();
         if (!res.ok || json.warehouseId !== warehouseId || !Array.isArray(json.quants) ||
-            typeof json.partial !== "boolean" || json.quants.some((q: WmsQuant) => q.warehouse_id !== warehouseId)) {
+            typeof json.partial !== "boolean" || typeof json.metadataIncomplete !== "boolean" ||
+            !Array.isArray(json.products) || !Array.isArray(json.bins) || !Array.isArray(json.zones) ||
+            !Array.isArray(json.parties) || !Array.isArray(json.handlingUnits) ||
+            json.quants.some((q: WmsQuant) => q.warehouse_id !== warehouseId) ||
+            [...json.bins, ...json.zones, ...json.handlingUnits].some(row => row.warehouse_id !== warehouseId)) {
           throw new Error("No se pudo cargar el stock del almacén.");
         }
         if (!controller.signal.aborted) setSnapshot({ source: data, warehouseId, result: json, error: null });
@@ -54,7 +57,7 @@ export default function WmsStockGrid({ data, warehouseId, refreshing }: { data: 
   const [values,setValues] = useState<StockGridFilters>(EMPTY_STOCK_FILTERS);
   const [sort,setSort] = useState<{ key: StockGridSortKey; direction: "asc" | "desc" }>({ key: "sku", direction: "asc" });
   const [page,setPage] = useState(0), [size,setSize] = useState<number>(25);
-  const rows = useMemo(() => stockGridRows({ ...data, quants: stock?.quants ?? [] }, warehouseId), [data, stock, warehouseId]);
+  const rows = useMemo(() => stock ? stockGridRows(stock, warehouseId) : [], [stock, warehouseId]);
   const shown = useMemo(() => sortStockGridRows(filterStockGridRows(rows, values), sort.key, sort.direction), [rows, values, sort]);
   const pages = Math.max(1, Math.ceil(shown.length / size)), current = Math.min(page, pages - 1);
   function change(key: keyof StockGridFilters, value: string) { setValues(prev => ({ ...prev, [key]: value })); setPage(0); }
@@ -76,13 +79,14 @@ export default function WmsStockGrid({ data, warehouseId, refreshing }: { data: 
     </div>
     <p role="status">{shown.length} de {rows.length} registros cargados. El saldo es físico menos reservado registrado; no suma unidades distintas. Picking es orientativo: el servidor valida disponibilidad y reglas de negocio al operar. La carga actual está limitada a 1.000 quants del almacén seleccionado. Los datos maestros no cargados se identifican en las filas.</p>
     {stock.partial && <p role="status">Carga parcial: los filtros y páginas solo cubren los registros recibidos; puede haber más stock en este almacén.</p>}
+    {stock.metadataIncomplete && <p role="status">Referencias incompletas: faltan datos maestros de algunos registros; la búsqueda por nombre o código puede no encontrarlos.</p>}
     <div className={`${styles.scroll} ${styles.stockGridScroll}`} role="region" aria-label="Desplazar grid de stock" tabIndex={0}>
       <table className={`${styles.table} ${styles.stockGrid}`} aria-label="Stock físico, reservado y saldo por registro">
         <thead><tr>{columns.map(({key,label})=><th key={key} scope="col" aria-sort={sort.key===key ? (sort.direction==="asc"?"ascending":"descending") : "none"}>
           <button type="button" className={styles.gridSort} onClick={() => {setSort({key,direction:sort.key===key&&sort.direction==="asc"?"desc":"asc"});setPage(0);}}>{label}{sort.key===key ? (sort.direction==="asc"?" ↑":" ↓") : ""}</button>
         </th>)}</tr></thead>
         <tbody>
-          {shown.length===0&&<tr><td colSpan={columns.length}>{stock.partial ? "No hay coincidencias entre los registros cargados; no se puede descartar más stock." : "No hay registros con estos filtros."}</td></tr>}
+          {shown.length===0&&<tr><td colSpan={columns.length}>{stock.partial || stock.metadataIncomplete ? "No hay coincidencias entre los registros y referencias cargados; no se puede descartar más stock." : "No hay registros con estos filtros."}</td></tr>}
           {shown.slice(current*size,(current+1)*size).map(row=><tr key={row.id}>{columns.map(({key})=>{
             const value=row[key];
             return <td key={key}>{key==="picking" ? <><span className={`${styles.badge} ${row.picking==="Candidato"?styles.badgeOk:styles.badgeWarn}`}>{row.picking}</span><small>{row.reason}</small></> : typeof value==="number" ? (Number.isFinite(value) ? amount.format(value) : "—") : value || "—"}</td>;
