@@ -1,6 +1,8 @@
 import { createSupabaseAdmin } from "./supabase-admin";
 import { EMPTY_WMS_DATA, isHuColumnMissingError, type WmsOverviewData } from "./wms";
 
+import type { ScopedStock, StockGridData } from "./wms-stock-grid";
+
 export { isHuColumnMissingError };
 
 // Compatibility fallback requires both a schema error code and the expected
@@ -52,9 +54,34 @@ async function queryWmsQuants(
   return { quants, schemaReady, count: result.count };
 }
 
+// Only referenced IDs, deduplicated and bounded to 100 per request. Batch
+// sequentially per table; the four independent tables can run concurrently.
+const STOCK_MASTER_BATCH = 100;
+function stockMasterIds(ids: Array<string | null | undefined>) {
+  return [...new Set(ids.filter((id): id is string => typeof id === "string" && id.length > 0))];
+}
+async function readStockMasters<T extends { id: string }>(
+  ids: string[],
+  query: (chunk: string[]) => PromiseLike<{ data: T[] | null; error: unknown }>,
+) {
+  const rows: T[] = [];
+  for (let offset = 0; offset < ids.length; offset += STOCK_MASTER_BATCH) {
+    const chunk = ids.slice(offset, offset + STOCK_MASTER_BATCH);
+    const result = await query(chunk);
+    if (result.error) throw new Error("No se pudieron cargar las referencias del stock.", { cause: result.error });
+    const requested = new Set(chunk);
+    rows.push(...(result.data ?? []).filter(row => requested.has(row.id)));
+  }
+  return rows;
+}
+function missingStockMasters(ids: string[], rows: Array<{ id: string }>) {
+  const found = new Set(rows.map(row => row.id));
+  return ids.some(id => !found.has(id));
+}
+
 // The stock view reads only the selected tenant-owned warehouse. It does not
 // change the operational overview or fetch any unrelated operational tables.
-export async function loadWmsStock(tenantId: string, warehouseId: string) {
+export async function loadWmsStock(tenantId: string, warehouseId: string): Promise<ScopedStock | null> {
   const db = createSupabaseAdmin();
   const warehouse = await db.from("warehouses").select("id")
     .eq("tenant_id", tenantId).eq("id", warehouseId).limit(1);
@@ -63,7 +90,29 @@ export async function loadWmsStock(tenantId: string, warehouseId: string) {
   const { quants, count, schemaReady } = await queryWmsQuants(tenantId, warehouseId, true);
   // Missing count is not evidence that a potentially capped result is complete.
   const partial = count == null || count !== quants.length;
-  return { warehouseId, quants, partial, schemaReady };
+  const productIds = stockMasterIds(quants.map(q => q.product_id));
+  const binIds = stockMasterIds(quants.map(q => q.bin_id));
+  const partyIds = stockMasterIds(quants.map(q => q.owner_party_id));
+  const huIds = stockMasterIds(quants.map(q => q.hu_id));
+  const [products, rawBins, parties, rawHus] = await Promise.all([
+    readStockMasters<StockGridData["products"][number]>(productIds, ids =>
+      db.from("products").select("id,sku,name").eq("tenant_id", tenantId).in("id", ids)),
+    readStockMasters<StockGridData["bins"][number]>(binIds, ids =>
+      db.from("warehouse_bins").select("id,warehouse_id,zone_id,bin_code").eq("tenant_id", tenantId).eq("warehouse_id", warehouseId).in("id", ids)),
+    readStockMasters<StockGridData["parties"][number]>(partyIds, ids =>
+      db.from("parties").select("id,code,legal_name").eq("tenant_id", tenantId).in("id", ids)),
+    readStockMasters<StockGridData["handlingUnits"][number]>(huIds, ids =>
+      db.from("handling_units").select("id,warehouse_id,code").eq("tenant_id", tenantId).eq("warehouse_id", warehouseId).in("id", ids)),
+  ]);
+  const bins = rawBins.filter(bin => bin.warehouse_id === warehouseId);
+  const handlingUnits = rawHus.filter(hu => hu.warehouse_id === warehouseId);
+  const zoneIds = stockMasterIds(bins.map(bin => bin.zone_id));
+  const rawZones = await readStockMasters<StockGridData["zones"][number]>(zoneIds, ids =>
+    db.from("warehouse_zones").select("id,warehouse_id,zone_code").eq("tenant_id", tenantId).eq("warehouse_id", warehouseId).in("id", ids));
+  const zones = rawZones.filter(zone => zone.warehouse_id === warehouseId);
+  const metadataIncomplete = missingStockMasters(productIds, products) || missingStockMasters(binIds, bins) ||
+    missingStockMasters(partyIds, parties) || missingStockMasters(huIds, handlingUnits) || missingStockMasters(zoneIds, zones);
+  return { warehouseId, quants, partial, schemaReady, metadataIncomplete, products, bins, zones, parties, handlingUnits };
 }
 
 export async function loadWmsData(

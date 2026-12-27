@@ -24,6 +24,13 @@ export const memorandumCommitCoverage = 691;
 export const memorandumPending: MemorandumPending[] = [
   {
     area: "Funcional",
+    title: "Stock — búsqueda por referencias del almacén",
+    summary: "Candidatura para resolver los artículos, ubicaciones, zonas, propietarios y HU de los registros de stock recibidos, sin depender de maestros globales truncados. Si faltan referencias se advierte que la búsqueda puede ser incompleta, incluso cuando se han cargado todos los registros del almacén. Mantiene el límite de 1.000, la separación por tenant y almacén y la validación operativa. Pendiente de CI y verificación funcional; sin cambios de esquema ni datos.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
+    area: "Funcional",
     title: "DeCA — fechas de emisión y acceso inequívocas",
     summary: "Candidatura para exigir fechas ISO con zona horaria explícita y rechazar días de calendario imposibles al emitir un PDF DeCA o generar su acceso temporal. Se conserva la comprobación de vigencia existente; no cambia el modelo documental ni los plazos configurados. Pendiente de CI y validación funcional, sin cambios de datos ni esquema.",
     priority: "Ahora",

@@ -65,7 +65,7 @@ test("Stock grid: request scoped to warehouse, never fall back to tenant-wide qu
   assert.match(grid,/fetch\(`\/api\/wms\/stock\?warehouse_id=\$\{encodeURIComponent\(warehouseId\)\}`/);
   assert.match(grid,/controller\.abort\(\)/);
   assert.match(grid,/snapshot\?\.source === data && snapshot\.warehouseId === warehouseId/);
-  assert.match(grid,/quants: stock\?\.quants \?\? \[\]/);
+  assert.match(grid,/stock \? stockGridRows\(stock, warehouseId\) : \[\]/);
   assert.match(grid,/Carga parcial/);
   assert.match(grid,/no se puede descartar más stock/);
   assert.match(workspace,/refreshing=\{loading\}/);
@@ -80,4 +80,17 @@ test("Stock grid: enlace directo solo permite la vista Stock; valores inválidos
   assert.match(page,/await searchParams/);
   assert.match(page,/initialWmsStockTab\(tab\)/);
   assert.match(page,/key=\{initialTab\} defaultTab=\{initialTab\}/);
+});
+
+test("Stock grid: missing zone master is distinguishable from a null zone assignment",()=>{
+  assert.equal(stockGridRows({...data,zones:[]},"A")[0].zone,"Zona no cargada");
+  assert.equal(stockGridRows({...data,bins:[{...bin,zone_id:null}]},"A")[0].zone,"Sin zona");
+  assert.equal(stockGridRows({...data,bins:[]},"A")[0].zone,"Zona no cargada");
+});
+test("Stock grid: incomplete labels qualify empty search even with complete quant count",()=>{
+  const grid=readFileSync(new URL("../app/dashboard/almacenes/WmsStockGrid.tsx",import.meta.url),"utf8");
+  assert.match(grid,/stock\.partial \|\| stock\.metadataIncomplete/);
+  assert.match(grid,/Referencias incompletas/);
+  assert.match(grid,/typeof json\.metadataIncomplete !== "boolean"/);
+  assert.doesNotMatch(grid,/stockGridRows\(\{ \.\.\.data/);
 });
