@@ -26,6 +26,11 @@ export const EMPTY_STOCK_FILTERS: StockGridFilters = { search: "", zone: "", own
 export type StockGridSortKey = Exclude<keyof StockGridRow, "id" | "reason">;
 export const STOCK_GRID_PAGE_SIZES = [25, 50, 100] as const;
 
+// A shareable entry point only; unrecognised or repeated query values keep the map.
+export function initialWmsStockTab(tab: string | string[] | undefined): "Stock" | "Mapa y Ubicaciones" {
+  return tab === "stock" ? "Stock" : "Mapa y Ubicaciones";
+}
+
 export function stockGridRows(
   data: Pick<WmsOverviewData, "quants" | "products" | "bins" | "zones" | "parties" | "handlingUnits">,
   warehouseId: string,

@@ -115,6 +115,13 @@ export const memorandumPending: MemorandumPending[] = [
   },
   {
     area: "Funcional",
+    title: "Almacenes — enlace directo al grid de stock",
+    summary: "Candidatura para abrir la pestaña Stock mediante /dashboard/almacenes?tab=stock, conservando el acceso general al mapa y las comprobaciones existentes. Los valores desconocidos o repetidos no seleccionan otras vistas. No cambia la consulta, los permisos, el estado de reposición ni los datos.",
+    priority: "Siguiente",
+    state: "En seguimiento",
+  },
+  {
+    area: "Funcional",
     title: "Almacenes — submenú de políticas y recursos",
     summary: "Candidatura para trasladar políticas y recursos a Configuración → Almacenes, con formularios por ámbito, requisitos visibles, conservación de parámetros no modificados y comprobación previa de versiones. Se mantiene la regla de oro de picking y permisos de planificación/administración del servidor; no habilita reposición E2. Pendiente de CI y validación funcional, sin cambios de esquema ni datos.",
     priority: "Ahora",
