@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { EMPTY_STOCK_FILTERS, filterStockGridRows, sortStockGridRows, stockGridRows } from "../lib/wms-stock-grid.ts";
+import { EMPTY_STOCK_FILTERS, filterStockGridRows, initialWmsStockTab, sortStockGridRows, stockGridRows } from "../lib/wms-stock-grid.ts";
 import { EMPTY_WMS_DATA, type WmsBin, type WmsProduct, type WmsQuant, type WmsZone } from "../lib/wms.ts";
 
 const p: WmsProduct = { id:"p", sku:"ART-2", name:"Café molido", category_code:null, uom_base:"KG", gross_weight_kg:null,
@@ -69,4 +69,15 @@ test("Stock grid: request scoped to warehouse, never fall back to tenant-wide qu
   assert.match(grid,/Carga parcial/);
   assert.match(grid,/no se puede descartar más stock/);
   assert.match(workspace,/refreshing=\{loading\}/);
+});
+
+test("Stock grid: enlace directo solo permite la vista Stock; valores inválidos vuelven al mapa",()=>{
+  assert.equal(initialWmsStockTab("stock"),"Stock");
+  for (const value of [undefined, "", "Stock", "mapa", "Reposición Interna", "reposiciones", "/dashboard", ["stock"], ["stock","stock"], ["stock","reposiciones"]]) {
+    assert.equal(initialWmsStockTab(value),"Mapa y Ubicaciones");
+  }
+  const page=readFileSync(new URL("../app/dashboard/almacenes/page.tsx",import.meta.url),"utf8");
+  assert.match(page,/await searchParams/);
+  assert.match(page,/initialWmsStockTab\(tab\)/);
+  assert.match(page,/key=\{initialTab\} defaultTab=\{initialTab\}/);
 });
