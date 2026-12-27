@@ -42,6 +42,91 @@ export const EMPTY_STOCK_FILTERS: StockGridFilters = { search: "", zone: "", own
 export type StockGridSortKey = Exclude<keyof StockGridRow, "id" | "reason">;
 export const STOCK_GRID_PAGE_SIZES = [25, 50, 100] as const;
 
+export const STOCK_GRID_COLUMNS = [
+  { key: "sku", label: "SKU", width: 145, pinned: true },
+  { key: "product", label: "Artículo", width: 200, pinned: true },
+  { key: "bin", label: "Ubicación", width: 120 },
+  { key: "zone", label: "Zona", width: 112 },
+  { key: "owner", label: "Propietario", width: 160 },
+  { key: "lot", label: "Lote", width: 116 },
+  { key: "serial", label: "Serie", width: 116 },
+  { key: "expiry", label: "Caducidad", width: 120 },
+  { key: "hu", label: "HU / LPN", width: 130 },
+  { key: "physical", label: "Físico", width: 96 },
+  { key: "reserved", label: "Reservado", width: 105 },
+  { key: "balance", label: "Saldo registrado", width: 132 },
+  { key: "uom", label: "Ud.", width: 70 },
+  { key: "quality", label: "Calidad", width: 125 },
+  { key: "flow", label: "Flujo", width: 156 },
+  { key: "picking", label: "Picking", width: 128 },
+] as const satisfies readonly { key: StockGridSortKey; label: string; width: number; pinned?: boolean }[];
+
+export const STOCK_GRID_ALL_COLUMNS: StockGridSortKey[] = STOCK_GRID_COLUMNS.map(column => column.key);
+export const STOCK_GRID_OPERATION_COLUMNS: StockGridSortKey[] = STOCK_GRID_ALL_COLUMNS.filter(key =>
+  key !== "serial" && key !== "expiry" && key !== "hu" && key !== "owner");
+
+// Keep the two pinned identifiers and canonical column order in every view.
+export function stockVisibleColumns(selected: readonly StockGridSortKey[]) {
+  const keys = new Set(selected);
+  return STOCK_GRID_COLUMNS.filter(column => ("pinned" in column && column.pinned) || keys.has(column.key));
+}
+
+export type StockColumnValue = string | number | null;
+export type StockColumnFilters = Partial<Record<StockGridSortKey, readonly StockColumnValue[]>>;
+const amountFormat = new Intl.NumberFormat("es-ES", { maximumFractionDigits: 3 });
+
+export function stockColumnValue(row: StockGridRow, key: StockGridSortKey): StockColumnValue {
+  const value = row[key];
+  return typeof value === "number" && !Number.isFinite(value) ? null : value;
+}
+
+export function stockColumnLabel(value: StockColumnValue) {
+  if (value === null) return "Sin dato verificado";
+  if (value === "") return "Vacío";
+  return typeof value === "number" ? amountFormat.format(value) : value;
+}
+
+export function stockColumnChoiceMatches(value: StockColumnValue, query: string) {
+  return searchable(stockColumnLabel(value)).includes(searchable(query.trim())) ||
+    (typeof value === "number" && String(value).includes(query.trim()));
+}
+
+// OR between values of one column; AND between columns. Absent = all; [] = none.
+export function filterStockColumns(rows: StockGridRow[], filters: StockColumnFilters, except?: StockGridSortKey) {
+  const active = STOCK_GRID_ALL_COLUMNS.flatMap(key =>
+    key === except || filters[key] === undefined ? [] : [{ key, values: new Set(filters[key]) }]);
+  return rows.filter(row => active.every(({ key, values }) => values.has(stockColumnValue(row, key))));
+}
+
+// Show the entire loaded scope, including values excluded by other filters (count zero).
+// Counts exclude the current column's filter, so users can restore alternatives.
+export function stockColumnChoices(
+  allRows: StockGridRow[], searchRows: StockGridRow[], filters: StockColumnFilters, key: StockGridSortKey,
+) {
+  const counts = new Map<StockColumnValue, number>();
+  for (const row of allRows) counts.set(stockColumnValue(row, key), 0);
+  for (const row of filterStockColumns(searchRows, filters, key)) {
+    const value = stockColumnValue(row, key);
+    counts.set(value, (counts.get(value) ?? 0) + 1);
+  }
+  return [...counts].map(([value, count]) => ({ value, count })).sort((a, b) => {
+    if (a.value === null || b.value === null) return a.value === b.value ? 0 : a.value === null ? 1 : -1;
+    return typeof a.value === "number" && typeof b.value === "number"
+      ? a.value - b.value : stockColumnLabel(a.value).localeCompare(stockColumnLabel(b.value), "es", { numeric: true, sensitivity: "base" });
+  });
+}
+
+export function stockSetColumnFilter(
+  filters: StockColumnFilters, key: StockGridSortKey, selected: readonly StockColumnValue[],
+  universe: readonly StockColumnValue[],
+): StockColumnFilters {
+  const next = { ...filters };
+  const allowed = new Set(universe), chosen = [...new Set(selected.filter(value => allowed.has(value)))];
+  if (chosen.length === allowed.size) delete next[key];
+  else next[key] = chosen;
+  return next;
+}
+
 // A shareable entry point only; unrecognised or repeated query values keep the map.
 export function initialWmsStockTab(tab: string | string[] | undefined): "Stock" | "Mapa y Ubicaciones" {
   return tab === "stock" ? "Stock" : "Mapa y Ubicaciones";

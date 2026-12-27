@@ -24,6 +24,13 @@ export const memorandumCommitCoverage = 691;
 export const memorandumPending: MemorandumPending[] = [
   {
     area: "Funcional",
+    title: "Stock — diseño de trabajo enfocado y filtros por columna",
+    summary: "Candidatura de interfaz D+B: grid ampliado, cabecera compacta, modo enfoque, filtros por columna con selección múltiple y ordenación, columnas fijas y configurables, y detalle plegable del registro. Se conservan el selector de almacén, las vistas operativas, el límite de 1.000, los avisos de carga parcial y referencias, y la validación del servidor. Las vistas completa y operativa no guardan datos ni preferencias persistentes. Pendiente de CI, previsualización y aceptación autenticada, sin cambios de esquema ni operaciones.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
+    area: "Funcional",
     title: "Stock — búsqueda por referencias del almacén",
     summary: "Candidatura para resolver los artículos, ubicaciones, zonas, propietarios y HU de los registros de stock recibidos, sin depender de maestros globales truncados. Si faltan referencias se advierte que la búsqueda puede ser incompleta, incluso cuando se han cargado todos los registros del almacén. Mantiene el límite de 1.000, la separación por tenant y almacén y la validación operativa. Pendiente de CI y verificación funcional; sin cambios de esquema ni datos.",
     priority: "Ahora",

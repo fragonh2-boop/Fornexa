@@ -1,26 +1,114 @@
 "use client";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { screenButton } from "../../components/ScreenChrome";
 import {
-  EMPTY_STOCK_FILTERS, STOCK_GRID_PAGE_SIZES, filterStockGridRows, sortStockGridRows,
-  stockGridRows, type ScopedStock, type StockGridFilters, type StockGridSortKey,
+  EMPTY_STOCK_FILTERS, STOCK_GRID_PAGE_SIZES, STOCK_GRID_COLUMNS, STOCK_GRID_ALL_COLUMNS, STOCK_GRID_OPERATION_COLUMNS,
+  filterStockGridRows, sortStockGridRows, stockGridRows, stockVisibleColumns, filterStockColumns,
+  stockColumnValue, stockColumnLabel, stockColumnChoiceMatches, stockColumnChoices, stockSetColumnFilter,
+  type ScopedStock, type StockGridSortKey, type StockGridRow, type StockColumnFilters, type StockColumnValue,
 } from "@/lib/wms-stock-grid";
 import type { WmsOverviewData, WmsQuant } from "@/lib/wms";
 import styles from "./wms.module.css";
 
-const columns: Array<{ key: StockGridSortKey; label: string }> = [
-  { key: "sku", label: "SKU" }, { key: "product", label: "Artículo" },
-  { key: "bin", label: "Ubicación" }, { key: "zone", label: "Zona" }, { key: "owner", label: "Propietario" },
-  { key: "lot", label: "Lote" }, { key: "serial", label: "Serie" }, { key: "expiry", label: "Caducidad" },
-  { key: "hu", label: "HU / LPN" }, { key: "physical", label: "Físico" }, { key: "reserved", label: "Reservado" },
-  { key: "balance", label: "Saldo registrado" }, { key: "uom", label: "Ud." }, { key: "quality", label: "Calidad" },
-  { key: "flow", label: "Flujo" }, { key: "picking", label: "Picking" },
-];
-const filters: Array<{ key: Exclude<keyof StockGridFilters, "search">; label: string }> = [
-  { key: "zone", label: "Zona" }, { key: "owner", label: "Propietario" }, { key: "quality", label: "Calidad" },
-  { key: "flow", label: "Estado de flujo" }, { key: "picking", label: "Picking" },
-];
 const amount = new Intl.NumberFormat("es-ES", { maximumFractionDigits: 3 });
+const columnLabel = (key: StockGridSortKey) => STOCK_GRID_COLUMNS.find(column => column.key === key)?.label ?? key;
+const displayValue = (value: StockColumnValue) => value === null || value === "" ? "—" : typeof value === "number" ? amount.format(value) : value;
+
+type FilterMenu = { key: StockGridSortKey; anchor: HTMLButtonElement; left: number; top: number; width: number; maxHeight: number };
+type ColumnChoice = { value: StockColumnValue; count: number };
+
+function ColumnFilterMenu({ menu, choices, selection, onApply, onClose, onSort }: {
+  menu: FilterMenu;
+  choices: ColumnChoice[];
+  selection: readonly StockColumnValue[] | undefined;
+  onApply: (selected: StockColumnValue[], universe: StockColumnValue[]) => void;
+  onClose: (restoreFocus: boolean) => void;
+  onSort: (direction: "asc" | "desc") => void;
+}) {
+  const panel = useRef<HTMLDivElement>(null);
+  const input = useRef<HTMLInputElement>(null);
+  const [query, setQuery] = useState("");
+  const universe = useMemo(() => choices.map(choice => choice.value), [choices]);
+  const [selected, setSelected] = useState<StockColumnValue[]>(() => [...(selection ?? universe)]);
+  const checked = useMemo(() => new Set(selected), [selected]);
+  const visible = useMemo(() => choices.filter(choice => stockColumnChoiceMatches(choice.value, query)), [choices, query]);
+  const closeRef = useRef(onClose);
+  useEffect(() => { closeRef.current = onClose; }, [onClose]);
+  useEffect(() => {
+    input.current?.focus();
+    const dismiss = (event: PointerEvent) => {
+      if (event.target instanceof Node && !panel.current?.contains(event.target) && !menu.anchor.contains(event.target)) {
+        closeRef.current(false);
+      }
+    };
+    const keyboard = (event: KeyboardEvent) => {
+      if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); closeRef.current(true); }
+    };
+    const resize = () => closeRef.current(true);
+    document.addEventListener("pointerdown", dismiss);
+    // Escape closes the menu before native fullscreen is exited, if the browser allows it.
+    document.addEventListener("keydown", keyboard, true);
+    window.addEventListener("resize", resize);
+    return () => {
+      document.removeEventListener("pointerdown", dismiss);
+      document.removeEventListener("keydown", keyboard, true);
+      window.removeEventListener("resize", resize);
+    };
+  }, [menu.anchor]);
+  const everyVisible = visible.length > 0 && visible.every(choice => checked.has(choice.value));
+  function toggleVisible() {
+    setSelected(previous => {
+      const next = new Set(previous);
+      for (const choice of visible) {
+        if (everyVisible) next.delete(choice.value);
+        else next.add(choice.value);
+      }
+      return [...next];
+    });
+  }
+  return <div ref={panel} id="wms-stock-column-filter-menu" role="dialog" aria-label={`Filtrar ${columnLabel(menu.key)}`} className={styles.stockFilterMenu}
+    style={{ left: menu.left, top: menu.top, width: menu.width, maxHeight: menu.maxHeight }}>
+    <div className={styles.stockMenuHeading}><strong>{columnLabel(menu.key)}</strong>
+      <button type="button" className={styles.stockIconButton} aria-label="Cerrar filtro" onClick={() => onClose(true)}>×</button></div>
+    <div className={styles.stockMenuSort}>
+      <button type="button" onClick={() => onSort("asc")}>↑ Ascendente</button>
+      <button type="button" onClick={() => onSort("desc")}>↓ Descendente</button>
+    </div>
+    <label className={styles.stockMenuSearch}>Buscar valores<input ref={input} value={query} onChange={event => setQuery(event.target.value)} placeholder="Buscar en la columna" /></label>
+    <div className={styles.stockMenuActions}>
+      <button type="button" onClick={() => setSelected([...universe])}>Todos</button>
+      <button type="button" onClick={() => setSelected([])}>Ninguno</button>
+      <button type="button" disabled={!visible.length} onClick={toggleVisible}>{everyVisible ? "Quitar visibles" : "Marcar visibles"}</button>
+    </div>
+    <div className={styles.stockChoiceList} role="group" aria-label="Valores de la columna">
+      {visible.map(choice => <label key={JSON.stringify(choice.value)} className={styles.stockChoice}>
+        <input type="checkbox" checked={checked.has(choice.value)} onChange={() => setSelected(previous =>
+          previous.includes(choice.value) ? previous.filter(value => value !== choice.value) : [...previous, choice.value])} />
+        <span>{stockColumnLabel(choice.value)}</span><small>{choice.count}</small>
+      </label>)}
+      {!visible.length && <small>No hay valores en la muestra cargada.</small>}
+    </div>
+    <small className={styles.stockMenuCount}>{selected.length} de {universe.length} valores seleccionados · solo registros cargados</small>
+    <div className={styles.stockMenuFooter}>
+      <button type="button" className={screenButton.secondary} onClick={() => onClose(true)}>Cancelar</button>
+      <button type="button" className={screenButton.primary} onClick={() => onApply(selected, universe)}>Aplicar filtro</button>
+    </div>
+  </div>;
+}
+
+function StockInspector({ row, onClose }: { row: StockGridRow; onClose: () => void }) {
+  return <aside id="wms-stock-inspector" className={styles.stockInspector} aria-label="Detalle del registro seleccionado">
+    <div className={styles.stockInspectorHeading}>
+      <div><small>DETALLE DE STOCK</small><h3>{row.sku}</h3><span>{row.product || "Artículo no cargado"}</span></div>
+      <button type="button" className={styles.stockIconButton} onClick={onClose} aria-label="Cerrar detalle">×</button>
+    </div>
+    <dl>{STOCK_GRID_COLUMNS.filter(column => !["sku", "product"].includes(column.key)).map(column => (
+      <div key={column.key}><dt>{column.label}</dt><dd>{displayValue(stockColumnValue(row, column.key))}</dd></div>
+    ))}</dl>
+    <p className={styles.stockInspectorNotice}>{row.picking}: {row.reason}</p>
+    <small>El saldo registrado no es disponibilidad garantizada. Las operaciones mantienen sus validaciones de servidor.</small>
+  </aside>;
+}
 
 type StockSnapshot = { source: WmsOverviewData; warehouseId: string; result: ScopedStock | null; error: string | null };
 
@@ -54,51 +142,129 @@ export default function WmsStockGrid({ data, warehouseId, refreshing }: { data: 
   const currentSnapshot = !refreshing && snapshot?.source === data && snapshot.warehouseId === warehouseId ? snapshot : null;
   const stock = currentSnapshot?.result;
 
-  const [values,setValues] = useState<StockGridFilters>(EMPTY_STOCK_FILTERS);
+  const [search, setSearch] = useState("");
+  const [columnFilters, setColumnFilters] = useState<StockColumnFilters>({});
+  const [visibleKeys, setVisibleKeys] = useState<StockGridSortKey[]>(STOCK_GRID_ALL_COLUMNS);
   const [sort,setSort] = useState<{ key: StockGridSortKey; direction: "asc" | "desc" }>({ key: "sku", direction: "asc" });
   const [page,setPage] = useState(0), [size,setSize] = useState<number>(25);
+  const [menu, setMenu] = useState<FilterMenu | null>(null);
+  const [inspectorId, setInspectorId] = useState<string | null>(null);
+  const inspectorTrigger = useRef<HTMLButtonElement | null>(null);
   const rows = useMemo(() => stock ? stockGridRows(stock, warehouseId) : [], [stock, warehouseId]);
-  const shown = useMemo(() => sortStockGridRows(filterStockGridRows(rows, values), sort.key, sort.direction), [rows, values, sort]);
+  const searchRows = useMemo(() => filterStockGridRows(rows, { ...EMPTY_STOCK_FILTERS, search }), [rows, search]);
+  const shown = useMemo(() => sortStockGridRows(filterStockColumns(searchRows, columnFilters), sort.key, sort.direction), [searchRows, columnFilters, sort]);
+  const columns = useMemo(() => stockVisibleColumns(visibleKeys), [visibleKeys]);
+  const choices = useMemo(() => menu ? stockColumnChoices(rows, searchRows, columnFilters, menu.key) : [], [rows, searchRows, columnFilters, menu]);
   const pages = Math.max(1, Math.ceil(shown.length / size)), current = Math.min(page, pages - 1);
-  function change(key: keyof StockGridFilters, value: string) { setValues(prev => ({ ...prev, [key]: value })); setPage(0); }
-  if (!warehouseId || !stock) return <section className={styles.panel} aria-label="Grid de stock">
+  const pageRows = shown.slice(current * size, (current + 1) * size);
+  const selectedRow = pageRows.find(row => row.id === inspectorId);
+  const activeFilters = STOCK_GRID_ALL_COLUMNS.filter(key => columnFilters[key] !== undefined);
+  const tableWidth = columns.reduce((total, column) => total + column.width, 0);
+  function closeMenu(restoreFocus: boolean) {
+    if (restoreFocus && menu?.anchor.isConnected) menu.anchor.focus();
+    setMenu(null);
+  }
+  function openMenu(key: StockGridSortKey, anchor: HTMLButtonElement) {
+    if (menu?.key === key) { closeMenu(true); return; }
+    const rect = anchor.getBoundingClientRect();
+    const width = Math.min(290, Math.max(160, window.innerWidth - 16));
+    const maxHeight = Math.min(460, Math.max(180, window.innerHeight - 16));
+    const left = Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8));
+    const top = Math.max(8, Math.min(rect.bottom + 5, window.innerHeight - maxHeight - 8));
+    setMenu({ key, anchor, left, top, width, maxHeight });
+  }
+  function resetPage() { setPage(0); setInspectorId(null); }
+  function clearColumn(key: StockGridSortKey) {
+    setColumnFilters(previous => { const next = { ...previous }; delete next[key]; return next; });
+    resetPage();
+  }
+  function clearFilters() { closeMenu(false); setSearch(""); setColumnFilters({}); resetPage(); }
+  function chooseSort(key: StockGridSortKey, direction: "asc" | "desc") {
+    setSort({ key, direction }); resetPage(); closeMenu(true);
+  }
+  function setView(next: StockGridSortKey[]) {
+    closeMenu(false);
+    setVisibleKeys(next);
+    if (!stockVisibleColumns(next).some(column => column.key === sort.key)) setSort({ key: "sku", direction: "asc" });
+    resetPage();
+  }
+  function closeInspector() {
+    setInspectorId(null);
+    if (inspectorTrigger.current?.isConnected) inspectorTrigger.current.focus();
+  }
+  if (!warehouseId || !stock) return <section className={styles.stockGridPanel} aria-label="Grid de stock">
     <h2>Stock del almacén</h2>
     {currentSnapshot?.error ? <p role="alert">{currentSnapshot.error}</p> :
       <p role="status">{warehouseId ? "Cargando stock del almacén…" : "Selecciona un almacén."}</p>}
   </section>;
-  return <section className={styles.panel} aria-label="Grid de stock">
-    <div className={styles.panelHead}>
-      <div><p className={styles.eyebrow}>INVENTARIO POR UBICACIÓN Y LOTE</p><h2>Stock del almacén</h2></div>
-      <button type="button" className={screenButton.secondary} onClick={() => {setValues(EMPTY_STOCK_FILTERS);setPage(0);}}>Limpiar filtros</button>
+  return <section className={styles.stockGridPanel} aria-label="Grid de stock">
+    <div className={styles.stockToolbar}>
+      <label className={styles.stockSearch}>Buscar <input aria-label="Buscar stock" value={search} onChange={event => { setSearch(event.target.value); resetPage(); closeMenu(false); }} placeholder="SKU, lote, ubicación, HU…" /></label>
+      <button type="button" className={screenButton.secondary} onClick={clearFilters}>Limpiar filtros{activeFilters.length ? ` (${activeFilters.length})` : ""}</button>
+      <div className={styles.stockViewControls}>
+        <button type="button" className={screenButton.secondary} aria-pressed={visibleKeys.length === STOCK_GRID_ALL_COLUMNS.length} onClick={() => setView(STOCK_GRID_ALL_COLUMNS)}>Vista completa</button>
+        <button type="button" className={screenButton.secondary} aria-pressed={visibleKeys.length === STOCK_GRID_OPERATION_COLUMNS.length && STOCK_GRID_OPERATION_COLUMNS.every(key => visibleKeys.includes(key))} onClick={() => setView(STOCK_GRID_OPERATION_COLUMNS)}>Vista operativa</button>
+        <details className={styles.stockColumnChooser}>
+          <summary>Columnas ({columns.length})</summary>
+          <div className={styles.stockColumnChooserList}>{STOCK_GRID_COLUMNS.map(column => {
+            const pinned = "pinned" in column && column.pinned;
+            return <label key={column.key}><input type="checkbox" checked={pinned || visibleKeys.includes(column.key)} disabled={pinned}
+              onChange={() => setView(visibleKeys.includes(column.key) ? visibleKeys.filter(key => key !== column.key) : [...visibleKeys, column.key])} />
+              {column.label}{pinned ? " · fija" : ""}</label>;
+          })}</div>
+        </details>
+      </div>
     </div>
-    <div className={styles.toolbar}>
-      <label>Buscar <input aria-label="Buscar stock" value={values.search} onChange={e => change("search", e.target.value)} placeholder="SKU, lote, ubicación, HU…" /></label>
-      {filters.map(({key,label}) => <label key={key}>{label} <select aria-label={`Filtrar stock por ${label}`} value={values[key]} onChange={e => change(key,e.target.value)}>
-        <option value="">Todos</option>{[...new Set(rows.map(r => r[key]))].sort((a,b)=>a.localeCompare(b,"es",{numeric:true})).map(v=><option key={v}>{v}</option>)}
-      </select></label>)}
+    {activeFilters.length > 0 && <div className={styles.stockActiveFilters} aria-label="Filtros activos">
+      {activeFilters.map(key => <button key={key} type="button" onClick={() => clearColumn(key)} aria-label={`Quitar filtro de ${columnLabel(key)}`}>
+        {columnLabel(key)}: {columnFilters[key]?.length ?? 0} valores <span aria-hidden="true">×</span>
+      </button>)}
+    </div>}
+    <div className={styles.stockStatus} role="status">
+      <strong>{shown.length} de {rows.length} registros cargados</strong>
+      <span>Límite: 1.000 quants del almacén seleccionado.</span>
+      {stock.partial && <span className={styles.stockWarning}>Carga parcial: los filtros y páginas solo cubren los registros recibidos; puede haber más stock.</span>}
+      {stock.metadataIncomplete && <span className={styles.stockWarning}>Referencias incompletas: faltan datos maestros de algunos registros; la búsqueda puede no encontrarlos.</span>}
     </div>
-    <p role="status">{shown.length} de {rows.length} registros cargados. El saldo es físico menos reservado registrado; no suma unidades distintas. Picking es orientativo: el servidor valida disponibilidad y reglas de negocio al operar. La carga actual está limitada a 1.000 quants del almacén seleccionado. Los datos maestros no cargados se identifican en las filas.</p>
-    {stock.partial && <p role="status">Carga parcial: los filtros y páginas solo cubren los registros recibidos; puede haber más stock en este almacén.</p>}
-    {stock.metadataIncomplete && <p role="status">Referencias incompletas: faltan datos maestros de algunos registros; la búsqueda por nombre o código puede no encontrarlos.</p>}
-    <div className={`${styles.scroll} ${styles.stockGridScroll}`} role="region" aria-label="Desplazar grid de stock" tabIndex={0}>
-      <table className={`${styles.table} ${styles.stockGrid}`} aria-label="Stock físico, reservado y saldo por registro">
-        <thead><tr>{columns.map(({key,label})=><th key={key} scope="col" aria-sort={sort.key===key ? (sort.direction==="asc"?"ascending":"descending") : "none"}>
-          <button type="button" className={styles.gridSort} onClick={() => {setSort({key,direction:sort.key===key&&sort.direction==="asc"?"desc":"asc"});setPage(0);}}>{label}{sort.key===key ? (sort.direction==="asc"?" ↑":" ↓") : ""}</button>
-        </th>)}</tr></thead>
-        <tbody>
-          {shown.length===0&&<tr><td colSpan={columns.length}>{stock.partial || stock.metadataIncomplete ? "No hay coincidencias entre los registros y referencias cargados; no se puede descartar más stock." : "No hay registros con estos filtros."}</td></tr>}
-          {shown.slice(current*size,(current+1)*size).map(row=><tr key={row.id}>{columns.map(({key})=>{
-            const value=row[key];
-            return <td key={key}>{key==="picking" ? <><span className={`${styles.badge} ${row.picking==="Candidato"?styles.badgeOk:styles.badgeWarn}`}>{row.picking}</span><small>{row.reason}</small></> : typeof value==="number" ? (Number.isFinite(value) ? amount.format(value) : "—") : value || "—"}</td>;
-          })}</tr>)}
-        </tbody>
-      </table>
+    <div className={selectedRow ? `${styles.stockGridBody} ${styles.stockGridWithInspector}` : styles.stockGridBody}>
+      <div className={`${styles.scroll} ${styles.stockGridScroll}`} role="region" aria-label="Desplazar grid de stock" tabIndex={0} onScroll={() => { if (menu) closeMenu(false); }}>
+        <table className={`${styles.table} ${styles.stockGrid}`} style={{ minWidth: tableWidth, width: tableWidth }} aria-label="Stock físico, reservado y saldo por registro">
+          <colgroup>{columns.map(column => <col key={column.key} style={{ width: column.width }} />)}</colgroup>
+          <thead><tr>{columns.map(({key,label}) => <th key={key} scope="col" data-stock-column={key} aria-sort={sort.key===key ? (sort.direction==="asc"?"ascending":"descending") : "none"}>
+            <div className={styles.stockColumnHead}>
+              <button type="button" className={styles.gridSort} onClick={() => chooseSort(key, sort.key===key && sort.direction==="asc"?"desc":"asc")}>{label}{sort.key===key ? (sort.direction==="asc"?" ↑":" ↓") : ""}</button>
+              <button type="button" className={`${styles.stockFilterButton} ${columnFilters[key]!==undefined ? styles.stockFilterActive : ""}`}
+                aria-label={`Filtrar ${label}${columnFilters[key]!==undefined ? " (activo)" : ""}`}
+                aria-expanded={menu?.key===key} aria-haspopup="dialog" aria-controls={menu?.key===key ? "wms-stock-column-filter-menu" : undefined}
+                onClick={event => openMenu(key,event.currentTarget)}><svg aria-hidden="true" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5"><path d="M2 3h12l-4.5 5.2v4.3L6.5 14V8.2z" /></svg></button>
+            </div>
+          </th>)}</tr></thead>
+          <tbody>
+            {shown.length===0 && <tr><td colSpan={columns.length}>{stock.partial || stock.metadataIncomplete ? "No hay coincidencias entre los registros y referencias cargados; no se puede descartar más stock." : "No hay registros con estos filtros."}</td></tr>}
+            {pageRows.map(row => <tr key={row.id} data-selected={selectedRow?.id===row.id}>{columns.map(({key})=>{
+              const label = displayValue(stockColumnValue(row,key));
+              return <td key={key} data-stock-column={key} title={key==="picking" ? row.reason : label}>
+                {key==="sku" ? <button type="button" className={styles.stockRowLink} aria-label={`Detalle de ${row.sku}, ubicación ${row.bin}, lote ${row.lot || "sin lote"}`} aria-expanded={selectedRow?.id===row.id} aria-controls={selectedRow?.id===row.id ? "wms-stock-inspector" : undefined}
+                  onClick={event => { inspectorTrigger.current=event.currentTarget; setInspectorId(previous => previous===row.id ? null : row.id); closeMenu(false); }}>{row.sku}</button> :
+                  key==="picking" ? <span className={`${styles.badge} ${row.picking==="Candidato"?styles.badgeOk:styles.badgeWarn}`} aria-label={`${row.picking}: ${row.reason}`}>{row.picking}</span> : label}
+              </td>;
+            })}</tr>)}
+          </tbody>
+        </table>
+      </div>
+      {selectedRow && <StockInspector row={selectedRow} onClose={closeInspector} />}
     </div>
-    <div className={styles.toolbar}>
-      <label>Filas por página <select value={size} onChange={e=>{setSize(Number(e.target.value));setPage(0);}}>{STOCK_GRID_PAGE_SIZES.map(n=><option key={n}>{n}</option>)}</select></label>
-      <button type="button" className={screenButton.secondary} disabled={current===0} onClick={()=>setPage(current-1)}>Anterior</button>
-      <span>Página {current+1} de {pages}</span>
-      <button type="button" className={screenButton.secondary} disabled={current>=pages-1} onClick={()=>setPage(current+1)}>Siguiente</button>
+    <div className={styles.stockFooter}>
+      <span>Saldo = físico − reservado registrado. No suma unidades distintas. Picking orientativo: el servidor valida disponibilidad y reglas de negocio al operar.</span>
+      <div className={styles.stockPagination}>
+        <label>Filas por página <select value={size} onChange={event=>{setSize(Number(event.target.value));resetPage();closeMenu(false);}}>{STOCK_GRID_PAGE_SIZES.map(n=><option key={n}>{n}</option>)}</select></label>
+        <button type="button" className={screenButton.secondary} disabled={current===0} onClick={()=>{setPage(current-1);setInspectorId(null);closeMenu(false);}}>Anterior</button>
+        <span>Página {current+1} de {pages}</span>
+        <button type="button" className={screenButton.secondary} disabled={current>=pages-1} onClick={()=>{setPage(current+1);setInspectorId(null);closeMenu(false);}}>Siguiente</button>
+      </div>
     </div>
+    {menu && <ColumnFilterMenu key={menu.key} menu={menu} choices={choices} selection={columnFilters[menu.key]}
+      onApply={(selected, universe) => { setColumnFilters(previous => stockSetColumnFilter(previous,menu.key,selected,universe)); resetPage(); closeMenu(true); }}
+      onClose={closeMenu} onSort={direction => chooseSort(menu.key,direction)} />}
   </section>;
 }
