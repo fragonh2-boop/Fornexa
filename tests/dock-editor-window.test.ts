@@ -54,3 +54,50 @@ test("Editor Muelles: la pantalla emplea inicialización y ventana probadas, ind
   assert.doesNotMatch(src, /calendarParts\(new Date\(appointment\.planned_start\), "Europe\/Madrid"\)/);
   assert.match(src,/planned_start: start,\s+planned_end: end/);
 });
+
+
+test("Editor Muelles: todos los envíos respetan el bloqueo de carga incompleta", async () => {
+  const src = readFileSync(new URL("../app/dashboard/muelles/AppointmentEditor.tsx",import.meta.url),"utf8");
+  // Exercise the real submission callback in isolation with a spy in place of
+  // dockMutation. No browser, database, network call or React runtime is used.
+  const beginning = src.indexOf("  const save = async (e: FormEvent) => {");
+  const ending = src.indexOf("  return (", beginning);
+  assert.ok(beginning >= 0 && ending > beginning);
+  const callback = src.slice(beginning, ending).replace("(e: FormEvent)", "(e)");
+  assert.match(src, /form\.current\?\.requestSubmit\(\)/);
+  assert.match(src, /<form ref=\{form\} onSubmit=\{save\}>/);
+  assert.equal((src.match(/disabled=\{saving \|\| !!validation \|\| data\.truncated\}/g) ?? []).length, 2);
+  for (const [truncated, validation, busy, start, allowed] of [
+    [true, "", false, "2026-12-29T08:00:00Z", false],
+    [false, "", false, "2026-12-29T08:00:00Z", true],
+    [false, "Ventana no válida", false, "2026-12-29T08:00:00Z", false],
+    [false, "", true, "2026-12-29T08:00:00Z", false],
+    [false, "", false, "", false],
+  ] as const) {
+    for (const keepOpen of [false, true]) {
+      let calls = 0, closed = 0, prevented = 0, saved = 0;
+      const scope = {
+        data: { truncated }, mutex: { current: busy }, validation, start,
+        end: "2026-12-29T09:00:00Z", setSaving: () => {}, setMessage: () => {},
+        current: null, override: false, reason: "", wid: "W", kind: "FIRM",
+        dock: "D", stop: "", order: "", expedition: "", rid: "R",
+        direction: "INBOUND", status: "CONFIRMED", priority: "NORMAL", notes: "synthetic",
+        dockMutation: async (url: string, _body: unknown) => {
+          assert.equal(url, "/api/docks"); calls++; return { item: { id: "synthetic" } };
+        },
+        setCurrent: () => {}, onSaved: async () => { saved++; },
+        keep: { current: keepOpen }, onClose: () => { closed++; },
+      };
+      const save = Function(...Object.keys(scope), callback + "\nreturn save;")(...Object.values(scope));
+      await save({ preventDefault: () => { prevented++; } });
+      assert.equal(prevented, 1);
+      assert.equal(calls, Number(allowed), JSON.stringify({truncated, validation, busy, start, keepOpen}));
+      assert.equal(saved, Number(allowed));
+      assert.equal(closed, Number(allowed && !keepOpen));
+    }
+  }
+});
+test("Editor Muelles: comunica el motivo del bloqueo dentro del formulario", () => {
+  const src = readFileSync(new URL("../app/dashboard/muelles/AppointmentEditor.tsx",import.meta.url),"utf8");
+  assert.match(src,/\{data\.truncated && \(\s*<p role="alert"[^>]*>\s*La carga de Muelles es incompleta\. No se puede guardar una\s*cita hasta disponer de una carga completa\./);
+});

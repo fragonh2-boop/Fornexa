@@ -24,6 +24,13 @@ export const memorandumCommitCoverage = 691;
 export const memorandumPending: MemorandumPending[] = [
   {
     area: "Funcional",
+    title: "Muelles — respetar la carga incompleta al guardar",
+    summary: "Candidatura para respetar el bloqueo existente de planificación con datos incompletos también al enviar el formulario por teclado (F2/F4). El editor muestra la limitación junto a la ventana. No cambia el permiso de edición ni la API, validación de servidor, datos o reglas. Pendiente de CI y prueba funcional autenticada.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
+    area: "Funcional",
     title: "Stock — mantener selección al cambiar los registros cargados",
     summary: "Candidatura para mostrar valores seleccionados que ya no están en la muestra con recuento cero y una indicación explícita. Reaplicar sin cambios conserva el filtro aunque la muestra se reduzca; Todos y Ninguno siguen siendo acciones explícitas, también con una muestra vacía. No presume ausencia de stock fuera de la muestra; no modifica API, datos, permisos ni reglas. Pendiente de CI y prueba visual autenticada.",
     priority: "Ahora",
