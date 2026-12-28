@@ -5,7 +5,7 @@ import {
   EMPTY_STOCK_FILTERS, STOCK_GRID_PAGE_SIZES, STOCK_GRID_COLUMNS, STOCK_GRID_ALL_COLUMNS, STOCK_GRID_OPERATION_COLUMNS,
   filterStockGridRows, sortStockGridRows, stockGridRows, stockVisibleColumns, filterStockColumns,
   stockColumnValue, stockColumnLabel, stockColumnChoiceMatches, stockExpiryLabel, stockColumnChoices, stockSetColumnFilter,
-  type ScopedStock, type StockGridSortKey, type StockGridRow, type StockColumnFilters, type StockColumnValue,
+  type ScopedStock, type StockGridSortKey, type StockGridRow, type StockColumnFilters, type StockColumnValue, type StockColumnSelectionMode,
 } from "@/lib/wms-stock-grid";
 import type { WmsOverviewData, WmsQuant } from "@/lib/wms";
 import styles from "./wms.module.css";
@@ -19,13 +19,13 @@ const displayValue = (value: StockColumnValue, key?: StockGridSortKey) => {
 };
 
 type FilterMenu = { key: StockGridSortKey; anchor: HTMLButtonElement; left: number; top: number; width: number; maxHeight: number };
-type ColumnChoice = { value: StockColumnValue; count: number };
+type ColumnChoice = { value: StockColumnValue; count: number; unavailable?: true };
 
 function ColumnFilterMenu({ menu, choices, selection, onApply, onClose, onSort }: {
   menu: FilterMenu;
   choices: ColumnChoice[];
   selection: readonly StockColumnValue[] | undefined;
-  onApply: (selected: StockColumnValue[], universe: StockColumnValue[]) => void;
+  onApply: (selected: StockColumnValue[], universe: StockColumnValue[], mode: StockColumnSelectionMode) => void;
   onClose: (restoreFocus: boolean) => void;
   onSort: (direction: "asc" | "desc") => void;
 }) {
@@ -34,6 +34,7 @@ function ColumnFilterMenu({ menu, choices, selection, onApply, onClose, onSort }
   const [query, setQuery] = useState("");
   const universe = useMemo(() => choices.map(choice => choice.value), [choices]);
   const [selected, setSelected] = useState<StockColumnValue[]>(() => [...(selection ?? universe)]);
+  const [mode, setMode] = useState<StockColumnSelectionMode>("custom");
   const checked = useMemo(() => new Set(selected), [selected]);
   const visible = useMemo(() => choices.filter(choice => stockColumnChoiceMatches(choice.value, query, menu.key)), [choices, query, menu.key]);
   const closeRef = useRef(onClose);
@@ -61,6 +62,7 @@ function ColumnFilterMenu({ menu, choices, selection, onApply, onClose, onSort }
   }, [menu.anchor]);
   const everyVisible = visible.length > 0 && visible.every(choice => checked.has(choice.value));
   function toggleVisible() {
+    setMode("custom");
     setSelected(previous => {
       const next = new Set(previous);
       for (const choice of visible) {
@@ -80,22 +82,22 @@ function ColumnFilterMenu({ menu, choices, selection, onApply, onClose, onSort }
     </div>
     <label className={styles.stockMenuSearch}>Buscar valores<input ref={input} value={query} onChange={event => setQuery(event.target.value)} placeholder="Buscar en la columna" /></label>
     <div className={styles.stockMenuActions}>
-      <button type="button" onClick={() => setSelected([...universe])}>Todos</button>
-      <button type="button" onClick={() => setSelected([])}>Ninguno</button>
+      <button type="button" onClick={() => { setSelected([...universe]); setMode("all"); }}>Todos</button>
+      <button type="button" onClick={() => { setSelected([]); setMode("none"); }}>Ninguno</button>
       <button type="button" disabled={!visible.length} onClick={toggleVisible}>{everyVisible ? "Quitar visibles" : "Marcar visibles"}</button>
     </div>
     <div className={styles.stockChoiceList} role="group" aria-label="Valores de la columna">
       {visible.map(choice => <label key={JSON.stringify(choice.value)} className={styles.stockChoice}>
-        <input type="checkbox" checked={checked.has(choice.value)} onChange={() => setSelected(previous =>
-          previous.includes(choice.value) ? previous.filter(value => value !== choice.value) : [...previous, choice.value])} />
-        <span>{menu.key === "expiry" && choice.value !== null && choice.value !== "" ? displayValue(choice.value, menu.key) : stockColumnLabel(choice.value)}</span><small>{choice.count}</small>
+        <input type="checkbox" checked={checked.has(choice.value)} onChange={() => { setMode("custom"); setSelected(previous =>
+          previous.includes(choice.value) ? previous.filter(value => value !== choice.value) : [...previous, choice.value]); }} />
+        <span>{menu.key === "expiry" && choice.value !== null && choice.value !== "" ? displayValue(choice.value, menu.key) : stockColumnLabel(choice.value)}{choice.unavailable && <small> · Fuera de la carga actual</small>}</span><small>{choice.count}</small>
       </label>)}
       {!visible.length && <small>No hay valores en la muestra cargada.</small>}
     </div>
-    <small className={styles.stockMenuCount}>{selected.length} de {universe.length} valores seleccionados · solo registros cargados</small>
+    <small className={styles.stockMenuCount}>{selected.length} de {universe.length} seleccionados · recuento de registros cargados</small>
     <div className={styles.stockMenuFooter}>
       <button type="button" className={screenButton.secondary} onClick={() => onClose(true)}>Cancelar</button>
-      <button type="button" className={screenButton.primary} onClick={() => onApply(selected, universe)}>Aplicar filtro</button>
+      <button type="button" className={screenButton.primary} onClick={() => onApply(selected, universe, mode)}>Aplicar filtro</button>
     </div>
   </div>;
 }
@@ -285,7 +287,7 @@ function StockGridRequest({ data, warehouseId, refreshing, view }: Omit<StockGri
       </div>
     </div>
     {menu && <ColumnFilterMenu key={menu.key} menu={menu} choices={choices} selection={columnFilters[menu.key]}
-      onApply={(selected, universe) => { setColumnFilters(previous => stockSetColumnFilter(previous,menu.key,selected,universe)); resetPage(); closeMenu(true); }}
+      onApply={(selected, universe, mode) => { setColumnFilters(previous => stockSetColumnFilter(previous,menu.key,selected,universe,mode)); resetPage(); closeMenu(true); }}
       onClose={closeMenu} onSort={direction => chooseSort(menu.key,direction)} />}
   </section>;
 }

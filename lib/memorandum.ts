@@ -24,6 +24,13 @@ export const memorandumCommitCoverage = 691;
 export const memorandumPending: MemorandumPending[] = [
   {
     area: "Funcional",
+    title: "Stock — mantener selección al cambiar los registros cargados",
+    summary: "Candidatura para mostrar valores seleccionados que ya no están en la muestra con recuento cero y una indicación explícita. Reaplicar sin cambios conserva el filtro aunque la muestra se reduzca; Todos y Ninguno siguen siendo acciones explícitas, también con una muestra vacía. No presume ausencia de stock fuera de la muestra; no modifica API, datos, permisos ni reglas. Pendiente de CI y prueba visual autenticada.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
+    area: "Funcional",
     title: "Configuración de almacenes — proteger ediciones pendientes",
     summary: "Candidatura para pedir confirmación antes de los cambios de contexto locales que descartan ediciones de políticas o recursos. Cancelar mantiene el formulario y su versión esperada; aceptar aplica el cambio original. Las pestañas Políticas y Recursos conservan sus formularios, y la acción explícita de descartar o guardar mantiene su comportamiento. Aviso de cambios de recurso pendientes. No intercepta navegación fuera de la pantalla ni modifica el preflight, permisos, datos o reglas. Pendiente de CI y prueba visual autenticada.",
     priority: "Ahora",

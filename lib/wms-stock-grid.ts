@@ -73,6 +73,7 @@ export function stockVisibleColumns(selected: readonly StockGridSortKey[]) {
 
 export type StockColumnValue = string | number | null;
 export type StockColumnFilters = Partial<Record<StockGridSortKey, readonly StockColumnValue[]>>;
+export type StockColumnSelectionMode = "custom" | "all" | "none";
 const amountFormat = new Intl.NumberFormat("es-ES", { maximumFractionDigits: 3 });
 
 export function stockColumnValue(row: StockGridRow, key: StockGridSortKey): StockColumnValue {
@@ -113,11 +114,15 @@ export function stockColumnChoices(
 ) {
   const counts = new Map<StockColumnValue, number>();
   for (const row of allRows) counts.set(stockColumnValue(row, key), 0);
+  const loaded = new Set(counts.keys());
+  // Refresh can remove an explicitly selected value from the loaded sample.
+  // Keep it visible at zero without asserting that it is absent from the warehouse.
+  for (const value of filters[key] ?? []) if (!counts.has(value)) counts.set(value, 0);
   for (const row of filterStockColumns(searchRows, filters, key)) {
     const value = stockColumnValue(row, key);
     counts.set(value, (counts.get(value) ?? 0) + 1);
   }
-  return [...counts].map(([value, count]) => ({ value, count })).sort((a, b) => {
+  return [...counts].map(([value, count]) => ({ value, count, ...(!loaded.has(value) ? { unavailable: true as const } : {}) })).sort((a, b) => {
     if (a.value === null || b.value === null) return a.value === b.value ? 0 : a.value === null ? 1 : -1;
     return typeof a.value === "number" && typeof b.value === "number"
       ? a.value - b.value : stockColumnLabel(a.value).localeCompare(stockColumnLabel(b.value), "es", { numeric: true, sensitivity: "base" });
@@ -126,10 +131,16 @@ export function stockColumnChoices(
 
 export function stockSetColumnFilter(
   filters: StockColumnFilters, key: StockGridSortKey, selected: readonly StockColumnValue[],
-  universe: readonly StockColumnValue[],
+  universe: readonly StockColumnValue[], mode: StockColumnSelectionMode = "custom",
 ): StockColumnFilters {
   const next = { ...filters };
+  if (mode === "all") { delete next[key]; return next; }
+  if (mode === "none") { next[key] = []; return next; }
   const allowed = new Set(universe), chosen = [...new Set(selected.filter(value => allowed.has(value)))];
+  const previous = filters[key];
+  // Applying an unchanged explicit filter after a refresh is not a request
+  // to broaden it to every future value, even if it equals this sample.
+  if (previous !== undefined && previous.length === chosen.length && previous.every(value => chosen.includes(value))) return next;
   if (chosen.length === allowed.size) delete next[key];
   else next[key] = chosen;
   return next;
