@@ -9156,10 +9156,10 @@ function runSelfTests() {
 
   // Unproven wrappers may identify the unique local module without proving a fetch.
   {
-    const source='lib/uncertain-caller.ts',module='lib/uncertain-helper.ts';
+    const source='lib/uncertain-caller.ts',modulePath='lib/uncertain-helper.ts';
     const files={
       'app/api/example/route.ts':'export async function GET(){return Response.json({});}',
-      [module]:'export function helper(path:string){return path.trim();}',
+      [modulePath]:'export function helper(path:string){return path.trim();}',
       [source]:'import {helper} from "./uncertain-helper"; export function call(){return helper("/api/example");}',
     };
     const catalog=buildSyntheticCatalog(files);
@@ -9168,13 +9168,13 @@ function runSelfTests() {
     const row=rows[0];
     assert.equal(row.reason,'wrapper-chain-unproven');
     assert.deepEqual(row.targetIds,[]);
-    assert.equal(row.resolvedModuleEvidence?.path,module);
+    assert.equal(row.resolvedModuleEvidence?.path,modulePath);
     assert.ok(/^[a-f0-9]{40}$/.test(row.resolvedModuleEvidence?.blob||''));
     assert.equal(row.resolvedModuleEvidence?.role,'resolved-import-module');
     assert.ok(row.importEvidence?.path===source&&row.importEvidence?.blob===row.blob);
     assert.equal(catalog.httpCallsiteLedger.invalidObservationCount,0);
     assert.ok(!catalog.relations.some(r=>r.rule==='R3 wrapper'&&r.from==='code:'+source));
-    const ambiguous=buildSyntheticCatalog({...files,'lib/uncertain-helper.tsx':files[module]});
+    const ambiguous=buildSyntheticCatalog({...files,'lib/uncertain-helper.tsx':files[modulePath]});
     const uncertain=ambiguous.httpCallsiteLedger.observations.filter(r=>r.path===source&&r.status==='unproven-wrapper');
     assert.equal(uncertain.length,1);assert.equal(uncertain[0].resolvedModuleEvidence,undefined);
     for(const bad of [{...row,resolvedModuleEvidence:{...row.resolvedModuleEvidence,blob:'bad'}},
