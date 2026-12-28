@@ -24,6 +24,13 @@ export const memorandumCommitCoverage = 691;
 export const memorandumPending: MemorandumPending[] = [
   {
     area: "Funcional",
+    title: "DeCA — enlace público con codificación no válida",
+    summary: "Candidatura para responder con el mismo 404 privado cuando el parámetro del enlace público no se puede descodificar, sin consultar almacenamiento ni base de datos. Conserva la resolución por SHA-256, vigencia e integridad del PDF. Pendiente de CI; pruebas aisladas sin datos reales.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
+    area: "Funcional",
     title: "Muelles — respetar la carga incompleta al guardar",
     summary: "Candidatura para respetar el bloqueo existente de planificación con datos incompletos también al enviar el formulario por teclado (F2/F4). El editor muestra la limitación junto a la ventana. No cambia el permiso de edición ni la API, validación de servidor, datos o reglas. Pendiente de CI y prueba funcional autenticada.",
     priority: "Ahora",

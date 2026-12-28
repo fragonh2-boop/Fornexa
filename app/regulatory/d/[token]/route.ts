@@ -17,7 +17,13 @@ const unavailable = () => new Response("Documento no disponible.", { status: 404
 
 export async function GET(_request: Request, context: { params: Promise<{ token: string }> }) {
   const { token } = await context.params;
-  const resolved = await resolveRegulatoryPublicArtifact(decodeURIComponent(token));
+  let decodedToken: string;
+  try {
+    decodedToken = decodeURIComponent(token);
+  } catch {
+    return unavailable();
+  }
+  const resolved = await resolveRegulatoryPublicArtifact(decodedToken);
   if (!resolved) return unavailable();
 
   const { admin, artifact } = resolved;
