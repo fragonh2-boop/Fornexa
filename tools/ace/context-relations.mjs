@@ -4116,6 +4116,13 @@ function extractTsFileFacts(filePath, source, tsPathsSet) {
         for (const v of variants) {
           navEvents.push({ via: `${tagName}.href`, ...v, line: attrLine, owner: scopeName || '__module__' });
         }
+        // A path-valued prop default is not evidence of its value at a callsite.
+        // Narrow only a strict, same-binding lexical guard, and keep it as a
+        // component-level conditional navigation witness (never an HTTP call).
+        if (!variants.length && graphInfo.parseDiagnostics === 0 && filePath.startsWith('app/')) {
+          const guarded = extractGuardedHrefVariant(node, expr, binder, ast);
+          if (guarded) navEvents.push({ via: `${tagName}.href`, ...guarded, line: attrLine, owner: scopeName || '__module__' });
+        }
       }
 
       if (attrName === 'src' && (tagName === 'img' || tagName === 'Image')) {
@@ -4295,6 +4302,131 @@ function getJsxAttrExpr(attrNode) {
   if (ts.isStringLiteral(attrNode.initializer)) return attrNode.initializer;
   if (ts.isJsxExpression(attrNode.initializer)) return attrNode.initializer.expression ?? null;
   return null;
+}
+
+// Implications only: a true conjunction or false disjunction proves both
+// operands. A false conjunction / true disjunction proves neither alone.
+function impliedNavConstraints(node, truth) {
+  if (!node) return [];
+  if (node.op === 'not') return impliedNavConstraints(node.child, !truth);
+  if (node.op === 'eq' || node.op === 'ne') {
+    return [{ equal: node.op === 'eq' ? truth : !truth, value: node.value, line: node.line }];
+  }
+  if ((node.op === 'and' && truth) || (node.op === 'or' && !truth)) {
+    return [...impliedNavConstraints(node.left, truth), ...impliedNavConstraints(node.right, truth)];
+  }
+  return [];
+}
+
+function uniqueGuardedNavPrefix(constraints) {
+  const values = [...new Set(constraints.filter(c => c.equal).map(c => c.value))];
+  if (values.length !== 1 || !['/dashboard', '/demo'].includes(values[0])) return null;
+  if (constraints.some(c => !c.equal && c.value === values[0])) return null;
+  return values[0];
+}
+
+function extractGuardedHrefVariant(attr, expr, binder, ast) {
+  const path = unwrapTypeExpr(expr);
+  // Only an exact static suffix. Query/path mixtures, encoded IDs, ambiguous
+  // separators, traversal, extra spans and broad dynamic routes stay unresolved.
+  if (!path || !ts.isTemplateExpression(path) || path.head.text !== '' || path.templateSpans.length !== 1) return null;
+  const span = path.templateSpans[0], ident = span.expression, suffix = span.literal.text;
+  if (!ts.isIdentifier(ident) || !/^\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/.test(suffix)) return null;
+  const rec = binder.resolveRef(ident);
+  if (!rec || !['param', 'param-destructured'].includes(rec.kind) || rec.reassigned || rec.urlMutated ||
+      rec.propMutated || rec.storageMutated || !rec.fnNode || !rec.declNode) return null;
+  // Limit this initial slice to a top-level exported named component function.
+  // Nested/local callbacks, IIFEs and function-valued props need caller proof.
+  if (!ts.isFunctionDeclaration(rec.fnNode) || rec.fnNode.parent !== ast || !rec.fnNode.name ||
+      !hasExportModifier(rec.fnNode) || !rec.fnNode.body) return null;
+  const param = rec.declNode;
+  if (rec.kind === 'param') {
+    if (!ts.isIdentifier(param.name) || param.name.text !== ident.text || param.dotDotDotToken) return null;
+  } else {
+    if (!ts.isObjectBindingPattern(param.name) || param.dotDotDotToken) return null;
+    const matches = param.name.elements.filter(e => ts.isBindingElement(e) && ts.isIdentifier(e.name) && e.name.text === ident.text);
+    if (matches.length !== 1 || matches[0].dotDotDotToken ||
+        (matches[0].propertyName && !ts.isIdentifier(matches[0].propertyName) && !ts.isStringLiteral(matches[0].propertyName))) return null;
+  }
+
+  const attrs = attr.parent, tag = attrs?.parent;
+  if (!attrs || !ts.isJsxAttributes(attrs) || !tag ||
+      (!ts.isJsxOpeningElement(tag) && !ts.isJsxSelfClosingElement(tag)) || !ts.isIdentifier(tag.tagName)) return null;
+  // Spreads/duplicate attributes or a locally shadowed component can replace href.
+  if (attrs.properties.some(a => ts.isJsxSpreadAttribute(a)) ||
+      attrs.properties.filter(a => ts.isJsxAttribute(a) && ts.isIdentifier(a.name) && a.name.text === 'href').length !== 1) return null;
+  let importLine = null;
+  if (tag.tagName.text === 'Link') {
+    const link = binder.resolveRef(tag.tagName);
+    if (link?.kind !== 'import' || link.spec !== 'next/link' || link.importedName !== 'default' ||
+        link.reassigned || link.declNode?.isTypeOnly) return null;
+    importLine = link.line;
+  } else if (tag.tagName.text !== 'a') return null;
+
+  const strict = new Set([ts.SyntaxKind.EqualsEqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsEqualsToken]);
+  const same = n => ts.isIdentifier(n) && binder.resolveRef(n) === rec;
+  // This is intentionally a small proof surface: bound identifier uses must be
+  // direct strict-comparison operands or template spans only. Reject any other
+  // use (including assignment/capture through an object) and any direct eval.
+  let unsafe = false;
+  function verifyUses(n) {
+    if (unsafe) return;
+    if (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === 'eval') { unsafe = true; return; }
+    if (same(n)) {
+      const p = n.parent;
+      if (!(p && ((ts.isTemplateSpan(p) && p.expression === n) ||
+          (ts.isBinaryExpression(p) && strict.has(p.operatorToken.kind) &&
+            (p.left === n || p.right === n))))) { unsafe = true; return; }
+    }
+    ts.forEachChild(n, verifyUses);
+  }
+  verifyUses(rec.fnNode.body);
+  if (unsafe) return null;
+
+  function predicate(n) {
+    const cur = unwrapTypeExpr(n);
+    if (!cur) return null;
+    if (ts.isPrefixUnaryExpression(cur) && cur.operator === ts.SyntaxKind.ExclamationToken) return { op:'not', child:predicate(cur.operand) };
+    if (!ts.isBinaryExpression(cur)) return null;
+    const op = cur.operatorToken.kind;
+    if (op === ts.SyntaxKind.AmpersandAmpersandToken || op === ts.SyntaxKind.BarBarToken) {
+      return { op:op === ts.SyntaxKind.AmpersandAmpersandToken ? 'and':'or', left:predicate(cur.left), right:predicate(cur.right) };
+    }
+    if (!strict.has(op)) return null;
+    const literal = same(cur.left) && ts.isStringLiteral(cur.right) ? cur.right :
+      same(cur.right) && ts.isStringLiteral(cur.left) ? cur.left : null;
+    return literal ? { op:op === ts.SyntaxKind.EqualsEqualsEqualsToken ? 'eq':'ne', value:literal.text, line:lineAt(ast,cur) } : null;
+  }
+
+  // Walk only immediate JSX/branch syntax to a return (or expression-bodied
+  // function). Never cross a call, function boundary, or deferred closure.
+  const constraints = [];
+  let cur = attr, finished = false;
+  while (cur?.parent) {
+    const p = cur.parent;
+    if (ts.isFunctionLike(p)) { finished = p === rec.fnNode && p.body === cur; break; }
+    if (ts.isReturnStatement(p)) {
+      let fn = p.parent;
+      while (fn && !ts.isFunctionLike(fn)) fn = fn.parent;
+      finished = fn === rec.fnNode && p.expression === cur; break;
+    }
+    if (ts.isConditionalExpression(p)) {
+      if (p.whenTrue !== cur && p.whenFalse !== cur) return null;
+      constraints.push(...impliedNavConstraints(predicate(p.condition), p.whenTrue === cur));
+    } else if (ts.isBinaryExpression(p)) {
+      if (p.right !== cur || ![ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken].includes(p.operatorToken.kind)) return null;
+      constraints.push(...impliedNavConstraints(predicate(p.left), p.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken));
+    } else if (!ts.isJsxAttributes(p) && !ts.isJsxOpeningElement(p) && !ts.isJsxSelfClosingElement(p) &&
+      !ts.isJsxElement(p) && !ts.isJsxFragment(p) && !ts.isJsxExpression(p) && !ts.isParenthesizedExpression(p)) return null;
+    cur = p;
+  }
+  if (!finished) return null;
+  const prefix = uniqueGuardedNavPrefix(constraints);
+  if (!prefix) return null;
+  const resolved = parseStaticPathParts(prefix + suffix);
+  return { staticPath:resolved.normalized, segments:resolved.segments, symPrefix:null, tailSegments:[],
+    defLine:lineAt(ast,path), guardedHref:true, bindingLine:rec.line, ...(importLine?{importLine}:{}),
+    guardLines:[...new Set(constraints.filter(c=>c.equal&&c.value===prefix).map(c=>c.line))].sort((a,b)=>a-b) };
 }
 
 function extractNavVariantsSymbolic(expr, constBindings, importedNamesOrBinder, ast) {
@@ -6658,6 +6790,22 @@ export function relate(entries, analysesInput, { nativeNavigation = null, pwa = 
         const fromIds = getSourceIdsForOwner(nv.owner);
         if (!fromIds.length) continue;
         const navigationEvidence=[{path:p,line:nv.line,blob:facts.blob},...(nv.importLine?[{path:p,line:nv.importLine,blob:facts.blob,role:'framework-navigation-import'}]:[])];
+        if (nv.guardedHref) {
+          // A shared component's own conditional link does not establish that
+          // every importing page (particularly /demo) can exercise that branch.
+          // Require a unique exact page identity; never fall back to a dynamic
+          // route, catch-all, API or importer-level edge.
+          const matches = idx.routeEntries.filter(e => ['page','demo'].includes(e.kind) && e.pattern === nv.staticPath);
+          if (matches.length !== 1 || !nv.guardLines?.length) continue;
+          for (const fromId of fromIds.filter(id=>idx.byId.get(id)?.kind === 'code')) {
+            addRelation({from:fromId,to:matches[0].id,kind:'nav',rule:'R10 nav',via:nv.via,status:'mapped',
+              conditionalNavigation:true,reachability:'source-only',evidence:[...navigationEvidence,
+                {path:p,line:nv.bindingLine,blob:facts.blob,role:'guarded-navigation-binding'},
+                ...nv.guardLines.map(line=>({path:p,line,blob:facts.blob,role:'guarded-navigation-comparison'})),
+                {path:matches[0].path,line:matches[0].line,blob:matches[0].blob,role:'exact-navigation-target'}]});
+          }
+          continue;
+        }
         let navSegs = nv.segments;
         if (nv.symPrefix) {
           const imp = resolveImportedSymbolInfo(analysesObj, tsPathsSet, p, nv.symPrefix);
@@ -8042,6 +8190,65 @@ function buildSyntheticCatalog(files) {
 
 function runSelfTests() {
   selfTestSqlLineage(assert);
+  // Guarded shared-component navigation: actual TypeScript AST/binding and
+  // exact route resolution. A source-level edge is not caller reachability.
+  {
+    const source='app/dashboard/Guarded.tsx',target='app/dashboard/integraciones/almacenes/page.tsx';
+    const id='code:'+source, dest='page:/dashboard/integraciones/almacenes';
+    const fixture='export default function Page(){return null;}';
+    const base={
+      [target]:fixture,
+      'app/demo/integraciones/almacenes/page.tsx':fixture,
+      'app/dashboard/integraciones/page.tsx':'import Guarded from "../Guarded";export default function Page(){return <Guarded/>;}',
+      'app/demo/integraciones/page.tsx':'import Guarded from "../../dashboard/Guarded";export default function Page(){return <Guarded basePath="/demo" simulation/>;}',
+      'app/dashboard/[...rest]/page.tsx':fixture,
+    };
+    const link='<Link href={`${basePath}/integraciones/almacenes`}>Stock</Link>';
+    const declaration='import Link from "next/link";\nexport default function Guarded({basePath="/dashboard",simulation=false}:{basePath?:string;simulation?:boolean}){\n';
+    const original=declaration+'return <nav>{simulation || basePath !== "/dashboard" ? <button disabled>Stock</button> : '+link+'}</nav>;\n}';
+    const catalog=(src,files=base)=>buildSyntheticCatalog({...files,[source]:src});
+    const guarded=c=>c.relations.filter(r=>r.evidence?.some(e=>e.role==='guarded-navigation-comparison'));
+    const good=guarded(catalog(original));
+    assert.equal(good.length,1);
+    assert.deepEqual([good[0].from,good[0].to,good[0].kind,good[0].rule],[id,dest,'nav','R10 nav']);
+    assert.equal(good[0].conditionalNavigation,true);assert.equal(good[0].reachability,'source-only');
+    assert.ok(good[0].evidence.some(e=>e.path===source&&e.line===2&&e.role==='guarded-navigation-binding'));
+    assert.ok(good[0].evidence.some(e=>e.path===source&&e.line===3&&e.role==='guarded-navigation-comparison'));
+    assert.ok(good[0].evidence.some(e=>e.path===target&&e.role==='exact-navigation-target'));
+    assert.ok(good[0].evidence.every(e=>/^[a-f0-9]{40}$/.test(e.blob)));
+    for (const body of [
+      'return basePath === "/dashboard" ? '+link+' : null;',
+      'return !("/dashboard" !== basePath) && '+link+';',
+      'return simulation && basePath === "/dashboard" && '+link+';',
+      'return <nav>{simulation || "/dashboard" !== basePath ? null : '+link+'}</nav>;',
+    ]) assert.equal(guarded(catalog(declaration+body+'}')).length,1,body);
+    for (const body of [
+      'return '+link+';', // default is not a callsite fact
+      'return basePath !== "/dashboard" ? '+link+' : null;',
+      'return basePath == "/dashboard" ? '+link+' : null;',
+      'return simulation || basePath === "/dashboard" ? '+link+' : null;',
+      'return simulation && basePath !== "/dashboard" ? null : '+link+';',
+      'return basePath === "/dashboard" && basePath === "/demo" ? '+link+' : null;',
+      'return basePath === "/dashboard" && basePath !== "/dashboard" ? '+link+' : null;',
+      'basePath="/demo";return basePath==="/dashboard"?'+link+':null;',
+      'return basePath==="/dashboard"?(()=>'+link+'):null;',
+      'return simulation ? null : (basePath=>basePath==="/dashboard"?'+link+':null)("/demo");',
+      'return simulation === "/dashboard" ? '+link+' : null;',
+      'return basePath==="/dashboard"?<Link {...simulation} href={`${basePath}/integraciones/almacenes`}/>:null;',
+      'return basePath==="/dashboard"?<Link href="/else" href={`${basePath}/integraciones/almacenes`}/>:null;',
+      'return basePath==="/dashboard"?<Link href={`${basePath}/integraciones/${simulation}`}/>:null;',
+      'return basePath==="/dashboard"?<Link href={`${basePath}//integraciones/almacenes`}/>:null;',
+      'return basePath==="/dashboard"?<Link href={`${basePath}/../integraciones/almacenes`}/>:null;',
+      'const Link=(p:any)=>null;return basePath==="/dashboard"?'+link+':null;',
+      'eval("basePath = simulation");return basePath==="/dashboard"?'+link+':null;',
+    ]) assert.equal(guarded(catalog(declaration+body+'}')).length,0,body);
+    const demo=guarded(catalog(declaration+'return basePath==="/demo"?'+link+':null;}'));
+    assert.equal(demo.length,1);assert.equal(demo[0].to,'demo:/demo/integraciones/almacenes');
+    const without={...base};delete without[target];
+    assert.equal(guarded(catalog(original,without)).length,0,'no dynamic fallback');
+    const duplicate={...base,'app/(alternate)/dashboard/integraciones/almacenes/page.tsx':fixture};
+    assert.equal(guarded(catalog(original,duplicate)).length,0,'ambiguous exact target');
+  }
   {
     const route='app/api/guard-probe/route.ts',provider='lib/auth-context.ts',mobile='lib/mobile-transport-auth.ts';
     const files={
