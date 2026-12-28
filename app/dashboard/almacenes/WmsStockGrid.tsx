@@ -118,7 +118,25 @@ function StockInspector({ row, onClose }: { row: StockGridRow; onClose: () => vo
 
 type StockSnapshot = { source: WmsOverviewData; warehouseId: string; result: ScopedStock | null; error: string | null };
 
-export default function WmsStockGrid({ data, warehouseId, refreshing }: { data: WmsOverviewData; warehouseId: string; refreshing: boolean }) {
+type StockGridProps = { data: WmsOverviewData; warehouseId: string; refreshing: boolean; refreshRevision: number };
+
+// Only the view survives a refresh. The snapshot, page and transient panels belong
+// to the keyed request component and are discarded even if the overview reload fails.
+function useStockGridView() {
+  const [search, setSearch] = useState("");
+  const [columnFilters, setColumnFilters] = useState<StockColumnFilters>({});
+  const [visibleKeys, setVisibleKeys] = useState<StockGridSortKey[]>(STOCK_GRID_OPERATION_COLUMNS);
+  const [sort,setSort] = useState<{ key: StockGridSortKey; direction: "asc" | "desc" }>({ key: "sku", direction: "asc" });
+  const [size,setSize] = useState<number>(25);
+  return { search, setSearch, columnFilters, setColumnFilters, visibleKeys, setVisibleKeys, sort, setSort, size, setSize };
+}
+
+export default function WmsStockGrid({ data, warehouseId, refreshing, refreshRevision }: StockGridProps) {
+  const view = useStockGridView();
+  return <StockGridRequest key={`${refreshRevision}:${refreshing}`} data={data} warehouseId={warehouseId} refreshing={refreshing} view={view} />;
+}
+
+function StockGridRequest({ data, warehouseId, refreshing, view }: Omit<StockGridProps, "refreshRevision"> & { view: ReturnType<typeof useStockGridView> }) {
   const [snapshot, setSnapshot] = useState<StockSnapshot | null>(null);
   useEffect(() => {
     if (!warehouseId || refreshing) return;
@@ -148,11 +166,8 @@ export default function WmsStockGrid({ data, warehouseId, refreshing }: { data: 
   const currentSnapshot = !refreshing && snapshot?.source === data && snapshot.warehouseId === warehouseId ? snapshot : null;
   const stock = currentSnapshot?.result;
 
-  const [search, setSearch] = useState("");
-  const [columnFilters, setColumnFilters] = useState<StockColumnFilters>({});
-  const [visibleKeys, setVisibleKeys] = useState<StockGridSortKey[]>(STOCK_GRID_OPERATION_COLUMNS);
-  const [sort,setSort] = useState<{ key: StockGridSortKey; direction: "asc" | "desc" }>({ key: "sku", direction: "asc" });
-  const [page,setPage] = useState(0), [size,setSize] = useState<number>(25);
+  const { search, setSearch, columnFilters, setColumnFilters, visibleKeys, setVisibleKeys, sort, setSort, size, setSize } = view;
+  const [page,setPage] = useState(0);
   const [menu, setMenu] = useState<FilterMenu | null>(null);
   const [inspectorId, setInspectorId] = useState<string | null>(null);
   const inspectorTrigger = useRef<HTMLButtonElement | null>(null);

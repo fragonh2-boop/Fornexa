@@ -179,3 +179,39 @@ test("Stock: caducidad española visible y filtro compatible con el identificado
   assert.equal(stockColumnChoiceMatches("2027-01-02","02/01/2027","lot"),false);
   assert.equal(stockColumnChoiceMatches(null,"Sin dato verificado","expiry"),true);
 });
+
+test("Stock: las preferencias pertenecen al almacén; cada revisión descarta la petición y la selección transitoria",()=>{
+  const workspace=readFileSync(new URL("../app/dashboard/almacenes/WmsWorkspace.tsx",import.meta.url),"utf8");
+  const grid=readFileSync(new URL("../app/dashboard/almacenes/WmsStockGrid.tsx",import.meta.url),"utf8");
+  const client=readFileSync(new URL("../lib/wms-client.ts",import.meta.url),"utf8");
+  assert.match(workspace,/<WmsStockGrid key=\{activeWarehouseId\}[^>]*refreshRevision=\{refreshRevision\}/);
+  assert.match(client,/const \[refreshRevision, setRefreshRevision\] = useState\(0\)/);
+  assert.match(client,/const load = useCallback\(async \(\) => \{\s*setRefreshRevision\(previous => previous \+ 1\);\s*setLoading\(true\)/);
+  assert.match(client,/return \{ data, loading, refreshRevision, error, setError, load \}/);
+  const view=grid.slice(grid.indexOf("function useStockGridView()"),grid.indexOf("export default function WmsStockGrid"));
+  const request=grid.slice(grid.indexOf("function StockGridRequest("));
+  for(const name of ["search","columnFilters","visibleKeys","sort","size"])assert.match(view,new RegExp(`const \\[${name},`));
+  for(const name of ["snapshot","page","menu","inspectorId"]) {
+    assert.doesNotMatch(view,new RegExp(`const \\[${name},`));
+    assert.match(request,new RegExp(`const \\[${name},`));
+  }
+  assert.match(grid,/<StockGridRequest key=\{`\$\{refreshRevision\}:\$\{refreshing\}`\}/);
+  assert.match(request,/if \(!warehouseId \|\| refreshing\) return;/);
+  assert.match(request,/if \(!controller\.signal\.aborted\) setSnapshot/);
+  assert.match(request,/return \(\) => controller\.abort\(\)/);
+  assert.match(request,/const currentSnapshot = !refreshing && snapshot\?\.source === data && snapshot\.warehouseId === warehouseId \? snapshot : null/);
+  assert.match(request,/const \[page,setPage\] = useState\(0\)/);
+  assert.match(request,/const \[menu, setMenu\] = useState<FilterMenu \| null>\(null\)/);
+  assert.match(request,/const \[inspectorId, setInspectorId\] = useState<string \| null>\(null\)/);
+});
+
+test("Stock: los filtros conservados se aplican exclusivamente a registros de la nueva muestra",()=>{
+  const selected=stockSetColumnFilter({},"quality",["AVAILABLE"],["AVAILABLE","DAMAGED"]);
+  const oldRows=[{...row("a"),id:"old",quality:"AVAILABLE" as const}];
+  const newRows=[{...row("a"),id:"fresh",physical:20,quality:"AVAILABLE" as const},{...row("e"),id:"damaged",quality:"DAMAGED" as const}];
+  assert.deepEqual(filterStockColumns(oldRows,selected).map(r=>r.id),["old"]);
+  assert.deepEqual(filterStockColumns(newRows,selected).map(r=>r.id),["fresh"]);
+  assert.equal(filterStockColumns(newRows,selected)[0].physical,20);
+  assert.deepEqual(filterStockColumns([newRows[1]],selected),[]);
+  assert.deepEqual(filterStockColumns(newRows,{}).map(r=>r.id),["fresh","damaged"]);
+});
