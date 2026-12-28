@@ -215,3 +215,34 @@ test("Stock: los filtros conservados se aplican exclusivamente a registros de la
   assert.deepEqual(filterStockColumns([newRows[1]],selected),[]);
   assert.deepEqual(filterStockColumns(newRows,{}).map(r=>r.id),["fresh","damaged"]);
 });
+
+
+test("Stock: selección ausente tras refresco sigue visible y reaplicar no la elimina",()=>{
+  const existing={sku:["A"]};
+  const fresh=[{...row("a"),sku:"B"}];
+  const choices=stockColumnChoices(fresh,fresh,existing,"sku");
+  assert.deepEqual(choices,[{value:"A",count:0,unavailable:true},{value:"B",count:1}]);
+  const after=stockSetColumnFilter(existing,"sku",existing.sku,choices.map(c=>c.value));
+  assert.deepEqual(after,existing);
+  assert.deepEqual(filterStockColumns([{...row("a"),sku:"A"}, ...fresh],after).map(r=>r.sku),["A"]);
+});
+test("Stock: selección explícita no se amplía al reaplicar tras reducir o vaciar la muestra",()=>{
+  const existing={sku:["A"]};
+  for (const fresh of [[{...row("a"),sku:"A"}],[]]) {
+    const choices=stockColumnChoices(fresh,fresh,existing,"sku");
+    assert.deepEqual(stockSetColumnFilter(existing,"sku",existing.sku,choices.map(c=>c.value)),existing);
+  }
+  assert.deepEqual(stockSetColumnFilter({sku:[]},"sku",[],[]),{sku:[]});
+  assert.deepEqual(stockSetColumnFilter(existing,"sku",["A"],["A"],"all"),{});
+  assert.deepEqual(stockSetColumnFilter(existing,"sku",[],["A"],"none"),{sku:[]});
+  assert.deepEqual(stockSetColumnFilter({},"sku",[],[],"none"),{sku:[]});
+  assert.deepEqual(stockSetColumnFilter({sku:[]},"sku",[],[],"all"),{});
+  assert.deepEqual(stockSetColumnFilter(existing,"sku",["A","B"],["A","B"]),{});
+});
+test("Stock: controles explícitos de selección y aviso de valores fuera de carga",()=>{
+  const grid=readFileSync("app/dashboard/almacenes/WmsStockGrid.tsx","utf8");
+  assert.match(grid,/setMode\("all"\)/);
+  assert.match(grid,/setMode\("none"\)/);
+  assert.match(grid,/choice\.unavailable && <small> · Fuera de la carga actual<\/small>/);
+  assert.match(grid,/stockSetColumnFilter\(previous,menu\.key,selected,universe,mode\)/);
+});
