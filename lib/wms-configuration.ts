@@ -80,6 +80,17 @@ export function wmsResourceForm(resource?:WmsResource|null):WmsResourceForm {
     max_weight_kg:resource?.max_weight_kg==null?"":String(resource.max_weight_kg),certifications:resource?.certifications.join(", ")??"",
     shift_code:resource?.shift_code??"",is_active:resource?.is_active??true};
 }
+// Compare with the form as opened, not with a master that may refresh while editing.
+export function hasWmsResourceDraftChanges(form:WmsResourceForm,baseline:WmsResourceForm):boolean {
+  return (Object.keys(baseline) as Array<keyof WmsResourceForm>).some(key=>form[key]!==baseline[key]);
+}
+
+// Guard only implicit local context resets. Saving and explicit discard retain their existing paths.
+export function confirmWmsDraftDiscard(policyPending:boolean,resourcePending:boolean,confirm:(message:string)=>boolean):boolean {
+  if(!policyPending&&!resourcePending)return true;
+  const subject=policyPending&&resourcePending?"la política y el recurso":policyPending?"la política":"el recurso";
+  return confirm(`Hay cambios sin guardar en ${subject}. ¿Descartarlos y continuar?`);
+}
 export function makeWmsResourcePayload(warehouseId:string,form:WmsResourceForm) {
   if(!idPattern.test(warehouseId))throw Error("Selecciona un almacén válido.");
   const code=form.code.trim(),name=form.name.trim();

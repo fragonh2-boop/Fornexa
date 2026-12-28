@@ -7,7 +7,7 @@ import { resolveEffectiveWmsPolicy, type WmsResource } from "@/lib/wms";
 import {
   WMS_CONFIGURATION_FIELDS, WMS_POLICY_SCOPES, WMS_RESOURCE_STATUSES, WMS_RESOURCE_TYPES,
   findActiveWmsPolicy, makePolicyTarget, makeWmsPolicyParams, makeWmsResourcePayload,
-  policyFieldText, wmsResourceForm, type WmsPolicyScope, type WmsResourceForm,
+  policyFieldText, wmsResourceForm, hasWmsResourceDraftChanges, confirmWmsDraftDiscard, type WmsPolicyScope, type WmsResourceForm,
 } from "@/lib/wms-configuration";
 import styles from "../../almacenes/wms.module.css";
 
@@ -24,6 +24,7 @@ export default function WmsConfigWorkspace() {
   const [scope,setScope]=useState<WmsPolicyScope>("WAREHOUSE"),[owner,setOwner]=useState(""),[product,setProduct]=useState(""),[category,setCategory]=useState("");
   const [edits,setEdits]=useState<Record<string,string>>({}),[expectedPolicy,setExpectedPolicy]=useState<string|null>(null);
   const [resourceId,setResourceId]=useState(""),[resource,setResource]=useState<WmsResourceForm>(()=>wmsResourceForm()),[expectedResource,setExpectedResource]=useState("new");
+  const [resourceBaseline,setResourceBaseline]=useState<WmsResourceForm>(()=>wmsResourceForm());
   const [resourceOpen,setResourceOpen]=useState(false);
   const configPanel=useRef<HTMLElement>(null);
   const resourceHeading=useRef<HTMLHeadingElement>(null);
@@ -35,6 +36,8 @@ export default function WmsConfigWorkspace() {
   const wid=warehouse||data.warehouses[0]?.id||"";
   const selectedWarehouse=data.warehouses.find(w=>w.id===wid);
   const pendingEdits=Object.keys(edits).length;
+  const resourceDirty=resourceOpen&&hasWmsResourceDraftChanges(resource,resourceBaseline);
+  const allowDiscard=(policy:boolean,resourceDraft:boolean)=>confirmWmsDraftDiscard(policy&&pendingEdits>0,resourceDraft&&resourceDirty,message=>window.confirm(message));
   const policies=data.policies.filter(p=>p.warehouse_id===wid&&p.superseded_at===null);
   const resources=data.resources.filter(r=>r.warehouse_id===wid);
   const categories=[...new Set(data.products.map(p=>p.category_code).filter((x):x is string=>!!x))].sort();
@@ -52,11 +55,13 @@ export default function WmsConfigWorkspace() {
   const productRow=data.products.find(p=>p.id===product);
   const effective=resolveEffectiveWmsPolicy(data.policies,wid,scope==="WAREHOUSE"?null:owner||productRow?.owner_party_id,scope==="PRODUCT"?product:null,scope==="CATEGORY"?category:productRow?.category_code,asOf);
   const resetPolicy=()=>{setEdits({});setExpectedPolicy(null);};
-  const resetResource=()=>{setResourceId("");setResource(wmsResourceForm());setExpectedResource("new");};
+  const resetResource=()=>{const form=wmsResourceForm();setResourceId("");setResource(form);setResourceBaseline(form);setExpectedResource("new");};
   const closeResource=()=>{resetResource();setResourceOpen(false);if(resourceTrigger.current?.isConnected)resourceTrigger.current.focus();};
-  const openNewResource=(trigger:HTMLButtonElement)=>{resourceTrigger.current=trigger;resetResource();setResourceOpen(true);};
-  const selectPolicy=(id:string)=>{const p=policies.find(x=>x.id===id);if(!p)return;if(p.scope==="PRODUCT"&&p.category_code!==null){setMessage({ok:false,text:"Esta política histórica combina artículo y categoría. Requiere reconciliación; no se modificará desde el formulario."});return;}setScope(p.scope);setOwner(p.owner_party_id??"");setProduct(p.product_id??"");setCategory(p.category_code??"");resetPolicy();};
-  const selectResource=(id:string)=>{const r=resources.find(x=>x.id===id);setResourceId(r?.id??"");setResource(wmsResourceForm(r));setExpectedResource(resourceSignature(r));};
+  const requestCloseResource=()=>{if(!allowDiscard(false,true))return;closeResource();};
+  const openNewResource=(trigger:HTMLButtonElement)=>{if(!allowDiscard(false,true))return;resourceTrigger.current=trigger;resetResource();setResourceOpen(true);};
+  const selectPolicy=(id:string)=>{const p=policies.find(x=>x.id===id);if(!p)return;if(p.scope==="PRODUCT"&&p.category_code!==null){setMessage({ok:false,text:"Esta política histórica combina artículo y categoría. Requiere reconciliación; no se modificará desde el formulario."});return;}if(!allowDiscard(true,false))return;setScope(p.scope);setOwner(p.owner_party_id??"");setProduct(p.product_id??"");setCategory(p.category_code??"");resetPolicy();};
+  const selectResource=(id:string)=>{const r=resources.find(x=>x.id===id);const form=wmsResourceForm(r);setResourceId(r?.id??"");setResource(form);setResourceBaseline(form);setExpectedResource(resourceSignature(r));};
+  const openResource=(id:string,trigger:HTMLButtonElement)=>{if(!allowDiscard(false,true))return;resourceTrigger.current=trigger;selectResource(id);setResourceOpen(true);};
   const editPolicy=(key:string,value:string)=>{if(expectedPolicy===null)setExpectedPolicy(signature(current));setEdits(prev=>({...prev,[key]:value}));};
   const editResource=<K extends keyof WmsResourceForm>(key:K,value:WmsResourceForm[K])=>setResource(prev=>({...prev,[key]:value}));
   async function fresh(){
@@ -101,7 +106,7 @@ export default function WmsConfigWorkspace() {
       <div className={styles.stockHeading}><h1>Almacenes</h1></div>
       <div className={styles.toolbar}>
         <label htmlFor="wms-config-wh" className={styles.eyebrow}>Almacén</label>
-        <div className={styles.warehouseField}><select id="wms-config-wh" aria-label="Almacén a configurar" aria-describedby={selectedWarehouse?"wms-config-wh-name":undefined} value={wid} disabled={busy} onChange={e=>{setWarehouse(e.target.value);setScope("WAREHOUSE");setOwner("");setProduct("");setCategory("");resetPolicy();closeResource();}}>{data.warehouses.map(w=><option key={w.id} value={w.id}>{w.code} · {w.name}</option>)}</select>{selectedWarehouse&&<small id="wms-config-wh-name" className={styles.warehouseName}>{selectedWarehouse.code} · {selectedWarehouse.name}</small>}</div>
+        <div className={styles.warehouseField}><select id="wms-config-wh" aria-label="Almacén a configurar" aria-describedby={selectedWarehouse?"wms-config-wh-name":undefined} value={wid} disabled={busy} onChange={e=>{if(!allowDiscard(true,true))return;setWarehouse(e.target.value);setScope("WAREHOUSE");setOwner("");setProduct("");setCategory("");resetPolicy();closeResource();}}>{data.warehouses.map(w=><option key={w.id} value={w.id}>{w.code} · {w.name}</option>)}</select>{selectedWarehouse&&<small id="wms-config-wh-name" className={styles.warehouseName}>{selectedWarehouse.code} · {selectedWarehouse.name}</small>}</div>
         <button type="button" className={screenButton.secondary} disabled={busy||loading} onClick={()=>{setAsOf(Date.now());void load();}}>Actualizar</button>
       </div>
     </header>
@@ -132,10 +137,10 @@ export default function WmsConfigWorkspace() {
         </tbody></table></div>
         <form className={styles.panel} onSubmit={savePolicy}>
           <div className={styles.toolbar}>
-            <label>Ámbito <select value={scope} disabled={busy} onChange={e=>{setScope(e.target.value as WmsPolicyScope);setOwner("");setProduct("");setCategory("");resetPolicy();}}>{WMS_POLICY_SCOPES.map(s=><option key={s} value={s}>{scopes[s]}</option>)}</select></label>
-            {scope!=="WAREHOUSE"&&<label>Propietario <select value={owner} disabled={busy} onChange={e=>{setOwner(e.target.value);resetPolicy();}}><option value="">{scope==="OWNER"?"Seleccionar…":"Todos / sin excepción de propietario"}</option>{data.parties.map(p=><option key={p.id} value={p.id}>{p.code} · {p.legal_name}</option>)}</select></label>}
-            {scope==="CATEGORY"&&<label>Categoría <select value={category} disabled={busy} onChange={e=>{setCategory(e.target.value);resetPolicy();}}><option value="">Seleccionar…</option>{categories.map(c=><option key={c}>{c}</option>)}</select></label>}
-            {scope==="PRODUCT"&&<label>Artículo <select value={product} disabled={busy} onChange={e=>{setProduct(e.target.value);resetPolicy();}}><option value="">Seleccionar…</option>{data.products.map(p=><option key={p.id} value={p.id}>{p.sku} · {p.name}</option>)}</select></label>}
+            <label>Ámbito <select value={scope} disabled={busy} onChange={e=>{if(!allowDiscard(true,false))return;setScope(e.target.value as WmsPolicyScope);setOwner("");setProduct("");setCategory("");resetPolicy();}}>{WMS_POLICY_SCOPES.map(s=><option key={s} value={s}>{scopes[s]}</option>)}</select></label>
+            {scope!=="WAREHOUSE"&&<label>Propietario <select value={owner} disabled={busy} onChange={e=>{if(!allowDiscard(true,false))return;setOwner(e.target.value);resetPolicy();}}><option value="">{scope==="OWNER"?"Seleccionar…":"Todos / sin excepción de propietario"}</option>{data.parties.map(p=><option key={p.id} value={p.id}>{p.code} · {p.legal_name}</option>)}</select></label>}
+            {scope==="CATEGORY"&&<label>Categoría <select value={category} disabled={busy} onChange={e=>{if(!allowDiscard(true,false))return;setCategory(e.target.value);resetPolicy();}}><option value="">Seleccionar…</option>{categories.map(c=><option key={c}>{c}</option>)}</select></label>}
+            {scope==="PRODUCT"&&<label>Artículo <select value={product} disabled={busy} onChange={e=>{if(!allowDiscard(true,false))return;setProduct(e.target.value);resetPolicy();}}><option value="">Seleccionar…</option>{data.products.map(p=><option key={p.id} value={p.id}>{p.sku} · {p.name}</option>)}</select></label>}
           </div>
           {validation&&<p className={styles.notice}>{validation}</p>}
           {isFuture&&<p className={styles.notice}>La política seleccionada tiene vigencia futura. Edición deshabilitada para no adelantar su aplicación.</p>}
@@ -160,12 +165,12 @@ export default function WmsConfigWorkspace() {
         </div>
         <div className={styles.scroll}><table className={styles.table}><thead><tr><th>Código</th><th>Nombre</th><th>Tipo</th><th>Estado</th><th>Capacidad</th><th>Certificaciones</th><th>Acción</th></tr></thead><tbody>
           {!loading&&!error&&resources.length===0&&<tr><td colSpan={7} className={styles.emptyState}>No hay recursos en los datos cargados para este almacén.</td></tr>}
-          {resources.map(r=><tr key={r.id}><td>{r.code}</td><td>{r.name}</td><td>{resourceTypes[r.resource_type]??r.resource_type}</td><td>{r.is_active?(resourceStatuses[r.status]??r.status):"Inactivo"}</td><td>{r.max_lift_height_m??"—"} m / {r.max_weight_kg??"—"} kg</td><td>{r.certifications.join(", ")||"—"}</td><td><button type="button" className={screenButton.secondary} disabled={busy} onClick={e=>{resourceTrigger.current=e.currentTarget;selectResource(r.id);setResourceOpen(true);}}>Ver / editar</button></td></tr>)}
+          {resources.map(r=><tr key={r.id}><td>{r.code}</td><td>{r.name}</td><td>{resourceTypes[r.resource_type]??r.resource_type}</td><td>{r.is_active?(resourceStatuses[r.status]??r.status):"Inactivo"}</td><td>{r.max_lift_height_m??"—"} m / {r.max_weight_kg??"—"} kg</td><td>{r.certifications.join(", ")||"—"}</td><td><button type="button" className={screenButton.secondary} disabled={busy} onClick={e=>openResource(r.id,e.currentTarget)}>Ver / editar</button></td></tr>)}
         </tbody></table></div>
-        {resourceOpen && <aside className={styles.resourceDrawer} aria-label="Formulario de recurso" onKeyDown={e=>{if(e.key==="Escape"&&!busy){e.stopPropagation();closeResource();}}}>
+        {resourceOpen && <aside className={styles.resourceDrawer} aria-label="Formulario de recurso" onKeyDown={e=>{if(e.key==="Escape"&&!busy){e.stopPropagation();requestCloseResource();}}}>
         <form className={styles.panel} onSubmit={saveResource}>
           <div className={styles.panelHead}><h3 ref={resourceHeading} tabIndex={-1}>{resourceId?"Editar recurso":"Crear recurso"}</h3>
-            <button type="button" className={styles.stockIconButton} aria-label="Cerrar formulario y descartar cambios sin guardar" title="Cerrar y descartar cambios sin guardar" disabled={busy} onClick={closeResource}>×</button></div>
+            <button type="button" className={styles.stockIconButton} aria-label="Cerrar formulario" title="Cerrar formulario" disabled={busy} onClick={requestCloseResource}>×</button></div>
           <div className={styles.policyGrid}>
             <label className={styles.configField}>Código <input required value={resource.code} maxLength={100} disabled={!canWrite||busy||!!resourceId} onChange={e=>editResource("code",e.target.value)}/></label>
             <label className={styles.configField}>Nombre <input required value={resource.name} maxLength={200} disabled={!canWrite||busy} onChange={e=>editResource("name",e.target.value)}/></label>
@@ -177,7 +182,7 @@ export default function WmsConfigWorkspace() {
             <label className={styles.configField}>Turno <input value={resource.shift_code} disabled={!canWrite||busy} onChange={e=>editResource("shift_code",e.target.value)}/></label>
             <label className={styles.configField}><span><input type="checkbox" checked={resource.is_active} disabled={!canWrite||busy} onChange={e=>editResource("is_active",e.target.checked)}/> Activo para operaciones</span></label>
           </div>
-          <div className={styles.toolbar}><button type="submit" className={screenButton.primary} disabled={!canWrite||busy}>Guardar recurso</button><button type="button" className={screenButton.secondary} disabled={busy} onClick={()=>selectResource(resourceId)}>Descartar cambios</button></div>
+          <div className={styles.toolbar}><span className={styles.policySaveStatus} role="status" data-dirty={resourceDirty}>{resourceDirty?"Cambios del recurso pendientes de guardar":"Sin cambios pendientes"}</span><button type="submit" className={screenButton.primary} disabled={!canWrite||busy}>Guardar recurso</button><button type="button" className={screenButton.secondary} disabled={busy} onClick={()=>selectResource(resourceId)}>Descartar cambios</button></div>
         </form>
         </aside>}
       </div>}
