@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { test } from "node:test";
+import { mock, test } from "node:test";
+import { createHash } from "node:crypto";
 
 const helper = readFileSync("lib/regulatory-documents.ts", "utf8");
 const lifecycle = readFileSync("lib/regulatory-lifecycle.ts", "utf8");
@@ -82,4 +83,66 @@ test("DeCA: emisión nativa y acceso temporal comparten validación estricta de 
     assert.match(route, /fecha ISO válida con zona horaria/);
     assert.doesNotMatch(route, /function parseIso\(/);
   }
+});
+
+// Real route and token resolver, using only an isolated server-admin substitute.
+let adminCalls = 0;
+const tokenHashes: string[] = [];
+mock.module(new URL("../lib/supabase-admin.ts", import.meta.url).href, {
+  namedExports: {
+    createSupabaseAdmin: () => {
+      adminCalls++;
+      return {
+        from(table: string) {
+          assert.equal(table, "regulatory_document_access_tokens");
+          return {
+            select() {
+              return {
+                eq(column: string, value: string) {
+                  assert.equal(column, "token_hash");
+                  tokenHashes.push(value);
+                  return { maybeSingle: async () => ({ data: null, error: null }) };
+                },
+              };
+            },
+          };
+        },
+      };
+    },
+  },
+});
+const { GET: publicGet } = await import("../app/regulatory/d/[token]/route.ts");
+
+function getPublicDocument(token: string) {
+  return publicGet(new Request("https://example.test/regulatory/d/test"), {
+    params: Promise.resolve({ token }),
+  });
+}
+
+test("DeCA: parámetros de token malformados devuelven 404 privado sin consultar datos", async () => {
+  adminCalls = 0;
+  tokenHashes.length = 0;
+  const cases = ["%", "%ZZ", "%E0%A4%A", "%FF", "%25", "short"];
+  for (const token of cases) {
+    const response = await getPublicDocument(token);
+    assert.equal(response.status, 404);
+    assert.equal(await response.text(), "Documento no disponible.");
+    assert.match(response.headers.get("cache-control") ?? "", /no-store/);
+    assert.equal(response.headers.get("referrer-policy"), "no-referrer");
+  }
+  assert.equal(adminCalls, 0);
+  assert.deepEqual(tokenHashes, []);
+});
+
+test("DeCA: token válido inexistente conserva resolución por SHA-256 y 404 privado", async () => {
+  adminCalls = 0;
+  tokenHashes.length = 0;
+  const token = "A".repeat(43);
+  const response = await getPublicDocument(token);
+  assert.equal(response.status, 404);
+  assert.equal(await response.text(), "Documento no disponible.");
+  assert.match(response.headers.get("cache-control") ?? "", /no-store/);
+  assert.equal(response.headers.get("referrer-policy"), "no-referrer");
+  assert.equal(adminCalls, 1);
+  assert.deepEqual(tokenHashes, [createHash("sha256").update(token).digest("hex")]);
 });
