@@ -76,9 +76,22 @@ function bytesOf(value) {
 }
 
 const navigationComparisonFailure = reason => ({status:'incomparable',reason,contracts:[]});
+const guardedWebNavigation = r => r.rule === 'R10 nav' && r.kind === 'nav'
+  && ['Link.href','a.href'].includes(r.via)
+  && r.conditionalNavigation === true && r.reachability === 'source-only';
 const navigationRule = r => (r.rule === 'R14 native-entry' && r.kind === 'native-navigation')
-  || (r.rule === 'R15 pwa-entry' && ['manifest-reference','pwa-start-navigation'].includes(r.kind));
-const navigationKey = r => JSON.stringify([r.rule,r.kind,r.from,r.to]);
+  || (r.rule === 'R15 pwa-entry' && ['manifest-reference','pwa-start-navigation'].includes(r.kind))
+  || guardedWebNavigation(r);
+const navigationKey = r => JSON.stringify([r.rule,r.kind,r.from,r.to,...(guardedWebNavigation(r)?[r.via,'source-only']:[])]);
+const validGuardedWebEvidence = (r, entries) => {
+  const from=entries.get(r.from),to=entries.get(r.to);
+  if (from?.kind!=='code'||!['page','demo'].includes(to?.kind)||!Array.isArray(r.evidence)) return false;
+  const valid = e=>typeof e.path==='string'&&SHA_RE.test(e.blob||'')&&Number.isSafeInteger(e.line)&&e.line>0;
+  if (!r.evidence.every(valid)) return false;
+  return ['guarded-navigation-binding','guarded-navigation-comparison'].every(role=>r.evidence.some(e=>e.role===role&&e.path===from.path))
+    &&r.evidence.some(e=>e.role==='exact-navigation-target'&&e.path===to.path)
+    &&(r.via!=='Link.href'||r.evidence.some(e=>e.role==='framework-navigation-import'&&e.path===from.path));
+};
 
 // A loss is loss of static confirmation, not evidence of a runtime outage.
 function lostNavigationContracts({baseSha,headSha,base,head,diffEntries,targetModule=null,rulesDigest}) {
@@ -89,6 +102,11 @@ function lostNavigationContracts({baseSha,headSha,base,head,diffEntries,targetMo
   validateV8Catalog(base);
   validateV8Catalog(head);
   const idx = new Map(base.entries.map(e=>[e.id,e]));
+  const headIdx = new Map(head.entries.map(e=>[e.id,e]));
+  if (base.relations.some(r=>guardedWebNavigation(r)&&r.status==='mapped'&&!validGuardedWebEvidence(r,idx)))
+    return navigationComparisonFailure('invalid-base-guarded-web-evidence');
+  if (head.relations.some(r=>guardedWebNavigation(r)&&r.status==='mapped'&&!validGuardedWebEvidence(r,headIdx)))
+    return navigationComparisonFailure('invalid-head-guarded-web-evidence');
   const affected = new Set(diffEntries.map(x=>x.path));
   const mapped = new Set(head.relations.filter(r=>navigationRule(r)&&r.status==='mapped').map(navigationKey));
   const groups = new Map();
@@ -103,7 +121,7 @@ function lostNavigationContracts({baseSha,headSha,base,head,diffEntries,targetMo
     const cited = [...new Set([...ends.map(e=>e.path),...r.evidence.map(e=>e.path),...(r.rule==='R14 native-entry'?[...affected].filter(nativeRootAlternative):[])])].filter(p=>affected.has(p)).sort();
     if (!cited.length) continue;
     const key = navigationKey(r);
-    const rec = groups.get(key) || {rule:r.rule,kind:r.kind,from:r.from,to:r.to,changedEvidence:[],status:'not-confirmed-at-head',baseEvidence:[]};
+    const rec = groups.get(key) || {rule:r.rule,kind:r.kind,from:r.from,to:r.to,...(guardedWebNavigation(r)?{via:r.via,conditionalNavigation:true,reachability:'source-only'}:{}),changedEvidence:[],status:'not-confirmed-at-head',baseEvidence:[]};
     rec.changedEvidence = [...new Set([...rec.changedEvidence,...cited])].sort();
     for (const ev of r.evidence) {
       const row = {path:ev.path,blob:ev.blob,line:ev.line,role:ev.role};
@@ -955,8 +973,7 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
   const normalScope = new Set(inScopeIds);
   const contractEdges = new Set(catalog.relations.filter(r => {
     const allowed = r.status === 'mapped' && (
-      (r.rule === 'R14 native-entry' && r.kind === 'native-navigation')
-      || (r.rule === 'R15 pwa-entry' && ['manifest-reference','pwa-start-navigation'].includes(r.kind))
+      navigationRule(r)
       || (r.rule === 'R17 sql-trigger' && r.kind==='sql-trigger')
     ) || ['mapped','partial'].includes(r.status)&&((r.rule==='R18 sql-fk'&&r.kind==='sql-foreign-key')||(r.rule==='R19 sql-bootstrap'&&r.kind==='sql-bootstrap')||(r.rule==='R7 data'&&r.kind==='data'&&['finite-table-list','finite-table-tuple','finite-table-local-call'].includes(r.via)));
     const ends = [byId.get(r.from),byId.get(r.to)];
@@ -1156,6 +1173,7 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
       ? {via:r.via,dispatchKey:r.dispatchKey} : {}),
     ...(r.rule==='R7 data'&&['finite-table-list','finite-table-tuple','finite-table-local-call'].includes(r.via)?{via:r.via}:{}),
     ...(r.rule==='R10 nav'&&['redirect','permanentRedirect'].includes(r.via)?{via:r.via}:{}),
+    ...(guardedWebNavigation(r)?{via:r.via,conditionalNavigation:true,reachability:'source-only'}:{}),
     ...(r.rule==='R3 wrapper'&&r.kind==='call'?{method:r.method,hops:r.hops,...(r.conditionalMethod?{conditionalMethod:true}:{})}:{}),
     ...(r.rule==='R16 test-harness'&&r.kind==='test-harness'&&typeof r.via==='string'?{via:r.via}:{}),
     ...(r.rule==='R17 sql-trigger'&&r.kind==='sql-trigger'?{via:r.via,triggerIdentity:r.triggerIdentity,tableIdentity:r.tableIdentity,
@@ -1165,7 +1183,7 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
       actions:r.actions,clauseIndex:r.clauseIndex}:{}),
     ...(r.rule==='R19 sql-bootstrap'&&r.kind==='sql-bootstrap'?{via:r.via,origin:r.origin,...(r.tableIdentity?{tableIdentity:r.tableIdentity}:{})}:{}),
     evidence: r.evidence.map(ev => ({ path: ev.path, line: ev.line,
-      ...(r.rule === 'R14 native-entry' || r.rule === 'R15 pwa-entry' ? { blob: ev.blob, role: ev.role } :
+      ...(guardedWebNavigation(r) ? { blob: ev.blob, ...(typeof ev.role === 'string'?{role:ev.role}:{}) } : r.rule === 'R14 native-entry' || r.rule === 'R15 pwa-entry' ? { blob: ev.blob, role: ev.role } :
           (r.rule==='R10 nav'&&['redirect','permanentRedirect'].includes(r.via)||r.rule==='R3 wrapper'&&r.kind==='call'||r.rule === 'R16 test-harness' && r.kind === 'test-harness' || r.rule === 'R17 sql-trigger' && r.kind==='sql-trigger' || r.rule==='R18 sql-fk' && r.kind==='sql-foreign-key' || r.rule==='R19 sql-bootstrap'&&r.kind==='sql-bootstrap' || r.rule === 'R7 data' && (r.from.startsWith('bucket:') || r.to.startsWith('bucket:') || ['supabase-rest-rpc','supabase-rest-rpc-dispatch','finite-table-list','finite-table-tuple','finite-table-local-call'].includes(r.via))) && SHA_RE.test(ev.blob || '')
             ? { blob: ev.blob, ...(typeof ev.role === 'string' ? {role:ev.role} : {}) } : {}),
     })),
@@ -2185,6 +2203,40 @@ function selfTest() {
     assert.equal(tight.exitCode,0);
     assert.ok(tight.manifest.degraded);
     assert.ok(tight.manifest.bytes<=tight.manifest.budget);
+  }
+
+  // Guarded web navigation remains explicitly source-only in the manifest.
+  // Removing its proof is distinct from an unconditional endpoint pair.
+  {
+    const source={id:'code:app/dashboard/Guarded.tsx',path:'app/dashboard/Guarded.tsx',module:'shared',kind:'code',status:'mapped'};
+    const target={id:'page:/dashboard/integraciones/almacenes',path:'app/dashboard/integraciones/almacenes/page.tsx',module:'wms',kind:'page',status:'mapped'};
+    const evidence=[
+      {path:source.path,line:3,blob:'1'.repeat(40)},
+      {path:source.path,line:1,blob:'1'.repeat(40),role:'framework-navigation-import'},
+      {path:source.path,line:2,blob:'1'.repeat(40),role:'guarded-navigation-binding'},
+      {path:source.path,line:3,blob:'1'.repeat(40),role:'guarded-navigation-comparison'},
+      {path:target.path,line:1,blob:'2'.repeat(40),role:'exact-navigation-target'},
+    ];
+    const guarded={from:source.id,to:target.id,kind:'nav',rule:'R10 nav',via:'Link.href',status:'mapped',
+      conditionalNavigation:true,reachability:'source-only',evidence};
+    const base={...validShell,sha:baseSha,entries:[source,target],relations:[guarded]};
+    const head={...base,sha:headSha,relations:[]};
+    const diffEntries=[{path:source.path,status:'M'}], rulesDigest='1'.repeat(16);
+    const compare=(relations)=>lostNavigationContracts({baseSha,headSha,base,head:{...head,relations},diffEntries,rulesDigest});
+    assert.equal(compare([guarded]).contracts.length,0);
+    assert.equal(compare([]).contracts.length,1);
+    assert.equal(compare([{...guarded,conditionalNavigation:false}]).contracts.length,1);
+    assert.equal(compare([{...guarded,via:'a.href'}]).contracts.length,1);
+    assert.equal(compare([{...guarded,status:'partial'}]).contracts.length,1);
+    assert.equal(compare([{...guarded,evidence:evidence.slice(0,-1)}]).reason,'invalid-head-guarded-web-evidence');
+    assert.equal(compare([]).contracts[0].reachability,'source-only');
+    const active={...head,relations:[guarded]};
+    const plan=planChange({baseSha,headSha,diffEntries,catalog:active,module:'wms',budget:65536});
+    const result=plan.manifest.relations.find(r=>r.rule==='R10 nav');
+    assert.ok(result);
+    assert.equal(result.conditionalNavigation,true);
+    assert.equal(result.reachability,'source-only');
+    assert.deepEqual(result.evidence,evidence);
   }
 
   // A deleted or modified navigation proof must not silently disappear from the plan.
