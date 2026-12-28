@@ -2,8 +2,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
-  MetricGrid,
-  ScreenHeader,
   screenButton,
   screenPanelClass,
 } from "../../components/ScreenChrome";
@@ -21,6 +19,7 @@ import {
 import { useWmsData, wmsMutation } from "@/lib/wms-client";
 import styles from "./wms.module.css";
 import WmsStockGrid from "./WmsStockGrid";
+import { appointmentPresentation, chronologicalAppointments } from "@/lib/wms-presentation";
 
 const TABS = [
   "Mapa y Ubicaciones",
@@ -58,8 +57,11 @@ export default function WmsWorkspace({
   defaultTab = "Mapa y Ubicaciones",
 }: { defaultTab?: TabKey } = {}) {
   const { data, loading, error, setError, load } = useWmsData();
-  const [tab, setTab] = useState<TabKey>(defaultTab);
+  const [selectedTab, setTab] = useState<TabKey>(defaultTab);
+  const tab = selectedTab === "Reposición Interna" && data.e2Enabled !== true ? "Mapa y Ubicaciones" : selectedTab;
+  const [pickMode, setPickMode] = useState<"proposals" | "reservations">("proposals");
   const workspaceRef = useRef<HTMLElement>(null);
+  const panelRef = useRef<HTMLElement>(null);
   const [focusMode, setFocusMode] = useState(false);
   const [focusNotice, setFocusNotice] = useState("");
   useEffect(() => {
@@ -79,6 +81,7 @@ export default function WmsWorkspace({
     }
   }
   function changeTab(next: TabKey) {
+    panelRef.current?.scrollTo({ top: 0, left: 0 });
     setTab(next);
     setFocusNotice("");
     if (next !== "Stock" && document.fullscreenElement === workspaceRef.current) {
@@ -248,14 +251,17 @@ export default function WmsWorkspace({
   const binById = useMemo(() => new Map(data.bins.map((b) => [b.id, b])), [data.bins]);
   const zoneById = useMemo(() => new Map(data.zones.map((z) => [z.id, z])), [data.zones]);
 
+  const selectedWarehouse = data.warehouses.find(w => w.id === activeWarehouseId);
   const warehouseControls = (
     <div className={styles.toolbar}>
           <label htmlFor="wms-wh-select" className={styles.eyebrow}>
             Almacén
           </label>
+          <div className={styles.warehouseField}>
           <select
             id="wms-wh-select"
             aria-label="Seleccionar almacén"
+            aria-describedby={selectedWarehouse ? "wms-wh-name" : undefined}
             value={activeWarehouseId}
             onChange={(e) => {
               setWarehouseId(e.target.value);
@@ -268,6 +274,8 @@ export default function WmsWorkspace({
               </option>
             ))}
           </select>
+          {selectedWarehouse && <small id="wms-wh-name" className={styles.warehouseName}>{selectedWarehouse.code} · {selectedWarehouse.name}</small>}
+          </div>
           <button
             type="button"
             className={screenButton.secondary}
@@ -276,33 +284,62 @@ export default function WmsWorkspace({
           >
             Actualizar
           </button>
-          <Link href="/dashboard/integraciones/almacenes" className={screenButton.secondary}>Configurar almacén</Link>
         </div>
   );
   const stockTab = tab === "Stock";
+  const visibleTabs = TABS.filter((t) => t !== "Reposición Interna" || data.e2Enabled === true);
+  const receiptHus = hus.filter(h => h.state === "STAGING_UNCHECKED" || h.state === "STAGING_CHECKED");
+  const loadHus = hus.filter(h => h.state === "PICKED_STAGED" || h.state === "LOADED");
 
   return (
-    <main ref={workspaceRef} className={stockTab ? `${styles.page} ${styles.stockPage}` : styles.page}>
-      {stockTab ? (
-        <header className={styles.stockHeader}>
-          <div className={styles.stockHeading}><h1>Almacenes <span> / Stock</span></h1></div>
-          {warehouseControls}
-          <button type="button" className={screenButton.secondary} aria-pressed={focusMode} onClick={() => void toggleStockFocus()}>
-            {focusMode ? "Salir de enfoque" : "Modo enfoque"}
-          </button>
-          {focusNotice && <p className={styles.stockFocusNotice} role="status">{focusNotice}</p>}
-        </header>
-      ) : (
-        <ScreenHeader
-          eyebrow="WMS · OPERATIVA TRANSACCIONAL"
-          title="Almacenes"
-          description="Control de zonas, ubicaciones, unidades de manipulación (LPN/SSCC), recepción y chequeo en playa, ubicación dirigida, reservas y picking FEFO/FIFO, y expedición con lectura de etiqueta."
-        >
-          {warehouseControls}
-        </ScreenHeader>
-      )}
-      {!stockTab && <MetricGrid items={metrics} />}
-
+    <main ref={workspaceRef} className={stockTab ? `${styles.page} ${styles.workspacePage} ${styles.stockPage}` : `${styles.page} ${styles.workspacePage}`}>
+      <header className={styles.stockHeader}>
+        <div className={styles.stockHeading}><h1>Almacenes</h1></div>
+        {warehouseControls}
+      </header>
+      <nav className={styles.stockNavigation} aria-label="Navegación de almacenes">
+          <div className={styles.workspaceTabs} role="tablist" aria-label="Vistas de almacén">
+            {visibleTabs.map((t, index) => (
+              <button
+                key={t}
+                type="button"
+                role="tab"
+                id={`wms-tab-${index}`}
+                aria-controls="wms-active-view"
+                aria-selected={tab === t}
+                tabIndex={tab === t ? 0 : -1}
+                className={tab === t ? styles.selected : ""}
+                onClick={() => changeTab(t)}
+                onKeyDown={event => {
+                  const next = event.key === "ArrowRight" ? (index + 1) % visibleTabs.length
+                    : event.key === "ArrowLeft" ? (index + visibleTabs.length - 1) % visibleTabs.length
+                    : event.key === "Home" ? 0 : event.key === "End" ? visibleTabs.length - 1 : -1;
+                  if (next < 0) return;
+                  event.preventDefault();
+                  changeTab(visibleTabs[next]);
+                  event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
+                }}
+              >
+                {t}
+              </button>
+            ))}
+          </div>
+          <Link href="/dashboard/integraciones/almacenes" className={styles.configNavLink}>Configurar almacén</Link>
+      </nav>
+      <div className={styles.workspaceInfo}>
+      <details className={styles.stockIndicators}>
+        <summary>Indicadores y política</summary>
+        <div className={styles.stockIndicatorLine}>
+          {metrics.map(metric => <span key={metric.label}>{metric.label}: <strong>{metric.value}</strong></span>)}
+          <span>Política base · Rotación: <strong>{effectivePolicy.rotation}</strong> · Lote entrada: {effectivePolicy.capture_lot_on_receipt ? "SÍ" : "NO"} · Escaneo carga: {effectivePolicy.require_label_scan_on_load ? "SÍ" : "NO"}</span>
+        </div>
+        <small>Indicadores de la vista operativa cargada; no representan el inventario completo.</small>
+      </details>
+        {stockTab && <button type="button" className={screenButton.secondary} aria-pressed={focusMode} onClick={() => void toggleStockFocus()}>
+          {focusMode ? "Salir de enfoque" : "Modo enfoque"}
+        </button>}
+      </div>
+      {focusNotice && <p className={styles.stockFocusNotice} role="status">{focusNotice}</p>}
       {error && (
         <div role="alert" className={styles.errorBanner}>
           <span>{error}</span>
@@ -329,36 +366,7 @@ export default function WmsWorkspace({
         </div>
       )}
 
-      <section className={stockTab ? `${styles.panel} ${styles.stockSection}` : `${screenPanelClass} ${styles.panel}`}>
-        <div className={stockTab ? styles.stockNavigation : styles.panelHead}>
-          <div className={styles.toolbar} role="tablist" aria-label="Vistas de almacén">
-            {TABS.filter((t) => t !== "Reposición Interna" || data.e2Enabled === true).map((t) => (
-              <button
-                key={t}
-                type="button"
-                role="tab"
-                aria-selected={tab === t}
-                className={tab === t ? styles.selected : ""}
-                onClick={() => changeTab(t)}
-              >
-                {t}
-              </button>
-            ))}
-          </div>
-          {stockTab ? <details className={styles.stockIndicators}>
-            <summary>Indicadores y política</summary>
-            <div className={styles.stockIndicatorLine}>
-              {metrics.map(metric => <span key={metric.label}>{metric.label}: <strong>{metric.value}</strong></span>)}
-              <span>Política base · Rotación: <strong>{effectivePolicy.rotation}</strong> · Lote entrada: {effectivePolicy.capture_lot_on_receipt ? "SÍ" : "NO"} · Escaneo carga: {effectivePolicy.require_label_scan_on_load ? "SÍ" : "NO"}</span>
-            </div>
-            <small>Indicadores de la vista operativa cargada; no representan el inventario completo.</small>
-          </details> : <span className={styles.badge}>
-            Política base · Rotación: {effectivePolicy.rotation} · Lote entrada:{" "}
-            {effectivePolicy.capture_lot_on_receipt ? "SÍ" : "NO"} · Escaneo carga:{" "}
-            {effectivePolicy.require_label_scan_on_load ? "SÍ" : "NO"}
-          </span>}
-        </div>
-
+      <section ref={panelRef} className={stockTab ? `${styles.panel} ${styles.stockSection}` : `${screenPanelClass} ${styles.panel} ${styles.workspacePanel}`} id="wms-active-view" tabIndex={0} role="tabpanel" aria-labelledby={`wms-tab-${visibleTabs.indexOf(tab)}`}>
         {/* TAB 1: MAPA Y UBICACIONES */}
         {tab === "Mapa y Ubicaciones" && (
           <div className={styles.panel}>
@@ -395,6 +403,7 @@ export default function WmsWorkspace({
             </div>
 
             <div className={styles.cards}>
+              {!loading && !error && bins.length === 0 && <p className={styles.emptyState}>No hay ubicaciones en los datos cargados con estos filtros.</p>}
               {bins.map((bin) => {
                 const z = bin.zone_id ? zoneById.get(bin.zone_id) : undefined;
                 const binHus = hus.filter(
@@ -450,26 +459,30 @@ export default function WmsWorkspace({
           <div className={styles.panel}>
             <div className={styles.panelHead}>
               <div>
-                <p className={styles.eyebrow}>DESCARGAS EN CURSO Y CONTROL DE ENTRADA</p>
-                <h2>Citas en muelle y unidades en playa (STAGING_UNCHECKED / STAGING_CHECKED)</h2>
+                <p className={styles.eyebrow}>CITAS EN MUELLE Y CONTROL DE ENTRADA</p>
+                <h2>Recepción y playa</h2>
               </div>
             </div>
 
-            {appointments.length > 0 && (
-              <div className={styles.cards}>
-                {appointments.slice(0, 6).map((apt) => (
-                  <article key={apt.id} className={styles.card}>
+            <div className={styles.panelHead}>
+              <h3>Citas cargadas · {appointments.length}</h3>
+              <small>Hora de Madrid · primeras 6 citas cargadas, en orden cronológico</small>
+            </div>
+            {appointments.length > 0 ? (
+              <div className={styles.appointmentStrip} aria-label="Citas en muelle cargadas">
+                {chronologicalAppointments(appointments.slice(0, 6)).map((apt) => {
+                  const visual = appointmentPresentation(apt);
+                  return <article key={apt.id} className={styles.card}>
                     <div className={styles.cardHeader}>
                       <strong>{apt.code}</strong>
-                      <span className={`${styles.badge} ${styles.badgeInfo}`}>{apt.status}</span>
+                      <span className={`${styles.badge} ${styles.badgeInfo}`}>{visual.direction}</span>
                     </div>
-                    <small>
-                      Dirección: {apt.direction} · Ventana: {apt.planned_start.slice(0, 16)}
-                    </small>
-                  </article>
-                ))}
+                    <small>{visual.start} – {visual.end}</small>
+                    <small>{visual.status}</small>
+                  </article>;
+                })}
               </div>
-            )}
+            ) : !loading && !error && <p className={styles.emptyState}>No hay citas en los datos cargados para este almacén.</p>}
 
             <div className={styles.scroll}>
               <table className={styles.table}>
@@ -483,9 +496,8 @@ export default function WmsWorkspace({
                   </tr>
                 </thead>
                 <tbody>
-                  {hus
-                    .filter((h) => h.state === "STAGING_UNCHECKED" || h.state === "STAGING_CHECKED")
-                    .map((hu) => {
+                  {!loading && !error && receiptHus.length === 0 && <tr><td colSpan={5} className={styles.emptyState}>No hay unidades en playa en los datos cargados.</td></tr>}
+                  {receiptHus.map((hu) => {
                       const content = data.huContents.find((c) => c.handling_unit_id === hu.id);
                       const prod = productById.get(content?.product_id ?? "");
                       const pol = resolveEffectiveWmsPolicy(
@@ -598,8 +610,8 @@ export default function WmsWorkspace({
           <div className={styles.panel}>
             <div className={styles.panelHead}>
               <div>
-                <p className={styles.eyebrow}>MOTOR INTERACTIVO DE UBICACIÓN (TS_INTERACTIVE)</p>
-                <h2>Propuestas de hueco y confirmación de Putaway</h2>
+                <p className={styles.eyebrow}>PROPUESTAS DE UBICACIÓN Y CONFIRMACIÓN</p>
+                <h2>Ubicación dirigida</h2>
               </div>
             </div>
 
@@ -615,6 +627,7 @@ export default function WmsWorkspace({
                   </tr>
                 </thead>
                 <tbody>
+                  {!loading && !error && putawayProposals.length === 0 && <tr><td colSpan={5} className={styles.emptyState}>No hay unidades chequeadas pendientes de ubicar en los datos cargados.</td></tr>}
                   {putawayProposals.map((prop) => {
                     const sel = putawayInputs[prop.hu_id] ?? {
                       binId: prop.recommended_bin_id ?? "",
@@ -708,10 +721,19 @@ export default function WmsWorkspace({
             <div className={styles.panelHead}>
               <div>
                 <p className={styles.eyebrow}>RESERVAS POR LÍNEA Y COLA DE TRABAJO</p>
-                <h2>Propuestas FEFO/FIFO de reserva y confirmación de Picking con lote</h2>
+                <h2>Picking y tareas</h2>
               </div>
             </div>
 
+            <div className={styles.segmented} aria-label="Vistas de picking">
+              <button type="button" aria-pressed={pickMode === "proposals"} className={pickMode === "proposals" ? styles.selected : ""} onClick={() => setPickMode("proposals")}>Propuestas ({pickProposals.length})</button>
+              <button type="button" aria-pressed={pickMode === "reservations"} className={pickMode === "reservations" ? styles.selected : ""} onClick={() => setPickMode("reservations")}>Reservas ({pickingReservations.rows.length})</button>
+            </div>
+            {pickingReservations.unresolvedCount > 0 && (
+              <p role="status">No se muestran {pickingReservations.unresolvedCount} reservas sin inventario verificable en los datos cargados. Actualiza los datos antes de operar.</p>
+            )}
+            {pickMode === "proposals" ? <>
+              <h3>Propuestas de reserva · máximo 12 mostradas</h3>
             <div className={styles.scroll}>
               <table className={styles.table}>
                 <thead>
@@ -725,6 +747,7 @@ export default function WmsWorkspace({
                   </tr>
                 </thead>
                 <tbody>
+                  {!loading && !error && pickProposals.length === 0 && <tr><td colSpan={6} className={styles.emptyState}>No hay propuestas de reserva en los datos cargados.</td></tr>}
                   {pickProposals.slice(0, 12).map((prop) => (
                     <tr key={prop.quant_id}>
                       <td>
@@ -762,10 +785,8 @@ export default function WmsWorkspace({
               </table>
             </div>
 
-            <h3>Reservas activas (ALLOCATED) pendientes de confirmar Picking</h3>
-            {pickingReservations.unresolvedCount > 0 && (
-              <p role="status">No se muestran {pickingReservations.unresolvedCount} reservas sin inventario verificable en los datos cargados. Actualiza los datos antes de operar.</p>
-            )}
+            </> : <>
+            <h3>Reservas activas pendientes de confirmar picking</h3>
             <div className={styles.scroll}>
               <table className={styles.table}>
                 <thead>
@@ -778,6 +799,7 @@ export default function WmsWorkspace({
                   </tr>
                 </thead>
                 <tbody>
+                  {!loading && !error && pickingReservations.rows.length === 0 && <tr><td colSpan={5} className={styles.emptyState}>No hay reservas verificables pendientes de picking en los datos cargados.</td></tr>}
                   {pickingReservations.rows.map(({ reservation: res, policy }) => {
                       const inp = pickInputs[res.id] ?? {
                         scannedBatch: res.batch_number ?? "",
@@ -841,6 +863,7 @@ export default function WmsWorkspace({
                 </tbody>
               </table>
             </div>
+            </>}
           </div>
         )}
 
@@ -850,7 +873,7 @@ export default function WmsWorkspace({
             <div className={styles.panelHead}>
               <div>
                 <p className={styles.eyebrow}>ETIQUETADO SSCC/LPN Y VERIFICACIÓN DE CARGA EN MUELLE</p>
-                <h2>Unidades preparadas (PICKED_STAGED) y cargadas (LOADED)</h2>
+                <h2>Carga y expedición</h2>
               </div>
             </div>
 
@@ -866,9 +889,8 @@ export default function WmsWorkspace({
                   </tr>
                 </thead>
                 <tbody>
-                  {hus
-                    .filter((h) => h.state === "PICKED_STAGED" || h.state === "LOADED")
-                    .map((hu) => {
+                  {!loading && !error && loadHus.length === 0 && <tr><td colSpan={5} className={styles.emptyState}>No hay unidades preparadas o cargadas en los datos cargados.</td></tr>}
+                  {loadHus.map((hu) => {
                       const inp = loadInputs[hu.id] ?? {
                         scannedCode: "",
                         weight: "",

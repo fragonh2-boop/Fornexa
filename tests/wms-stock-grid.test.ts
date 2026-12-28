@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { EMPTY_STOCK_FILTERS, filterStockGridRows, initialWmsStockTab, sortStockGridRows, stockGridRows,
   filterStockColumns, stockColumnChoices, stockSetColumnFilter, stockColumnChoiceMatches, stockColumnLabel, stockColumnValue,
-  stockVisibleColumns, STOCK_GRID_ALL_COLUMNS, STOCK_GRID_OPERATION_COLUMNS, type StockGridRow } from "../lib/wms-stock-grid.ts";
+  stockVisibleColumns, stockExpiryLabel, STOCK_GRID_ALL_COLUMNS, STOCK_GRID_OPERATION_COLUMNS, type StockGridRow } from "../lib/wms-stock-grid.ts";
 import { EMPTY_WMS_DATA, type WmsBin, type WmsProduct, type WmsQuant, type WmsZone } from "../lib/wms.ts";
 
 const p: WmsProduct = { id:"p", sku:"ART-2", name:"Café molido", category_code:null, uom_base:"KG", gross_weight_kg:null,
@@ -80,7 +80,7 @@ test("Stock grid: enlace directo solo permite la vista Stock; valores inválidos
   }
   const page=readFileSync(new URL("../app/dashboard/almacenes/page.tsx",import.meta.url),"utf8");
   assert.match(page,/await searchParams/);
-  assert.match(page,/initialWmsStockTab\(tab\)/);
+  assert.match(page,/initialWmsWorkspaceTab\(tab\)/);
   assert.match(page,/key=\{initialTab\} defaultTab=\{initialTab\}/);
 });
 
@@ -132,9 +132,10 @@ test("Excel stock: blanks, zero, null and non-finite quantities remain distinct"
 test("Stock views: pinned identifiers cannot be removed, canonical order and no data mutation",()=>{
   assert.equal(STOCK_GRID_ALL_COLUMNS.length,16);
   assert.deepEqual(stockVisibleColumns([]).map(c=>c.key),["sku","product"]);
-  assert.deepEqual(stockVisibleColumns(["balance","sku","balance","bin"]).map(c=>c.key),["sku","product","bin","balance"]);
+  assert.deepEqual(stockVisibleColumns(["balance","sku","balance","bin"]).map(c=>c.key),["sku","product","balance","bin"]);
   assert.equal(stockVisibleColumns(STOCK_GRID_ALL_COLUMNS).length,16);
-  assert.ok(stockVisibleColumns(STOCK_GRID_OPERATION_COLUMNS).length<16);
+  assert.deepEqual(stockVisibleColumns(STOCK_GRID_OPERATION_COLUMNS).map(c=>c.key),["sku","product","physical","reserved","balance","uom","bin","lot","expiry","picking"]);
+  assert.ok(stockVisibleColumns(STOCK_GRID_OPERATION_COLUMNS).reduce((sum,c)=>sum+c.width,0)<=1180);
   assert.equal(STOCK_GRID_ALL_COLUMNS.length,16);
   assert.equal(stockVisibleColumns(STOCK_GRID_ALL_COLUMNS)[0].width,145);
 });
@@ -142,8 +143,9 @@ test("Stock focus layout: operational metrics collapse, header contains filters,
   const workspace=readFileSync(new URL("../app/dashboard/almacenes/WmsWorkspace.tsx",import.meta.url),"utf8");
   const grid=readFileSync(new URL("../app/dashboard/almacenes/WmsStockGrid.tsx",import.meta.url),"utf8");
   const css=readFileSync(new URL("../app/dashboard/almacenes/wms.module.css",import.meta.url),"utf8");
-  assert.match(workspace,/!stockTab && <MetricGrid/);
-  assert.match(workspace,/stockTab \? <details className=\{styles.stockIndicators\}/);
+  assert.doesNotMatch(workspace,/<MetricGrid/);
+  assert.match(workspace,/<details className=\{styles.stockIndicators\}/);
+  assert.match(grid,/useState<StockGridSortKey\[\]>\(STOCK_GRID_OPERATION_COLUMNS\)/);
   assert.match(workspace,/requestFullscreen\(\)/);
   assert.match(workspace,/fullscreenchange/);
   assert.match(workspace,/document\.exitFullscreen/);
@@ -159,9 +161,21 @@ test("Stock focus layout: operational metrics collapse, header contains filters,
   assert.doesNotMatch(grid,/localStorage|sessionStorage/);
   assert.match(css,/\.stockPage\s*\{[^}]*height:\s*100dvh/);
   assert.match(css,/\.stockGridBody\s*\{[^}]*flex:\s*1 1 auto/);
-  assert.match(css,/\.stockGridWithInspector\s*\{[^}]*grid-template-columns/);
+  assert.match(css,/\.stockGridWithInspector\s*\{[^}]*position:\s*relative;[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/);
+  assert.match(css,/\.stockInspector\s*\{[^}]*position:\s*absolute/);
+  assert.match(css,/\.stockFilterButton,\s*\.stockIconButton\s*\{[^}]*width:\s*28px;[^}]*padding:\s*0;/);
+  assert.match(css,/\.stockFilterButton svg,\s*\.stockIconButton svg\s*\{[^}]*width:\s*16px;[^}]*flex:\s*none/);
   assert.match(css,/\.stockGridScroll\s*\{[^}]*overflow:\s*auto/);
   assert.doesNotMatch(css,/max-height:\s*65vh/);
   assert.match(css,/data-stock-column="product"[^}]*left:\s*145px/);
   assert.match(css,/max-width:\s*760px\),\s*\(max-height:\s*600px\)/);
+});
+
+test("Stock: caducidad española visible y filtro compatible con el identificador ISO",()=>{
+  assert.equal(stockExpiryLabel("2027-01-02"),"02/01/2027");
+  assert.equal(stockExpiryLabel(""),"");
+  assert.equal(stockColumnChoiceMatches("2027-01-02","02/01/2027","expiry"),true);
+  assert.equal(stockColumnChoiceMatches("2027-01-02","2027-01-02","expiry"),true);
+  assert.equal(stockColumnChoiceMatches("2027-01-02","02/01/2027","lot"),false);
+  assert.equal(stockColumnChoiceMatches(null,"Sin dato verificado","expiry"),true);
 });

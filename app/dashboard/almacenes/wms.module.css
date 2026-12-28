@@ -56,13 +56,11 @@
   max-width: 100%;
 }
 
-.page button,
 .page select,
 .page input {
   font: inherit;
 }
 
-.toolbar button,
 .toolbar select,
 .toolbar input,
 .inlineForm input,
@@ -334,9 +332,78 @@
   outline-offset: 3px;
 }
 
-/* Stock is a workspace, not a card nested under the operational KPI board.
- * Scope every rule to Stock: other Almacenes tabs keep their existing layout. */
+/* Shared Almacenes chrome. Keep rows anchored at the top even with empty data.
+ * Only Stock uses a viewport-sized flexible work area. */
+.workspacePage {
+  display: flex;
+  flex-direction: column;
+  align-content: start;
+  align-items: stretch;
+  min-height: 100dvh;
+  height: 100dvh;
+  padding: 8px 12px;
+  gap: 8px;
+}
+.workspacePage > * { min-width: 0; }
+.workspacePage > :not(.workspacePanel):not(.stockSection) { flex-shrink: 0; }
+.workspacePage > .stockHeader .stockHeading h1 {
+  font-size: 22px !important;
+  margin: 0 !important;
+  letter-spacing: -.02em;
+  line-height: 1.2 !important;
+}
+.workspacePanel { flex: 1 1 auto; min-height: 0; align-content: start; padding: 12px; overflow: auto; }
+.workspacePanel .panel { align-content: start; gap: 12px; }
+.workspacePanel h2, .workspacePanel h3, .workspacePanel p { margin: 0; }
+.workspacePanel h2 { font-size: 18px; }
+.workspacePanel h3 { font-size: 15px; }
+.workspacePanel .panelHead h2 { overflow-wrap: normal; }
+.workspacePanel .table { min-width: 620px; }
+.workspacePanel .table th { white-space: normal; overflow-wrap: normal; }
+.workspacePanel .table td { overflow-wrap: break-word; }
+.workspacePanel .table th, .workspacePanel .table td { padding: 8px 10px; }
+.workspacePanel button { min-height: 36px; }
+.workspacePanel .table button { padding: 6px 10px; white-space: normal; }
+.emptyState { color: var(--ui-muted); padding: 14px; background: var(--ui-surface-subtle); text-align: center; }
+.appointmentStrip {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(160px, 1fr);
+  align-items: stretch;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 3px 1px 5px;
+  min-width: 0;
+}
+.appointmentStrip .card { padding: 8px 10px; gap: 4px; }
+.appointmentStrip .cardHeader { align-items: center; }
+.segmented { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; min-width: 0; }
+.segmented > :is(button,a) { display: inline-flex; align-items: center; justify-content: center; padding: 6px 12px; background: var(--ui-surface); color: var(--ui-text); border: 1px solid var(--ui-line); border-radius: 6px; min-height: 36px; font: inherit; font-size: 13px; font-weight: 650; line-height: 1.4; white-space: normal; text-decoration: none; }
+.segmented > :is(button,a):focus-visible, .workspaceTabs > :is(a,button):focus-visible { outline: 2px solid var(--ui-focus); outline-offset: -2px; }
+.policyGroup { min-width: 0; margin: 0; padding: 10px; border: 1px solid var(--ui-line); border-radius: 8px; }
+.policyGroup legend { padding: 0 7px; font-weight: 750; color: var(--ui-text); }
+/* The shared row tracks align labels, current values, controls and helper text.
+ * auto-fill reserves unused tracks instead of stretching a lone setting across the panel. */
+.policyGroup .policyGrid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 230px), 1fr)); gap: 8px; align-items: stretch; }
+.policyGroup .configField { grid-template-rows: auto auto auto 1fr; align-items: start; padding: 8px; }
+@supports (grid-template-rows: subgrid) {
+  .policyGroup .configField { grid-row: span 4; grid-template-rows: subgrid; row-gap: 6px; }
+}
+.policyGroup .configField > strong { grid-row: 1; overflow-wrap: break-word; }
+.policyGroup .configField > .policyValue { grid-row: 2; overflow-wrap: break-word; }
+.policyGroup .configField > :is(input,select) { grid-row: 3; }
+.policyGroup .configField > .policyHelp { grid-row: 4; }
+.policyDirty { display: inline-block; margin-inline-start: 4px; padding: 2px 6px; border-radius: 4px; background: var(--ui-warning-soft); color: var(--ui-warning); font-weight: 700; }
+.policySaveStatus { color: var(--ui-muted); font-size: 13px; line-height: 1.4; flex: 1 1 180px; }
+.policySaveStatus[data-dirty="true"] { color: var(--ui-warning); font-weight: 700; }
+.stickyActions { position: sticky; bottom: 0; z-index: 4; background: var(--ui-surface); padding: 9px 0; border-top: 1px solid var(--ui-line); }
+.resourceDrawer { position: fixed; top: 8px; right: 8px; bottom: 8px; z-index: 35; width: min(460px, calc(100vw - 16px)); overflow: auto; padding: 14px; background: var(--ui-surface); border: 1px solid var(--ui-line); border-radius: 9px; box-shadow: -8px 0 30px rgba(18,32,52,.16); }
+.resourceDrawer .policyGrid { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+.resourceDrawer .configField { padding: 8px; }
+.resourceDrawer .panelHead h3:focus-visible { outline: 2px solid var(--ui-focus); }
+
 .stockPage {
+  align-items: stretch;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -355,16 +422,23 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px 12px;
+  gap: 6px 12px;
   min-width: 0;
+  min-height: 48px;
+  flex: 0 0 auto;
 }
-.stockHeading { flex: 1 1 180px; min-width: 0; }
+.stockHeading { flex: 1 0 150px; min-width: 0; }
 .stockHeading h1 { font-size: 22px; margin: 0; overflow-wrap: anywhere; }
 .stockHeading h1 span { color: var(--ui-muted); font-weight: 500; }
 .stockHeader .toolbar { flex: 1 1 auto; justify-content: flex-end; width: auto; }
-.stockHeader select { max-width: min(320px, 42vw); }
+.stockHeader select { width: 100%; max-width: 100%; }
+.warehouseField { display: grid; flex: 0 1 400px; gap: 3px; min-width: 0; max-width: 100%; }
+.warehouseName { color: var(--ui-muted); font-size: 12px; line-height: 1.35; overflow-wrap: anywhere; }
+.workspacePage > .stockHeader > .toolbar { flex: 1 1 490px; min-width: 0; max-width: 100%; }
+.stockHeader button, .stockHeader a { min-height: 32px; padding: 6px 10px; font-size: 12px; }
 .stockFocusNotice { flex-basis: 100%; margin: 0; color: var(--ui-muted); font-size: 12px; }
 .stockSection {
+  align-self: stretch;
   display: flex;
   flex-direction: column;
   flex: 1 1 auto;
@@ -374,14 +448,49 @@
 }
 .stockNavigation {
   display: flex;
-  align-items: flex-start;
-  flex-wrap: wrap;
-  gap: 5px 12px;
+  align-items: center;
+  min-height: 44px;
+  flex: 0 0 auto;
+  border-bottom: 1px solid var(--ui-line);
   min-width: 0;
 }
-.stockNavigation .toolbar { flex: 1 1 auto; width: auto; gap: 5px; }
-.stockNavigation .toolbar button { padding: 5px 8px; border-radius: 6px; font-size: 12px; }
+.workspaceTabs {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  overflow-x: auto;
+  padding: 3px 1px;
+}
+.workspaceTabs > :is(button,a,span), .stockNavigation > .configNavLink {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  min-height: 34px;
+  padding: 6px 9px;
+  border: 1px solid var(--ui-line);
+  border-radius: 6px;
+  color: var(--ui-text);
+  background: var(--ui-surface);
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+  text-decoration: none;
+}
+.workspaceTabs > .configNavLink, .stockNavigation > .configNavLink { margin-left: auto; }
+.stockNavigation > .configNavLink { margin-left: 5px; }
+@media (max-width: 760px) {
+  .stockNavigation { flex-wrap: wrap; }
+  .stockNavigation > .configNavLink { margin-left: 0; }
+  .workspaceTabs { flex-basis: 100%; }
+}
+.workspaceInfo { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px; min-width: 0; }
+.workspaceInfo > .stockIndicators { flex: 1 1 230px; min-height: 32px; }
+.workspaceInfo > button { min-height: 32px; padding: 6px 10px; font-size: 12px; }
+.workspaceInfo > .stockIndicators[open] { flex-basis: 100%; }
 .stockIndicators {
+  flex: 0 0 auto;
   border: 1px solid var(--ui-line);
   border-radius: 6px;
   padding: 5px 8px;
@@ -396,6 +505,7 @@
 .stockIndicatorLine { display: flex; flex-wrap: wrap; gap: 8px 16px; padding: 6px 0; }
 .stockIndicatorLine strong { color: var(--ui-text); }
 .stockGridPanel {
+  align-self: stretch;
   display: flex;
   flex-direction: column;
   gap: 5px;
@@ -493,7 +603,7 @@
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
 }
-.stockGridWithInspector { grid-template-columns: minmax(0, 1fr) minmax(245px, 285px); gap: 8px; }
+.stockGridWithInspector { position: relative; grid-template-columns: minmax(0, 1fr); }
 .stockGridScroll {
   min-height: 0;
   overflow: auto;
@@ -509,10 +619,14 @@
 }
 .stockGrid th, .stockGrid td {
   border-right: 1px solid var(--ui-line);
-  padding: 5px 8px;
-  overflow-wrap: anywhere;
+  padding: 5px;
+  overflow-wrap: break-word;
 }
 .stockGrid th {
+  overflow-wrap: normal;
+  word-break: normal;
+  white-space: normal;
+  height: 36px;
   position: sticky;
   top: 0;
   z-index: 2;
@@ -543,20 +657,26 @@
   font-variant-numeric: tabular-nums;
 }
 .stockColumnHead { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
-.stockColumnHead .gridSort { flex: 1 1 auto; font-size: 12px; font-weight: 700; min-width: 0; padding: 4px 0; }
+.stockColumnHead .gridSort { flex: 1 1 auto; font-size: 12px; line-height: 1.25; font-weight: 700; min-width: 0; padding: 0; overflow-wrap: normal; word-break: normal; white-space: normal; }
 .stockFilterButton, .stockIconButton {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex: 0 0 auto;
-  width: 25px;
-  min-height: 25px;
+  box-sizing: border-box;
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0;
+  line-height: 1;
   background: var(--ui-surface);
   color: var(--ui-muted);
   border: 1px solid var(--ui-line);
   border-radius: 4px;
   cursor: pointer;
 }
+.stockFilterButton svg, .stockIconButton svg { width: 16px; height: 16px; flex: none; }
 .stockFilterActive { color: var(--ui-accent); background: var(--ui-accent-soft); border-color: var(--ui-accent); }
 .stockFilterButton:focus-visible, .stockIconButton:focus-visible, .stockRowLink:focus-visible,
 .stockColumnChooser summary:focus-visible, .stockIndicators summary:focus-visible { outline: 2px solid var(--ui-focus); outline-offset: 2px; }
@@ -607,6 +727,11 @@
 .stockChoice small, .stockMenuCount { color: var(--ui-muted); }
 .stockMenuFooter { justify-content: flex-end; }
 .stockInspector {
+  position: absolute;
+  z-index: 12;
+  inset: 0 0 0 auto;
+  width: min(360px, 100%);
+  box-shadow: -8px 0 26px rgba(18, 32, 52, .16);
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -617,9 +742,9 @@
   padding: 12px;
   border: 1px solid var(--ui-line);
   border-radius: 6px;
-  background: var(--ui-surface-subtle);
+  background: var(--ui-surface);
   font-size: 12px;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 .stockInspectorHeading { display: flex; gap: 6px; align-items: flex-start; justify-content: space-between; }
 .stockInspectorHeading h3 { margin: 3px 0; color: var(--ui-accent); font-size: 17px; }
@@ -633,15 +758,23 @@
 .stockFooter > span { flex: 1 1 260px; overflow-wrap: anywhere; }
 .stockPagination label { display: flex; align-items: center; gap: 4px; }
 @media (max-width: 900px) {
-  .stockGridWithInspector { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(240px, 1fr) auto; }
-  .stockInspector { max-height: 36dvh; }
+  .stockGridWithInspector { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
   .stockHeader .toolbar { justify-content: flex-start; }
 }
 @media (max-width: 760px), (max-height: 600px) {
+  .workspacePage { height: auto; min-height: 100dvh; }
+  .workspacePanel { flex: 0 0 auto; overflow: visible; }
   .stockPage { height: auto; min-height: 100dvh; }
   .stockPage:fullscreen { height: auto; min-height: 100dvh; }
   .stockGridScroll { height: max(300px, 60dvh); }
-  .stockGridWithInspector { grid-template-rows: auto auto; }
+  .stockGridWithInspector { grid-template-rows: auto; }
+  .workspacePage .stockHeader { min-height: 48px; }
+  .workspacePage .stockHeader .toolbar { flex-basis: 100%; }
+  .workspacePage .stockHeader select { width: 100%; }
+  .workspacePage .stockHeading { flex-basis: 150px; }
+  .policyGroup .policyGrid { grid-template-columns: minmax(0, 1fr); }
+  .policyGroup .configField { grid-row: auto; grid-template-rows: auto auto auto auto; }
+  .resourceDrawer { position: static; width: 100%; padding: 9px; box-shadow: none; }
   /* Leave room for non-pinned columns in a narrow viewport. */
   .stockGrid th[data-stock-column="product"], .stockGrid td[data-stock-column="product"] { left: auto; }
   .stockGrid td[data-stock-column="product"] { position: static; }
@@ -673,4 +806,44 @@
 }
 .configField small {
   color: var(--ui-muted);
+}
+
+/* WMS form controls: the native select needs a content line plus padding and border.
+ * Keep automatic block height, even under zoom or larger font preferences.
+ * The separate stock icon buttons and checkboxes intentionally keep their own geometry. */
+.workspacePage :is(select,input:not([type="checkbox"],[type="radio"],[type="hidden"])) {
+  box-sizing: border-box;
+  height: auto;
+  min-height: max(36px, calc(1.4em + 14px));
+  min-width: 0;
+  max-width: 100%;
+  padding: 6px 10px;
+  font-size: 14px;
+  line-height: 1.4;
+  border: 1px solid #68798a;
+  border-radius: 6px;
+  color: var(--ui-text);
+  background: var(--ui-surface);
+}
+.workspacePage select { padding-inline-end: 28px; }
+.workspacePage :is(select,input):disabled { color: var(--ui-muted); border-color: var(--ui-line); background: var(--ui-surface-subtle); cursor: not-allowed; }
+.workspacePage :is(select,input,button,a):focus-visible { outline: 2px solid var(--ui-focus); outline-offset: 2px; }
+/* Preserve the semantic colors of ScreenChrome primary/secondary, including disabled.
+ * Styling the toolbar container must not repaint the action itself. */
+.workspacePage .toolbar button { min-height: 36px; height: auto; padding: 6px 12px; font-size: 13px; line-height: 1.4; white-space: normal; max-width: 100%; }
+.workspaceTabs > .selected, .stockNavigation > .selected, .segmented > .selected {
+  color: var(--ui-accent) !important;
+  background: var(--ui-accent-soft) !important;
+  border-color: var(--ui-accent) !important;
+  box-shadow: inset 0 -2px 0 var(--ui-accent);
+}
+@media (max-width: 760px), (pointer: coarse) {
+  .workspacePage :is(select,input:not([type="checkbox"],[type="radio"],[type="hidden"])) { min-height: max(44px, calc(1.4em + 14px)); font-size: 16px; }
+  .workspacePage .toolbar button, .segmented > :is(button,a), .workspaceTabs > :is(button,a,span), .stockNavigation > .configNavLink { min-height: 44px; }
+  /* A 44px tall filter target retains the fixed narrow column widths. */
+  .stockFilterButton { height: 44px; min-height: 44px; }
+  .stockIconButton { width: 44px; height: 44px; min-width: 44px; min-height: 44px; }
+  .workspacePanel .stockIconButton { min-height: 44px; }
+  .workspacePage > .stockHeader > .toolbar { flex-basis: 100%; }
+  .warehouseField { flex: 1 1 100%; }
 }

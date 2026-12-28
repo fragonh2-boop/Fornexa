@@ -4,7 +4,7 @@ import { screenButton } from "../../components/ScreenChrome";
 import {
   EMPTY_STOCK_FILTERS, STOCK_GRID_PAGE_SIZES, STOCK_GRID_COLUMNS, STOCK_GRID_ALL_COLUMNS, STOCK_GRID_OPERATION_COLUMNS,
   filterStockGridRows, sortStockGridRows, stockGridRows, stockVisibleColumns, filterStockColumns,
-  stockColumnValue, stockColumnLabel, stockColumnChoiceMatches, stockColumnChoices, stockSetColumnFilter,
+  stockColumnValue, stockColumnLabel, stockColumnChoiceMatches, stockExpiryLabel, stockColumnChoices, stockSetColumnFilter,
   type ScopedStock, type StockGridSortKey, type StockGridRow, type StockColumnFilters, type StockColumnValue,
 } from "@/lib/wms-stock-grid";
 import type { WmsOverviewData, WmsQuant } from "@/lib/wms";
@@ -12,7 +12,11 @@ import styles from "./wms.module.css";
 
 const amount = new Intl.NumberFormat("es-ES", { maximumFractionDigits: 3 });
 const columnLabel = (key: StockGridSortKey) => STOCK_GRID_COLUMNS.find(column => column.key === key)?.label ?? key;
-const displayValue = (value: StockColumnValue) => value === null || value === "" ? "—" : typeof value === "number" ? amount.format(value) : value;
+const displayValue = (value: StockColumnValue, key?: StockGridSortKey) => {
+  if (value === null || value === "") return "—";
+  if (typeof value === "number") return amount.format(value);
+  return key === "expiry" ? stockExpiryLabel(value) : value;
+};
 
 type FilterMenu = { key: StockGridSortKey; anchor: HTMLButtonElement; left: number; top: number; width: number; maxHeight: number };
 type ColumnChoice = { value: StockColumnValue; count: number };
@@ -31,7 +35,7 @@ function ColumnFilterMenu({ menu, choices, selection, onApply, onClose, onSort }
   const universe = useMemo(() => choices.map(choice => choice.value), [choices]);
   const [selected, setSelected] = useState<StockColumnValue[]>(() => [...(selection ?? universe)]);
   const checked = useMemo(() => new Set(selected), [selected]);
-  const visible = useMemo(() => choices.filter(choice => stockColumnChoiceMatches(choice.value, query)), [choices, query]);
+  const visible = useMemo(() => choices.filter(choice => stockColumnChoiceMatches(choice.value, query, menu.key)), [choices, query, menu.key]);
   const closeRef = useRef(onClose);
   useEffect(() => { closeRef.current = onClose; }, [onClose]);
   useEffect(() => {
@@ -84,7 +88,7 @@ function ColumnFilterMenu({ menu, choices, selection, onApply, onClose, onSort }
       {visible.map(choice => <label key={JSON.stringify(choice.value)} className={styles.stockChoice}>
         <input type="checkbox" checked={checked.has(choice.value)} onChange={() => setSelected(previous =>
           previous.includes(choice.value) ? previous.filter(value => value !== choice.value) : [...previous, choice.value])} />
-        <span>{stockColumnLabel(choice.value)}</span><small>{choice.count}</small>
+        <span>{menu.key === "expiry" && choice.value !== null && choice.value !== "" ? displayValue(choice.value, menu.key) : stockColumnLabel(choice.value)}</span><small>{choice.count}</small>
       </label>)}
       {!visible.length && <small>No hay valores en la muestra cargada.</small>}
     </div>
@@ -97,15 +101,17 @@ function ColumnFilterMenu({ menu, choices, selection, onApply, onClose, onSort }
 }
 
 function StockInspector({ row, onClose }: { row: StockGridRow; onClose: () => void }) {
-  return <aside id="wms-stock-inspector" className={styles.stockInspector} aria-label="Detalle del registro seleccionado">
+  const closeButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => { closeButton.current?.focus(); }, [row.id]);
+  return <aside id="wms-stock-inspector" className={styles.stockInspector} aria-label="Detalle del registro seleccionado" onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); onClose(); } }}>
     <div className={styles.stockInspectorHeading}>
       <div><small>DETALLE DE STOCK</small><h3>{row.sku}</h3><span>{row.product || "Artículo no cargado"}</span></div>
-      <button type="button" className={styles.stockIconButton} onClick={onClose} aria-label="Cerrar detalle">×</button>
+      <button ref={closeButton} type="button" className={styles.stockIconButton} onClick={onClose} aria-label="Cerrar detalle">×</button>
     </div>
-    <dl>{STOCK_GRID_COLUMNS.filter(column => !["sku", "product"].includes(column.key)).map(column => (
-      <div key={column.key}><dt>{column.label}</dt><dd>{displayValue(stockColumnValue(row, column.key))}</dd></div>
-    ))}</dl>
     <p className={styles.stockInspectorNotice}>{row.picking}: {row.reason}</p>
+    <dl>{STOCK_GRID_COLUMNS.filter(column => !["sku", "product"].includes(column.key)).map(column => (
+      <div key={column.key}><dt>{column.label}</dt><dd>{displayValue(stockColumnValue(row, column.key), column.key)}</dd></div>
+    ))}</dl>
     <small>El saldo registrado no es disponibilidad garantizada. Las operaciones mantienen sus validaciones de servidor.</small>
   </aside>;
 }
@@ -144,7 +150,7 @@ export default function WmsStockGrid({ data, warehouseId, refreshing }: { data: 
 
   const [search, setSearch] = useState("");
   const [columnFilters, setColumnFilters] = useState<StockColumnFilters>({});
-  const [visibleKeys, setVisibleKeys] = useState<StockGridSortKey[]>(STOCK_GRID_ALL_COLUMNS);
+  const [visibleKeys, setVisibleKeys] = useState<StockGridSortKey[]>(STOCK_GRID_OPERATION_COLUMNS);
   const [sort,setSort] = useState<{ key: StockGridSortKey; direction: "asc" | "desc" }>({ key: "sku", direction: "asc" });
   const [page,setPage] = useState(0), [size,setSize] = useState<number>(25);
   const [menu, setMenu] = useState<FilterMenu | null>(null);
@@ -236,13 +242,13 @@ export default function WmsStockGrid({ data, warehouseId, refreshing }: { data: 
               <button type="button" className={`${styles.stockFilterButton} ${columnFilters[key]!==undefined ? styles.stockFilterActive : ""}`}
                 aria-label={`Filtrar ${label}${columnFilters[key]!==undefined ? " (activo)" : ""}`}
                 aria-expanded={menu?.key===key} aria-haspopup="dialog" aria-controls={menu?.key===key ? "wms-stock-column-filter-menu" : undefined}
-                onClick={event => openMenu(key,event.currentTarget)}><svg aria-hidden="true" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5"><path d="M2 3h12l-4.5 5.2v4.3L6.5 14V8.2z" /></svg></button>
+                onClick={event => openMenu(key,event.currentTarget)}><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5"><path d="M2 3h12l-4.5 5.2v4.3L6.5 14V8.2z" /></svg></button>
             </div>
           </th>)}</tr></thead>
           <tbody>
             {shown.length===0 && <tr><td colSpan={columns.length}>{stock.partial || stock.metadataIncomplete ? "No hay coincidencias entre los registros y referencias cargados; no se puede descartar más stock." : "No hay registros con estos filtros."}</td></tr>}
             {pageRows.map(row => <tr key={row.id} data-selected={selectedRow?.id===row.id}>{columns.map(({key})=>{
-              const label = displayValue(stockColumnValue(row,key));
+              const label = displayValue(stockColumnValue(row,key),key);
               return <td key={key} data-stock-column={key} title={key==="picking" ? row.reason : label}>
                 {key==="sku" ? <button type="button" className={styles.stockRowLink} aria-label={`Detalle de ${row.sku}, ubicación ${row.bin}, lote ${row.lot || "sin lote"}`} aria-expanded={selectedRow?.id===row.id} aria-controls={selectedRow?.id===row.id ? "wms-stock-inspector" : undefined}
                   onClick={event => { inspectorTrigger.current=event.currentTarget; setInspectorId(previous => previous===row.id ? null : row.id); closeMenu(false); }}>{row.sku}</button> :

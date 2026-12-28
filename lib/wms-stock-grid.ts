@@ -44,26 +44,26 @@ export const STOCK_GRID_PAGE_SIZES = [25, 50, 100] as const;
 
 export const STOCK_GRID_COLUMNS = [
   { key: "sku", label: "SKU", width: 145, pinned: true },
-  { key: "product", label: "Artículo", width: 200, pinned: true },
-  { key: "bin", label: "Ubicación", width: 120 },
+  { key: "product", label: "Artículo", width: 175, pinned: true },
+  { key: "physical", label: "Físico", width: 88 },
+  { key: "reserved", label: "Reservado", width: 108 },
+  { key: "balance", label: "Saldo registrado", width: 134 },
+  { key: "uom", label: "Ud.", width: 70 },
+  { key: "bin", label: "Ubicación", width: 110 },
+  { key: "lot", label: "Lote", width: 100 },
+  { key: "expiry", label: "Caducidad", width: 120 },
+  { key: "picking", label: "Picking", width: 108 },
   { key: "zone", label: "Zona", width: 112 },
   { key: "owner", label: "Propietario", width: 160 },
-  { key: "lot", label: "Lote", width: 116 },
   { key: "serial", label: "Serie", width: 116 },
-  { key: "expiry", label: "Caducidad", width: 120 },
   { key: "hu", label: "HU / LPN", width: 130 },
-  { key: "physical", label: "Físico", width: 96 },
-  { key: "reserved", label: "Reservado", width: 105 },
-  { key: "balance", label: "Saldo registrado", width: 132 },
-  { key: "uom", label: "Ud.", width: 70 },
   { key: "quality", label: "Calidad", width: 125 },
   { key: "flow", label: "Flujo", width: 156 },
-  { key: "picking", label: "Picking", width: 128 },
 ] as const satisfies readonly { key: StockGridSortKey; label: string; width: number; pinned?: boolean }[];
 
 export const STOCK_GRID_ALL_COLUMNS: StockGridSortKey[] = STOCK_GRID_COLUMNS.map(column => column.key);
 export const STOCK_GRID_OPERATION_COLUMNS: StockGridSortKey[] = STOCK_GRID_ALL_COLUMNS.filter(key =>
-  key !== "serial" && key !== "expiry" && key !== "hu" && key !== "owner");
+  ["sku", "product", "physical", "reserved", "balance", "uom", "bin", "lot", "expiry", "picking"].includes(key));
 
 // Keep the two pinned identifiers and canonical column order in every view.
 export function stockVisibleColumns(selected: readonly StockGridSortKey[]) {
@@ -86,9 +86,17 @@ export function stockColumnLabel(value: StockColumnValue) {
   return typeof value === "number" ? amountFormat.format(value) : value;
 }
 
-export function stockColumnChoiceMatches(value: StockColumnValue, query: string) {
+// Display a date-only value without a timezone conversion. Keep its ISO key
+// for ordering, selection, and matching legacy searches.
+export function stockExpiryLabel(value: string) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  return match ? `${match[3]}/${match[2]}/${match[1]}` : value;
+}
+
+export function stockColumnChoiceMatches(value: StockColumnValue, query: string, key?: StockGridSortKey) {
   return searchable(stockColumnLabel(value)).includes(searchable(query.trim())) ||
-    (typeof value === "number" && String(value).includes(query.trim()));
+    (typeof value === "number" && String(value).includes(query.trim())) ||
+    (key === "expiry" && typeof value === "string" && stockExpiryLabel(value).includes(query.trim()));
 }
 
 // OR between values of one column; AND between columns. Absent = all; [] = none.
