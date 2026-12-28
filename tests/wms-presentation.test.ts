@@ -61,3 +61,68 @@ test("Ocho vistas: navegación antes de indicadores y contenido, CSS común, rec
   assert.match(config,/disabled=\{busy\|\|!canWrite\}/);
   for(const slug of ["stock","recepcion","ubicacion","picking","carga"])assert.ok(config.includes('/dashboard/almacenes?tab='+slug));
 });
+
+test("Almacenes: altura automática para controles nativos, sin invadir iconos ni casillas", () => {
+  const css = readFileSync(new URL("../app/dashboard/almacenes/wms.module.css",import.meta.url),"utf8");
+  const fieldSelector = '.workspacePage :is(select,input:not([type="checkbox"],[type="radio"],[type="hidden"]))';
+  const desktop = css.slice(css.indexOf(fieldSelector)).split("}")[0];
+  assert.ok(desktop.startsWith(fieldSelector));
+  assert.match(desktop,/box-sizing:\s*border-box/);
+  assert.match(desktop,/height:\s*auto/);
+  assert.match(desktop,/min-height:\s*max\(36px, calc\(1\.4em \+ 14px\)\)/);
+  assert.match(desktop,/padding:\s*6px 10px/);
+  assert.match(desktop,/line-height:\s*1\.4/);
+  assert.match(desktop,/border:\s*1px solid #68798a/);
+  assert.doesNotMatch(css,/\.policyGroup \.configField input, \.policyGroup \.configField select\s*\{[^}]*height:\s*34px/);
+  // Content budget, not Chromium rendering: line height plus vertical padding/borders.
+  for (const font of [12,14,16,20,28,32]) {
+    const line=1.4*font;
+    for (const min of [36,44]) assert.ok(Math.max(min,line+14)-14>=line-1e-8);
+  }
+  assert.match(css,/\.workspacePage select\s*\{\s*padding-inline-end:\s*28px/);
+  assert.match(css,/\.stockFilterButton, \.stockIconButton\s*\{[^}]*width: 28px;[^}]*padding: 0;/);
+  assert.match(css,/\.stockFilterButton svg, \.stockIconButton svg\s*\{[^}]*width: 16px; height: 16px; flex: none;/);
+  assert.match(css,/@media \(max-width: 760px\), \(pointer: coarse\)\s*\{[^}]*min-height: max\(44px, calc\(1\.4em \+ 14px\)\); font-size: 16px/);
+});
+
+test("Almacenes: cuadrícula de políticas alinea campos sin alturas rígidas y limita tarjetas solitarias", () => {
+  const css=readFileSync(new URL("../app/dashboard/almacenes/wms.module.css",import.meta.url),"utf8");
+  assert.match(css,/\.policyGroup \.policyGrid\s*\{[^}]*repeat\(auto-fill, minmax\(min\(100%, 230px\), 1fr\)\)/);
+  assert.match(css,/@supports \(grid-template-rows: subgrid\)\s*\{\s*\.policyGroup \.configField\s*\{[^}]*grid-row: span 4; grid-template-rows: subgrid/);
+  assert.match(css,/\.policyGroup \.configField\s*>\s*strong\s*\{[^}]*grid-row:\s*1/);
+  assert.match(css,/\.policyGroup \.configField\s*>\s*\.policyValue\s*\{[^}]*grid-row:\s*2/);
+  assert.match(css,/\.policyGroup \.configField\s*>\s*:is\(input,select\)\s*\{[^}]*grid-row:\s*3/);
+  assert.match(css,/\.policyGroup \.configField\s*>\s*\.policyHelp\s*\{[^}]*grid-row:\s*4/);
+  assert.match(css,/\.policyGroup \.configField\s*\{ grid-row: auto; grid-template-rows: auto auto auto auto; \}/);
+});
+
+test("Almacenes: las acciones conservan sus colores semánticos y foco, incluidos iconos", () => {
+  const css=readFileSync(new URL("../app/dashboard/almacenes/wms.module.css",import.meta.url),"utf8");
+  const shared=readFileSync(new URL("../app/components/screen.module.css",import.meta.url),"utf8");
+  assert.doesNotMatch(css,/\.toolbar button,\s*\.toolbar select/);
+  for(const match of css.matchAll(/(?:^|\n)(?:\.workspacePage )?\.toolbar button\s*\{([^}]+)\}/g)) {
+    assert.doesNotMatch(match[1],/(?:background|color|border-color)\s*:/);
+  }
+  assert.match(shared,/\.primary\{color:#ffffff;background:var\(--ui-accent\);border-color:var\(--ui-accent\)\}/);
+  assert.match(shared,/\.button:disabled\{[^}]*cursor:not-allowed/);
+  assert.match(css,/\.workspacePage :is\(select,input,button,a\):focus-visible\s*\{[^}]*outline: 2px solid var\(--ui-focus\)/);
+  assert.match(css,/\.workspaceTabs > \.selected, \.stockNavigation > \.selected, \.segmented > \.selected\s*\{[^}]*background: var\(--ui-accent-soft\)/);
+});
+
+test("Almacenes: nombre largo siempre legible y cambios de política pendientes explícitos", () => {
+  const workspace=readFileSync(new URL("../app/dashboard/almacenes/WmsWorkspace.tsx",import.meta.url),"utf8");
+  const config=readFileSync(new URL("../app/dashboard/integraciones/almacenes/WmsConfigWorkspace.tsx",import.meta.url),"utf8");
+  const css=readFileSync(new URL("../app/dashboard/almacenes/wms.module.css",import.meta.url),"utf8");
+  assert.match(css,/\.warehouseField\s*\{[^}]*flex: 0 1 400px/);
+  assert.match(css,/\.warehouseName\s*\{[^}]*overflow-wrap: anywhere/);
+  for(const [source,id] of [[workspace,"wms-wh-name"],[config,"wms-config-wh-name"]]) {
+    assert.ok(source.includes('"' + id + '"'));
+    assert.match(source,/aria-describedby=\{selectedWarehouse\s*\?/);
+    assert.match(source,/className=\{styles\.warehouseName\}>\{selectedWarehouse\.code\} · \{selectedWarehouse\.name\}/);
+  }
+  assert.match(config,/const pendingEdits=Object\.keys\(edits\)\.length/);
+  assert.match(config,/Object\.prototype\.hasOwnProperty\.call\(edits,field\.key\)/);
+  assert.match(config,/Edición pendiente/);
+  assert.match(config,/role="status" data-dirty=\{pendingEdits>0\}/);
+  assert.match(config,/disabled=\{!canWrite\|\|busy\|\|!!validation\|\|isFuture\|\|!Object\.keys\(edits\)\.length\}/);
+});

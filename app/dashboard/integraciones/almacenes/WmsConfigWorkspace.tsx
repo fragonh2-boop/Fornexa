@@ -33,6 +33,8 @@ export default function WmsConfigWorkspace() {
   const [busy,setBusy]=useState(false),[message,setMessage]=useState<{ok:boolean;text:string}|null>(null);
   const mutex=useRef(false);
   const wid=warehouse||data.warehouses[0]?.id||"";
+  const selectedWarehouse=data.warehouses.find(w=>w.id===wid);
+  const pendingEdits=Object.keys(edits).length;
   const policies=data.policies.filter(p=>p.warehouse_id===wid&&p.superseded_at===null);
   const resources=data.resources.filter(r=>r.warehouse_id===wid);
   const categories=[...new Set(data.products.map(p=>p.category_code).filter((x):x is string=>!!x))].sort();
@@ -99,7 +101,7 @@ export default function WmsConfigWorkspace() {
       <div className={styles.stockHeading}><h1>Almacenes</h1></div>
       <div className={styles.toolbar}>
         <label htmlFor="wms-config-wh" className={styles.eyebrow}>Almacén</label>
-        <select id="wms-config-wh" aria-label="Almacén a configurar" value={wid} disabled={busy} onChange={e=>{setWarehouse(e.target.value);setScope("WAREHOUSE");setOwner("");setProduct("");setCategory("");resetPolicy();closeResource();}}>{data.warehouses.map(w=><option key={w.id} value={w.id}>{w.code} · {w.name}</option>)}</select>
+        <div className={styles.warehouseField}><select id="wms-config-wh" aria-label="Almacén a configurar" aria-describedby={selectedWarehouse?"wms-config-wh-name":undefined} value={wid} disabled={busy} onChange={e=>{setWarehouse(e.target.value);setScope("WAREHOUSE");setOwner("");setProduct("");setCategory("");resetPolicy();closeResource();}}>{data.warehouses.map(w=><option key={w.id} value={w.id}>{w.code} · {w.name}</option>)}</select>{selectedWarehouse&&<small id="wms-config-wh-name" className={styles.warehouseName}>{selectedWarehouse.code} · {selectedWarehouse.name}</small>}</div>
         <button type="button" className={screenButton.secondary} disabled={busy||loading} onClick={()=>{setAsOf(Date.now());void load();}}>Actualizar</button>
       </div>
     </header>
@@ -143,14 +145,14 @@ export default function WmsConfigWorkspace() {
             <div className={styles.policyGrid}>{WMS_CONFIGURATION_FIELDS.filter(f=>f.group===group&&(!f.warehouseOnly||scope==="WAREHOUSE")).map(field=>{
             const value=edits[field.key]??policyFieldText(current?.params[field.key]);
             return <label className={styles.configField} key={field.key}>
-              <strong>{field.label}</strong><small>Vigente: {yesNo(effective[field.key])} · En este ámbito: {current?.params[field.key] === undefined ? "heredado / base" : "definido"}</small>
+              <strong>{field.label}</strong><small className={styles.policyValue}>Vigente: {effective[field.key] == null ? "Sin valor informado" : yesNo(effective[field.key])} · En este ámbito: {current?.params[field.key] === undefined ? "heredado / base" : "definido"}{Object.prototype.hasOwnProperty.call(edits,field.key)&&<span className={styles.policyDirty}>Edición pendiente</span>}</small>
               {field.type==="boolean"?<select aria-label={field.label} value={value} disabled={!canWrite||busy||isFuture||!!validation} onChange={e=>editPolicy(field.key,e.target.value)}><option value="">Heredado</option><option value="true">Sí</option><option value="false">No</option></select>
                 :field.type==="choice"?<select aria-label={field.label} value={value} disabled={!canWrite||busy||isFuture||!!validation} onChange={e=>editPolicy(field.key,e.target.value)}><option value="">Heredado</option>{value&&!field.options.includes(value)&&<option value={value}>{value} (valor previo)</option>}{field.options.map(v=><option key={v}>{v}</option>)}</select>
-                :<><input aria-label={field.label} type="number" placeholder="Heredado" min={field.min} max={field.max} step={10**-field.decimals} value={value} disabled={!canWrite||busy||isFuture||!!validation} onChange={e=>editPolicy(field.key,e.target.value)}/><small>{field.min}–{field.max}; hasta {field.decimals} decimales. Vacío = heredar.</small></>}
+                :<><input aria-label={field.label} type="number" placeholder="Heredado" min={field.min} max={field.max} step={10**-field.decimals} value={value} disabled={!canWrite||busy||isFuture||!!validation} onChange={e=>editPolicy(field.key,e.target.value)}/><small className={styles.policyHelp}>{field.min}–{field.max}; hasta {field.decimals} decimales. Vacío = heredar.</small></>}
             </label>;
           })}</div></fieldset>)}
           <p>El resto de parámetros conservan su valor registrado. Algunos controles del modelo todavía requieren desarrollo operativo; no se ofrecen aquí como ajustes activos.</p>
-          <div className={`${styles.toolbar} ${styles.stickyActions}`}><button type="submit" className={screenButton.primary} disabled={!canWrite||busy||!!validation||isFuture||!Object.keys(edits).length}>Guardar nueva versión</button><button type="button" className={screenButton.secondary} disabled={busy||!Object.keys(edits).length} onClick={resetPolicy}>Descartar cambios</button></div>
+          <div className={`${styles.toolbar} ${styles.stickyActions}`}><span className={styles.policySaveStatus} role="status" data-dirty={pendingEdits>0}>{pendingEdits ? `${pendingEdits} ${pendingEdits===1?"edición pendiente":"ediciones pendientes"} de guardar` : "Sin ediciones pendientes"}</span><button type="submit" className={screenButton.primary} disabled={!canWrite||busy||!!validation||isFuture||!Object.keys(edits).length}>Guardar nueva versión</button><button type="button" className={screenButton.secondary} disabled={busy||!Object.keys(edits).length} onClick={resetPolicy}>Descartar cambios</button></div>
         </form>
       </div>:<div className={styles.panel}>
         <div className={styles.panelHead}><h2>Recursos del almacén · {resources.length} cargados</h2>

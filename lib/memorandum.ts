@@ -25,7 +25,7 @@ export const memorandumPending: MemorandumPending[] = [
   {
     area: "Funcional",
     title: "UX de Almacenes — revisión de las ocho vistas",
-    summary: "Diseño v2 validado como propuesta: cabecera y navegación estables, indicadores plegables, grid de Stock operativo con cantidades y caducidad visibles, filtros de columna con iconos de tamaño explícito y detalle superpuesto. Citas diferenciadas por dirección y ordenadas dentro de la muestra cargada, estados vacíos, vistas separadas de propuestas y reservas, políticas agrupadas y formulario de recursos bajo demanda. Conserva operaciones, permisos, límites de carga, reglas de negocio y control E2. Pendiente de CI y verificación visual autenticada del cambio; sin cambios de datos ni esquema.",
+    summary: "Diseño v2 validado como propuesta: cabecera y navegación estables, indicadores plegables, grid de Stock operativo con cantidades y caducidad visibles, filtros de columna con iconos de tamaño explícito y detalle superpuesto. Citas diferenciadas por dirección y ordenadas dentro de la muestra cargada, estados vacíos, vistas separadas de propuestas y reservas, políticas agrupadas y formulario de recursos bajo demanda. Conserva operaciones, permisos, límites de carga, reglas de negocio y control E2. La revisión visual de la previsualización detectó controles de política recortados. Corrección aislada: altura automática con espacio para texto y flecha, alineación por filas, nombre completo del almacén, estado de edición pendiente, jerarquía de acciones y foco, sin alterar los controles compactos de Stock. Pendiente de CI y nueva verificación visual autenticada; sin cambios de datos ni esquema.",
     priority: "Ahora",
     state: "En seguimiento",
   },

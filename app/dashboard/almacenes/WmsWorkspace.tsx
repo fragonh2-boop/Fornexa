@@ -251,14 +251,17 @@ export default function WmsWorkspace({
   const binById = useMemo(() => new Map(data.bins.map((b) => [b.id, b])), [data.bins]);
   const zoneById = useMemo(() => new Map(data.zones.map((z) => [z.id, z])), [data.zones]);
 
+  const selectedWarehouse = data.warehouses.find(w => w.id === activeWarehouseId);
   const warehouseControls = (
     <div className={styles.toolbar}>
           <label htmlFor="wms-wh-select" className={styles.eyebrow}>
             Almacén
           </label>
+          <div className={styles.warehouseField}>
           <select
             id="wms-wh-select"
             aria-label="Seleccionar almacén"
+            aria-describedby={selectedWarehouse ? "wms-wh-name" : undefined}
             value={activeWarehouseId}
             onChange={(e) => {
               setWarehouseId(e.target.value);
@@ -271,6 +274,8 @@ export default function WmsWorkspace({
               </option>
             ))}
           </select>
+          {selectedWarehouse && <small id="wms-wh-name" className={styles.warehouseName}>{selectedWarehouse.code} · {selectedWarehouse.name}</small>}
+          </div>
           <button
             type="button"
             className={screenButton.secondary}
