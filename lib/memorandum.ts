@@ -24,6 +24,13 @@ export const memorandumCommitCoverage = 691;
 export const memorandumPending: MemorandumPending[] = [
   {
     area: "Funcional",
+    title: "Ubicación dirigida — aislar los filtros del mapa de Almacenes",
+    summary: "Candidatura para que los filtros visuales del mapa no oculten destinos manuales de ubicación dirigida. El selector usa las ubicaciones activas y no bloqueadas cargadas del almacén, y una selección ya ausente se muestra vacía e impide confirmar hasta elegir otra. No cambia la propuesta del motor, los controles de servidor, los datos ni E2. Pendiente de CI y prueba visual autenticada.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
+    area: "Funcional",
     title: "Muelles — capacidad independiente del filtro de dirección",
     summary: "Candidatura para calcular huecos y alternativas, carga horaria y estado de patio con todas las citas de los muelles visibles del almacén, aunque el filtro de dirección oculte citas de la lista. La zona sigue limitando los muelles y los filtros de las tablas se conservan. Evita sugerir huecos ya ocupados o mostrar un muelle en operación como libre. Sin alterar reglas, API, permisos, datos ni esquema. Pendiente de CI y validación visual autenticada.",
     priority: "Ahora",

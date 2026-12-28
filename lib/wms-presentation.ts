@@ -1,4 +1,4 @@
-import type { WmsDockAppointmentSummary } from "./wms.ts";
+import type { WmsBin, WmsDockAppointmentSummary } from "./wms.ts";
 import { initialWmsStockTab } from "./wms-stock-grid.ts";
 
 // Display-only helpers. Do not influence appointment selection or write payloads.
@@ -46,4 +46,19 @@ export function initialWmsWorkspaceTab(tab: string | string[] | undefined): WmsP
     case "carga": return "Carga y Expedición";
     default: return initialWmsStockTab(tab);
   }
+}
+
+// The map filters are presentation-only. Manual putaway options retain their
+// existing active/unblocked criteria, scoped to the current warehouse.
+export function putawayDestinationOptions<T extends Pick<WmsBin, "warehouse_id" | "is_active" | "is_blocked">>(
+  rows: readonly T[], warehouseId: string,
+): T[] {
+  return warehouseId ? rows.filter(row => row.warehouse_id === warehouseId && row.is_active && !row.is_blocked) : [];
+}
+
+// Never present or submit a destination ID missing from the current options.
+export function visiblePutawayDestination(
+  options: readonly Pick<WmsBin, "id">[], selectedId: string,
+): string {
+  return options.some(row => row.id === selectedId) ? selectedId : "";
 }
