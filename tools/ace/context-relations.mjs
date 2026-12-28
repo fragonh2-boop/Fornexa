@@ -6214,12 +6214,31 @@ function resolveWrapperChain(analysesObj,tsPathsSet,startPath,startFnName,depth=
   return {chains,incomplete:incomplete||chains.length===0};
 }
 
+function resolvedWrapperModuleEvidence(from,imp,paths) {
+  // Existing resolver is first-match; suppress witness if another candidate exists.
+  if(!imp?.spec||!imp.targetPath||resolveLocal(from,imp.spec,paths)!==imp.targetPath||
+      !/^[a-f0-9]{40}$/.test(imp.targetFacts?.blob||''))return {};
+  const second=resolveLocal(from,imp.spec,{has:path=>path!==imp.targetPath&&paths.has(path)});
+  return second?{}:{resolvedModuleEvidence:{path:imp.targetPath,blob:imp.targetFacts.blob,role:'resolved-import-module'}};
+}
+// A uniquely resolved local module is source evidence, not proof of an exported
+// function or of a fetch. Keep it only on an otherwise unproven wrapper row.
+export function validResolvedWrapperModuleEvidence(row) {
+  const e=row.resolvedModuleEvidence,i=row.importEvidence;
+  return row.kind==='wrapper-candidate'&&row.status==='unproven-wrapper'&&
+    ['wrapper-chain-unproven','wrapper-chain-incomplete'].includes(row.reason)&&row.targetIds?.length===0&&
+    i&&i.path===row.path&&i.blob===row.blob&&Number.isSafeInteger(i.line)&&i.line>0&&
+    e&&e.role==='resolved-import-module'&&typeof e.path==='string'&&e.path.length>0&&
+    !e.path.startsWith('/')&&!e.path.split('/').includes('..')&&/^[a-f0-9]{40}$/.test(e.blob||'');
+}
+
 // These are variant observations, not the count of distinct runtime requests.
 export function summarizeHttpObservations(rows) {
   const validEvidence=r=>r&&typeof r.path==='string'&&/^[a-f0-9]{40}$/.test(r.blob||'')&&Number.isSafeInteger(r.line)&&r.line>0;
   const valid=rows.filter(r=>validEvidence(r)&&(!r.wrapperEvidence||validEvidence(r.wrapperEvidence))&&
     (!r.wrapperChainEvidence||(Array.isArray(r.wrapperChainEvidence)&&r.wrapperChainEvidence.length>0&&r.wrapperChainEvidence.every(e=>validEvidence(e)&&e.role==='wrapper-forward'&&(e.importLine===undefined||Number.isSafeInteger(e.importLine)&&e.importLine>0))))&&
     (!r.importEvidence||(validEvidence(r.importEvidence)&&r.importEvidence.path===r.path&&r.importEvidence.blob===r.blob))&&
+    (!r.resolvedModuleEvidence||validResolvedWrapperModuleEvidence(r))&&
     (r.status!=='known-non-fetch'||(r.targetIds?.length===0&&validEvidence(r.importEvidence)&&isKnownNonFetchPathKind(r)))&&
     (!r.evidenceLines||(Array.isArray(r.evidenceLines)&&r.evidenceLines.every(line=>Number.isSafeInteger(line)&&line>0))));
   valid.sort((a,b)=>a.path.localeCompare(b.path)||a.line-b.line||JSON.stringify(a).localeCompare(JSON.stringify(b)));
@@ -6668,8 +6687,12 @@ export function relate(entries, analysesInput, { nativeNavigation = null, pwa = 
           : resolveImportedSymbolInfo(analysesObj, tsPathsSet, p, wc.callee);
         if (!imp) {httpObservations.push({...row,status:'unproven-wrapper',reason:'wrapper-import-unresolved'});continue;}
         const chainResult=resolveWrapperChain(analysesObj,tsPathsSet,imp.targetPath,imp.importedName);
-        if(!chainResult.chains.length){httpObservations.push({...row,status:'unproven-wrapper',reason:'wrapper-chain-unproven'});continue;}
-        if(chainResult.incomplete)httpObservations.push({...row,status:'unproven-wrapper',reason:'wrapper-chain-incomplete'});
+        if(chainResult.incomplete||!chainResult.chains.length){
+          const moduleEvidence=resolvedWrapperModuleEvidence(p,imp,tsPathsSet);
+          httpObservations.push({...row,...moduleEvidence,status:'unproven-wrapper',
+            reason:chainResult.chains.length?'wrapper-chain-incomplete':'wrapper-chain-unproven'});
+          if(!chainResult.chains.length)continue;
+        }
         for(const chain of chainResult.chains){
         const dfMethods = chain.directFetch.methods || (chain.directFetch.method ? [chain.directFetch.method] : ['DYNAMIC']);
         for (const mName of dfMethods) {
@@ -9129,6 +9152,36 @@ function runSelfTests() {
     for(const bad of [{...known[0],declaredModule:'fake-fs'},{...known[0],declaredOperation:'statSync'},{...known[0],targetIds:['api:GET /api/example']},{...known[0],importEvidence:undefined}])assert.equal(summarizeHttpObservations([bad]).invalidObservationCount,1);
     const broken=buildSyntheticCatalog({[source]:'import {readFileSync as read} from "node:fs"; read("/api/example"); const = ;'});
     assert.equal(broken.httpCallsiteLedger.observations.filter(r=>r.status==='known-non-fetch').length,0);
+  }
+
+  // Unproven wrappers may identify the unique local module without proving a fetch.
+  {
+    const source='lib/uncertain-caller.ts',modulePath='lib/uncertain-helper.ts';
+    const files={
+      'app/api/example/route.ts':'export async function GET(){return Response.json({});}',
+      [modulePath]:'export function helper(path:string){return path.trim();}',
+      [source]:'import {helper} from "./uncertain-helper"; export function call(){return helper("/api/example");}',
+    };
+    const catalog=buildSyntheticCatalog(files);
+    const rows=catalog.httpCallsiteLedger.observations.filter(r=>r.path===source&&r.status==='unproven-wrapper');
+    assert.equal(rows.length,1);
+    const row=rows[0];
+    assert.equal(row.reason,'wrapper-chain-unproven');
+    assert.deepEqual(row.targetIds,[]);
+    assert.equal(row.resolvedModuleEvidence?.path,modulePath);
+    assert.ok(/^[a-f0-9]{40}$/.test(row.resolvedModuleEvidence?.blob||''));
+    assert.equal(row.resolvedModuleEvidence?.role,'resolved-import-module');
+    assert.ok(row.importEvidence?.path===source&&row.importEvidence?.blob===row.blob);
+    assert.equal(catalog.httpCallsiteLedger.invalidObservationCount,0);
+    assert.ok(!catalog.relations.some(r=>r.rule==='R3 wrapper'&&r.from==='code:'+source));
+    const ambiguous=buildSyntheticCatalog({...files,'lib/uncertain-helper.tsx':files[modulePath]});
+    const uncertain=ambiguous.httpCallsiteLedger.observations.filter(r=>r.path===source&&r.status==='unproven-wrapper');
+    assert.equal(uncertain.length,1);assert.equal(uncertain[0].resolvedModuleEvidence,undefined);
+    for(const bad of [{...row,resolvedModuleEvidence:{...row.resolvedModuleEvidence,blob:'bad'}},
+      {...row,resolvedModuleEvidence:{...row.resolvedModuleEvidence,path:'../outside.ts'}},
+      {...row,importEvidence:undefined},{...row,targetIds:['api:GET /api/example']}]){
+      assert.equal(summarizeHttpObservations([bad]).invalidObservationCount,1);
+    }
   }
 
   // Ledger of observed variants: ties and method mismatches are not resolved callers.
