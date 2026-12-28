@@ -15,9 +15,11 @@ export function useWmsData() {
     canConfigure: false,
   });
   const [loading, setLoading] = useState(true);
+  const [refreshRevision, setRefreshRevision] = useState(0);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
+    setRefreshRevision(previous => previous + 1);
     setLoading(true);
     try {
       const res = await fetch("/api/wms", { cache: "no-store" });
@@ -39,7 +41,7 @@ export function useWmsData() {
     void load();
   }, [load]);
 
-  return { data, loading, error, setError, load };
+  return { data, loading, refreshRevision, error, setError, load };
 }
 
 export async function wmsMutation(

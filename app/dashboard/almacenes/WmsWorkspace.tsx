@@ -56,7 +56,7 @@ function flowBadgeClass(state: WmsFlowState | WmsHuState | null): string {
 export default function WmsWorkspace({
   defaultTab = "Mapa y Ubicaciones",
 }: { defaultTab?: TabKey } = {}) {
-  const { data, loading, error, setError, load } = useWmsData();
+  const { data, loading, refreshRevision, error, setError, load } = useWmsData();
   const [selectedTab, setTab] = useState<TabKey>(defaultTab);
   const tab = selectedTab === "Reposición Interna" && data.e2Enabled !== true ? "Mapa y Ubicaciones" : selectedTab;
   const [pickMode, setPickMode] = useState<"proposals" | "reservations">("proposals");
@@ -452,7 +452,7 @@ export default function WmsWorkspace({
           </div>
         )}
 
-        {tab === "Stock" && <WmsStockGrid key={activeWarehouseId + ":" + String(loading)} data={data} warehouseId={activeWarehouseId} refreshing={loading} />}
+        {tab === "Stock" && <WmsStockGrid key={activeWarehouseId} data={data} warehouseId={activeWarehouseId} refreshing={loading} refreshRevision={refreshRevision} />}
 
         {/* TAB 2: RECEPCIÓN Y PLAYA */}
         {tab === "Recepción y Playa" && (
