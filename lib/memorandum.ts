@@ -24,6 +24,13 @@ export const memorandumCommitCoverage = 691;
 export const memorandumPending: MemorandumPending[] = [
   {
     area: "Funcional",
+    title: "CMR — acceso y emisión independientes de la copia local",
+    summary: "Candidatura para que un almacenamiento local bloqueado, dañado o de formato inesperado no impida consultar el documento con la sesión o clave ya admitidas por el servidor. Si el servidor confirma la emisión y falla la copia local, conserva el aviso de éxito y advierte del fallo del navegador; no se repite la emisión ni se sobrescribe una copia de formato inesperado. Clave explícita prioritaria, sin cambios de permisos, API, datos ni reglas. Pendiente de CI y comprobación visual autenticada.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
+    area: "Funcional",
     title: "Ubicación dirigida — aislar los filtros del mapa de Almacenes",
     summary: "Candidatura para que los filtros visuales del mapa no oculten destinos manuales de ubicación dirigida. El selector usa las ubicaciones activas y no bloqueadas cargadas del almacén, y una selección ya ausente se muestra vacía e impide confirmar hasta elegir otra. No cambia la propuesta del motor, los controles de servidor, los datos ni E2. Pendiente de CI y prueba visual autenticada.",
     priority: "Ahora",

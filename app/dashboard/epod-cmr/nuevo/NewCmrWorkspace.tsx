@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { hasValidCmrCustomerSelection, selectedCmrCustomerCodes, type CmrCustomerOption } from "@/lib/cmr-customer-selection";
 import { missingCmrRequiredTextFields, isCmrAdrRegimeMissing } from "@/lib/cmr-required-fields";
+import { tryCacheIssuedCmr } from "@/lib/cmr-browser-cache";
 import styles from "./nuevo-cmr.module.css";
 
 type FormState = {
@@ -89,9 +90,10 @@ export default function NewCmrWorkspace({ simulation = false, customers = [], cu
    const payload={...form,expedicion:expeditionRefs[0]||undefined,expediciones:expeditionRefs,goodsLines:sourceLines.length?goodsLinesFromPartidas(sourceLines,form):undefined,stopDetails:communicatedStops};
    const response=await fetch("/api/cmr",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});
    const result=await response.json();if(!response.ok)throw new Error(result.error||"No se pudo emitir el CMR.");
-   setIssued(result);setNotice(`${result.cmrNumber} emitido · ${expeditionRefs.length||result.expeditionIds?.length||0} expedición${expeditionRefs.length===1?"":"es"} vinculada${expeditionRefs.length===1?"":"s"}. La CMR Key y el QR ya están disponibles.`);
-   const current=JSON.parse(localStorage.getItem("fornexa-cmr-documents")||"[]");
-   localStorage.setItem("fornexa-cmr-documents",JSON.stringify([{id:result.cmrNumber,...form,expediciones:expeditionRefs,stopDetails:communicatedStops,status:"Emitido",cmrKey:result.cmrKey,createdAt:result.issuedAt},...(Array.isArray(current)?current:[])]));
+   setIssued(result);
+   const cached=tryCacheIssuedCmr(()=>localStorage.getItem("fornexa-cmr-documents"),value=>localStorage.setItem("fornexa-cmr-documents",value),{id:result.cmrNumber,...form,expediciones:expeditionRefs,stopDetails:communicatedStops,status:"Emitido",cmrKey:result.cmrKey,createdAt:result.issuedAt});
+   const cacheWarning=cached?"":" No se ha podido guardar la copia local en este navegador; el documento está emitido.";
+   setNotice(`${result.cmrNumber} emitido · ${expeditionRefs.length||result.expeditionIds?.length||0} expedición${expeditionRefs.length===1?"":"es"} vinculada${expeditionRefs.length===1?"":"s"}. La CMR Key y el QR ya están disponibles.${cacheWarning}`);
   }catch(error){setNotice(error instanceof Error?error.message:"No se pudo emitir el CMR.")}finally{setIssuing(false)}
  }
  async function shareQr(){if(simulation)return;if(!issued)return;setShowQr(true);try{if(navigator.share)await navigator.share({title:issued.cmrNumber,text:`CMR Key: ${issued.cmrKey}`,url:issued.qrPayload});else{await navigator.clipboard.writeText(`${issued.cmrNumber} · ${issued.cmrKey} · ${issued.qrPayload}`);setNotice("Enlace y CMR Key copiados al portapapeles.")}}catch{/* El usuario puede cerrar el diálogo nativo. */}}
