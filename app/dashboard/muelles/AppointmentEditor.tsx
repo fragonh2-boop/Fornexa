@@ -128,7 +128,7 @@ export default function AppointmentEditor({
   }, [saving]);
   const save = async (e: FormEvent) => {
     e.preventDefault();
-    if (mutex.current || validation || !start || !end) return;
+    if (mutex.current || validation || !start || !end || data.truncated) return;
     mutex.current = true;
     setSaving(true);
     setMessage("");
@@ -327,6 +327,12 @@ export default function AppointmentEditor({
             {validation && (
               <p role="alert" className={styles.notice}>
                 {validation}
+              </p>
+            )}
+            {data.truncated && (
+              <p role="alert" className={styles.notice}>
+                La carga de Muelles es incompleta. No se puede guardar una
+                cita hasta disponer de una carga completa.
               </p>
             )}
           </fieldset>
