@@ -12,7 +12,7 @@ import { REVIEWED_CHECK_SCOPE, reviewedCheckCandidateFingerprint } from './conte
 import { buildGitCatalog, computeAnalyzerRulesDigest } from './context-catalog.mjs';
 import { ALIAS_FIXTURE_CONFIG } from './context-alias-provenance.mjs';
 import { plan as v7BudgetPlan } from './context-budget.mjs';
-import { CATALOG_FORMAT_VERSION, TOOL_VERSION, isKnownNonFetchPathKind } from './context-relations.mjs';
+import { CATALOG_FORMAT_VERSION, TOOL_VERSION, isKnownNonFetchPathKind, validResolvedWrapperModuleEvidence } from './context-relations.mjs';
 import { nativeRootAlternative } from './context-qr-probe.mjs';
 
 const SHA_RE = /^[a-f0-9]{40}$/;
@@ -204,9 +204,9 @@ function compareDataEvidence(base,head,diffEntries,targetModule=null) {
   return result;
 }
 
-// Compare observed HTTP contracts, not actual traffic. Unproven imports and form diagnostics are excluded.
+// Compare observed HTTP contracts, not actual traffic. New unproven wrappers are a separate diagnostic.
 function compareHttpLedger(base,head,diffEntries,targetModule=null) {
-  const out={status:'not-available',reason:null,losses:[],newUnresolved:[]};
+  const out={status:'not-available',reason:null,losses:[],newUnresolved:[],newUnprovenWrappers:[]};
   const b=base.httpCallsiteLedger,h=head.httpCallsiteLedger;
   if(!b||!h)return out;
   const validEv=r=>r&&typeof r.path==='string'&&SHA_RE.test(r.blob||'')&&Number.isSafeInteger(r.line)&&r.line>0;
@@ -217,6 +217,7 @@ function compareHttpLedger(base,head,diffEntries,targetModule=null) {
       (!r.wrapperEvidence||validEv(r.wrapperEvidence))&&
       (!r.wrapperChainEvidence||(Array.isArray(r.wrapperChainEvidence)&&r.wrapperChainEvidence.length>0&&r.wrapperChainEvidence.every(e=>validEv(e)&&e.role==='wrapper-forward'&&(e.importLine===undefined||Number.isSafeInteger(e.importLine)&&e.importLine>0))))&&
       (!r.importEvidence||(validEv(r.importEvidence)&&r.importEvidence.path===r.path&&r.importEvidence.blob===r.blob))&&
+      (!r.resolvedModuleEvidence||validResolvedWrapperModuleEvidence(r))&&
       (r.status!=='known-non-fetch'||(r.targetIds.length===0&&validEv(r.importEvidence)&&isKnownNonFetchPathKind(r))));
   if(!good(b)||!good(h)){out.status='incomparable';out.reason='invalid-or-incompatible-http-ledger';return out;}
   const affected=new Set(diffEntries.map(x=>x.path)),bidx=new Map(base.entries.map(e=>[e.id,e])),hidx=new Map(head.entries.map(e=>[e.id,e]));
@@ -261,6 +262,19 @@ function compareHttpLedger(base,head,diffEntries,targetModule=null) {
       targetPath:r.targetPath??null,reason:r.reason,baseCount:old.length,headCount:rows.length,increase,
       changedEvidence:changed,headObservations:rows.map(compact)});
   }
+  // Unknown wrapper effects stay separate from unresolved proved HTTP sinks.
+  const unproven=r=>r.kind==='wrapper-candidate'&&r.status==='unproven-wrapper'&&r.targetIds.length===0;
+  const bp=groups(b,unproven,true,bidx),hp=groups(h,unproven,true,hidx);
+  for(const [k,rows] of hp){
+    const old=bp.get(k)||[],changed=[...new Set([...changedPaths(rows,hidx),
+      ...rows.map(r=>r.resolvedModuleEvidence?.path).filter(path=>affected.has(path))])].sort(),increase=rows.length-old.length;
+    if(increase<=0||!changed.length)continue;
+    const r=rows[0];out.newUnprovenWrappers.push({kind:r.kind,sourceScope:r.sourceScope,targetPath:r.targetPath??null,
+      reason:r.reason,baseCount:old.length,headCount:rows.length,increase,changedEvidence:changed,
+      headObservations:rows.map(r=>({...compact(r),...(r.importEvidence?{importEvidence:r.importEvidence}:{}),
+        ...(r.resolvedModuleEvidence?{resolvedModuleEvidence:r.resolvedModuleEvidence}:{})}))});
+  }
+  out.newUnprovenWrappers.sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
   out.losses.sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
   out.newUnresolved.sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
   return out;
@@ -1211,6 +1225,8 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
   const httpNewRows=httpComparison?.status==='comparable'?httpComparison.newUnresolved:[];
   const httpRows=[...httpLossRows.map(row=>({kind:'http-reduced',row})),...httpNewRows.map(row=>({kind:'http-new-unresolved',row}))];
   const selectedHttpRows=[];
+  const httpUnprovenRows=httpComparison?.status==='comparable'?(httpComparison.newUnprovenWrappers??[]):[];
+  const selectedHttpUnprovenRows=[];
   const harnessComparison=contractComparison?.harnessComparison??null;
   const harnessRows=harnessComparison?.status==='comparable'?harnessComparison.contracts:[];
   const selectedHarnessRows=[];
@@ -1379,6 +1395,8 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
         lostMappedCount:httpLossRows.reduce((n,r)=>n+r.lostMappedCount,0),lostCandidateCount:httpLossRows.reduce((n,r)=>n+r.lostCandidateCount,0),
         newUnresolvedGroupCount:httpNewRows.length,newUnresolvedObservationCount:httpNewRows.reduce((n,r)=>n+r.increase,0),
         omittedEvidenceCount:httpRows.length-selectedHttpRows.length,evidence:selectedHttpRows,
+        newUnprovenWrapperGroupCount:httpUnprovenRows.length,newUnprovenWrapperObservationCount:httpUnprovenRows.reduce((n,r)=>n+r.increase,0),
+        omittedUnprovenWrapperEvidenceCount:httpUnprovenRows.length-selectedHttpUnprovenRows.length,unprovenWrapperEvidence:selectedHttpUnprovenRows,
       }} : {}),
       ...(dataComparison ? {dataComparison:{
         status:dataComparison.status,reason:dataComparison.reason,sqlStatus:dataComparison.sqlStatus,
@@ -1398,7 +1416,7 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
       items,
       relations: rels,
       omitted: omittedList,
-      degraded: Boolean(rlsComparison&&(rlsComparison.status!=='comparable'||rlsComparison.finite?.status==='incomparable'||rlsComparison.privileges?.status==='incomparable'||rlsComparison.privileges?.conditional?.status==='incomparable'||rlsRows.length>selectedRlsRows.length)) || Boolean(accessGuardComparison&&(accessGuardComparison.status!=='comparable'||accessGuardRows.length>selectedAccessGuardRows.length)) || Boolean(bootstrapComparison&&(bootstrapComparison.status!=='comparable'||bootstrapRows.length>selectedBootstrapRows.length)) || Boolean(columnEvidence&&(columnEvidence.status!=='static-candidates-only'||columnEvidence.referenceCount>selectedColumnRows.reduce((n,r)=>n+r.columns.length,0))) || Boolean(columnComparison&&(columnComparison.status!=='comparable'||columnComparison.shapeComparisonStatus==='incomparable'||columnComparisonRows.length>selectedColumnComparisonRows.length)) || Boolean(sqlDeclarationComparison&&(sqlDeclarationComparison.status!=='comparable'||(checkComparison&&checkComparison.status!=='comparable')||(checkInventoryComparison&&checkInventoryComparison.status!=='comparable')||(predicateColumnComparison&&predicateColumnComparison.status!=='comparable')||sqlDeclEvidenceRows.length>selectedSqlDeclRows.length)) || Boolean(harnessComparison&&(harnessComparison.status!=='comparable'||harnessRows.length>selectedHarnessRows.length)) || Boolean(httpComparison&&(httpComparison.status==='incomparable'||httpRows.length>selectedHttpRows.length)) || Boolean(dataComparison&&(dataComparison.status!=='comparable'||dataComparison.sqlStatus==='incomparable'||dataRows.length>selectedDataRows.length)) || Boolean(lineage&&(lineage.status!=='explicit-order-only'||lineage.deletedMigrationCountRequiringBase>0||lineage.unmatchedRpcNameCount>0||lineage.rows.length>selectedLineageRows.length)) || contractComparison?.status === 'incomparable' || lossRows.length > selectedLossRows.length || omittedList.length > 0 || (status === 'candidate-only' && rels.length < allRelevantRels.filter(r => {
+      degraded: Boolean(rlsComparison&&(rlsComparison.status!=='comparable'||rlsComparison.finite?.status==='incomparable'||rlsComparison.privileges?.status==='incomparable'||rlsComparison.privileges?.conditional?.status==='incomparable'||rlsRows.length>selectedRlsRows.length)) || Boolean(accessGuardComparison&&(accessGuardComparison.status!=='comparable'||accessGuardRows.length>selectedAccessGuardRows.length)) || Boolean(bootstrapComparison&&(bootstrapComparison.status!=='comparable'||bootstrapRows.length>selectedBootstrapRows.length)) || Boolean(columnEvidence&&(columnEvidence.status!=='static-candidates-only'||columnEvidence.referenceCount>selectedColumnRows.reduce((n,r)=>n+r.columns.length,0))) || Boolean(columnComparison&&(columnComparison.status!=='comparable'||columnComparison.shapeComparisonStatus==='incomparable'||columnComparisonRows.length>selectedColumnComparisonRows.length)) || Boolean(sqlDeclarationComparison&&(sqlDeclarationComparison.status!=='comparable'||(checkComparison&&checkComparison.status!=='comparable')||(checkInventoryComparison&&checkInventoryComparison.status!=='comparable')||(predicateColumnComparison&&predicateColumnComparison.status!=='comparable')||sqlDeclEvidenceRows.length>selectedSqlDeclRows.length)) || Boolean(harnessComparison&&(harnessComparison.status!=='comparable'||harnessRows.length>selectedHarnessRows.length)) || Boolean(httpComparison&&(httpComparison.status==='incomparable'||httpRows.length>selectedHttpRows.length||httpUnprovenRows.length>selectedHttpUnprovenRows.length)) || Boolean(dataComparison&&(dataComparison.status!=='comparable'||dataComparison.sqlStatus==='incomparable'||dataRows.length>selectedDataRows.length)) || Boolean(lineage&&(lineage.status!=='explicit-order-only'||lineage.deletedMigrationCountRequiringBase>0||lineage.unmatchedRpcNameCount>0||lineage.rows.length>selectedLineageRows.length)) || contractComparison?.status === 'incomparable' || lossRows.length > selectedLossRows.length || omittedList.length > 0 || (status === 'candidate-only' && rels.length < allRelevantRels.filter(r => {
         const ids = new Set(items.map(i => i.id));
         return ids.has(r.from) && ids.has(r.to);
       }).length),
@@ -1488,6 +1506,12 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
     selectedDataRows.push(row);
     const probe=buildManifest(tier1Items,baseMandatory.relations,optionalRecords.map(r=>r.entry.id),'candidate-only');
     if(probe.bytes>budget) selectedDataRows.pop();
+  }
+  // Separate informational wrapper uncertainty; never displace proven HTTP loss evidence.
+  for(const row of httpUnprovenRows){
+    selectedHttpUnprovenRows.push(row);
+    const probe=buildManifest(tier1Items,baseMandatory.relations,optionalRecords.map(r=>r.entry.id),'candidate-only');
+    if(probe.bytes>budget)selectedHttpUnprovenRows.pop();
   }
   // Explicit changed-column candidates complement, not replace, relational graph context.
   // Bound detailed column evidence to preserve space for relationship context; counts are still mandatory.
@@ -2405,6 +2429,20 @@ function selfTest() {
     assert.equal(compareHttpLedger(make([row]),make([]),[{path:'other.ts',status:'M'}]).losses.length,0);
     assert.equal(compareHttpLedger(make([row]),make([]),diff,'mobile').losses.length,0);
     assert.equal(compareHttpLedger(make([]),make([non]),diff).newUnresolved.length,0);
+    assert.equal(compareHttpLedger(make([]),make([non]),diff).newUnprovenWrappers[0].increase,1);
+    assert.equal(compareHttpLedger(make([non]),make([{...non,line:20}]),diff).newUnprovenWrappers.length,0);
+    assert.equal(compareHttpLedger(make([non]),make([non,{...non,line:20}]),diff).newUnprovenWrappers[0].increase,1);
+    assert.equal(compareHttpLedger(make([]),make([non]),[{path:'other.ts',status:'M'}]).newUnprovenWrappers.length,0);
+    const witnessed={...non,importEvidence:{path:source,line:1,blob:non.blob},resolvedModuleEvidence:{path:wrap,blob:'2'.repeat(40),role:'resolved-import-module'}};
+    const moduleOnly=compareHttpLedger(make([]),make([witnessed]),[{path:wrap,status:'M'}]);
+    assert.deepEqual(moduleOnly.newUnprovenWrappers[0].changedEvidence,[wrap]);
+    assert.deepEqual(moduleOnly.newUnprovenWrappers[0].headObservations[0].resolvedModuleEvidence,witnessed.resolvedModuleEvidence);
+    assert.equal(moduleOnly.newUnresolved.length,0);assert.equal(moduleOnly.losses.length,0);
+    assert.equal(compareHttpLedger(make([]),make([non]),[{path:wrap,status:'M'}]).newUnprovenWrappers.length,0);
+    const downgrade=compareHttpLedger(make([wrapper]),make([witnessed]),[{path:wrap,status:'M'}]);
+    assert.equal(downgrade.losses[0].lostMappedCount,1);assert.equal(downgrade.newUnprovenWrappers[0].increase,1);
+    assert.equal(compareHttpLedger(make([]),make([{...witnessed,importEvidence:undefined}]),diff).status,'incomparable');
+
     const filePath={...non,kind:'builtin-file-path-variant',status:'known-non-fetch',reason:'node-fs-file-path',declaredModule:'node:fs',declaredOperation:'readFileSync',importEvidence:{path:source,line:1,blob:non.blob}};
     const classified=compareHttpLedger(make([non]),make([filePath]),diff);
     assert.equal(classified.status,'comparable');assert.equal(classified.losses.length,0);assert.equal(classified.newUnresolved.length,0);
@@ -2420,12 +2458,20 @@ function selfTest() {
     assert.equal(full.manifest.httpComparison.reducedContractCount,1);
     assert.equal(full.manifest.httpComparison.newUnresolvedObservationCount,1);
     assert.equal(full.manifest.httpComparison.evidence.length,2);
+    assert.equal(full.manifest.httpComparison.newUnprovenWrapperGroupCount,1);
+    assert.equal(full.manifest.httpComparison.newUnprovenWrapperObservationCount,1);
+    assert.equal(full.manifest.httpComparison.unprovenWrapperEvidence.length,1);
+    assert.equal(full.manifest.httpComparison.omittedUnprovenWrapperEvidenceCount,0);
+
     const floor=run(1024);
     assert.equal(floor.exitCode,2);
     const tight=run(floor.manifest.minimumBytes);
     assert.equal(tight.exitCode,0);
     assert.equal(tight.manifest.httpComparison.reducedContractCount,1);
     assert.ok(tight.manifest.httpComparison.omittedEvidenceCount>0);
+    assert.equal(tight.manifest.httpComparison.newUnprovenWrapperObservationCount,1);
+    assert.equal(tight.manifest.httpComparison.unprovenWrapperEvidence.length+tight.manifest.httpComparison.omittedUnprovenWrapperEvidenceCount,1);
+
     assert.ok(tight.manifest.degraded);
     assert.equal(Buffer.byteLength(tight.serialized,'utf8'),tight.manifest.bytes);
   }
