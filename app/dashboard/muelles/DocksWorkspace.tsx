@@ -102,6 +102,10 @@ export default function DocksWorkspace() {
   const docks = data.docks.filter(
     (d) => d.warehouse_id === wid && (!zone || d.zone_id === zone),
   );
+  // Direction filters the appointment list, not physical dock availability.
+  const capacityAppointments = data.appointments.filter(
+    (a) => a.warehouse_id === wid && docks.some((d) => d.id === a.dock_id),
+  );
   const visible = appointments.filter(
     (a) => !zone || docks.some((d) => d.id === a.dock_id),
   );
@@ -382,13 +386,18 @@ export default function DocksWorkspace() {
           <p>No hay muelles configurados para este almacén.</p>
         )}
         {loading && <p role="status">Cargando muelles…</p>}
+        <p>
+          {view === "Planificación"
+            ? "La ocupación y los huecos incluyen todas las direcciones de los muelles visibles."
+            : "El estado de cada muelle incluye todas las direcciones."}
+        </p>
         {view === "Planificación" ? (
           <>
             {period === "Día" && (
               <div className={styles.histogram} aria-label="Carga por hora">
                 {Array.from({ length: 16 }, (_, i) => {
                   const a = start + i * 3600000,
-                    used = appointments.filter(
+                    used = capacityAppointments.filter(
                       (row) =>
                         row.booking_kind === "FIRM" &&
                         ACTIVE_DOCK_STATUSES.includes(row.status) &&
@@ -494,7 +503,7 @@ export default function DocksWorkspace() {
                 {Array.from({ length: 16 }, (_, i) => {
                   const s = new Date(start + i * 3600000).toISOString(),
                     e = new Date(start + (i + 1) * 3600000).toISOString(),
-                    free = availableDocks(docks, appointments, s, e);
+                    free = availableDocks(docks, capacityAppointments, s, e);
                   return (
                     <button
                       type="button"
@@ -515,7 +524,7 @@ export default function DocksWorkspace() {
         ) : (
           <div className={styles.cards}>
             {docks.map((d) => {
-              const row = visible.find(
+              const row = capacityAppointments.find(
                   (a) => a.dock_id === d.id && a.status === "AT_DOCK",
                 ),
                 begun =
@@ -723,7 +732,7 @@ export default function DocksWorkspace() {
             <p>
               {availableDocks(
                 docks,
-                appointments,
+                capacityAppointments,
                 detail.planned_start,
                 detail.planned_end,
                 detail.id,
