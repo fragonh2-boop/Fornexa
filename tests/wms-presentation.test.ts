@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { appointmentPresentation, chronologicalAppointments, initialWmsWorkspaceTab } from "../lib/wms-presentation.ts";
+import { appointmentPresentation, chronologicalAppointments, initialWmsWorkspaceTab, putawayDestinationOptions, visiblePutawayDestination } from "../lib/wms-presentation.ts";
 
 test("Almacenes: enlaces exactos de las seis vistas, repetidos/ambiguos y E2 vuelven al mapa", () => {
   for (const [slug, label] of [["stock","Stock"],["recepcion","Recepción y Playa"],["ubicacion","Ubicación Dirigida"],["picking","Picking y Tareas"],["carga","Carga y Expedición"]]) assert.equal(initialWmsWorkspaceTab(slug), label);
@@ -125,4 +125,57 @@ test("Almacenes: nombre largo siempre legible y cambios de política pendientes 
   assert.match(config,/Edición pendiente/);
   assert.match(config,/role="status" data-dirty=\{pendingEdits>0\}/);
   assert.match(config,/disabled=\{!canWrite\|\|busy\|\|!!validation\|\|isFuture\|\|!Object\.keys\(edits\)\.length\}/);
+});
+
+test("Ubicación dirigida: los filtros del mapa no ocultan un hueco válido de otro régimen o zona", () => {
+  const bins = [
+    {id:"cold",warehouse_id:"w1",zone_id:"cold-zone",is_active:true,is_blocked:false},
+    {id:"ambient",warehouse_id:"w1",zone_id:"ambient-zone",is_active:true,is_blocked:false},
+    {id:"blocked",warehouse_id:"w1",zone_id:"cold-zone",is_active:true,is_blocked:true},
+    {id:"inactive",warehouse_id:"w1",zone_id:"cold-zone",is_active:false,is_blocked:false},
+    {id:"other",warehouse_id:"w2",zone_id:"ambient-zone",is_active:true,is_blocked:false},
+  ];
+  const zones = [{id:"cold-zone",temperature_regime:"CHILLED"},{id:"ambient-zone",temperature_regime:"AMBIENT"}];
+  const workspace = readFileSync(new URL("../app/dashboard/almacenes/WmsWorkspace.tsx",import.meta.url),"utf8");
+  // Exercise the map's real filter expression against a synthetic snapshot.
+  const source = workspace.match(/const mapBins = useMemo\(\s*\(\) =>\s*(data\.bins\.filter\([\s\S]+?\}\)),\s*\[data\.bins/);
+  assert.ok(source);
+  const mapFilter = new Function("data","activeWarehouseId","zoneFilter","tempFilter","zones","return "+source[1]);
+  const map = mapFilter({bins},"w1","ambient-zone","AMBIENT",zones) as typeof bins;
+  assert.deepEqual(map.map(b=>b.id),["ambient"]);
+  const destinations = putawayDestinationOptions(bins,"w1");
+  assert.deepEqual(destinations.map(b=>b.id),["cold","ambient"]);
+  assert.equal(visiblePutawayDestination(destinations,"cold"),"cold");
+  assert.deepEqual(putawayDestinationOptions(bins,"w2").map(b=>b.id),["other"]);
+  assert.deepEqual(putawayDestinationOptions(bins,""),[]);
+  assert.equal(bins.length,5);
+});
+
+test("Ubicación dirigida: una selección ausente, bloqueada, inactiva o de otro almacén no se confirma", () => {
+  const bins = [
+    {id:"valid",warehouse_id:"w1",is_active:true,is_blocked:false},
+    {id:"blocked",warehouse_id:"w1",is_active:true,is_blocked:true},
+    {id:"inactive",warehouse_id:"w1",is_active:false,is_blocked:false},
+    {id:"other",warehouse_id:"w2",is_active:true,is_blocked:false},
+  ];
+  const options = putawayDestinationOptions(bins,"w1");
+  for (const id of ["", "removed", "blocked", "inactive", "other"]) {
+    assert.equal(visiblePutawayDestination(options,id),"",id);
+  }
+  assert.equal(visiblePutawayDestination(options,"valid"),"valid");
+  assert.equal(visiblePutawayDestination(putawayDestinationOptions([],"w1"),"valid"),"");
+});
+
+test("Ubicación dirigida: selector y PUTAWAY comparten destino disponible, sin cambiar el motor", () => {
+  const workspace = readFileSync(new URL("../app/dashboard/almacenes/WmsWorkspace.tsx",import.meta.url),"utf8");
+  const section = workspace.slice(workspace.indexOf("/* TAB 3:"),workspace.indexOf("/* TAB 4:"));
+  assert.match(workspace,/putawayDestinationOptions\(data\.bins, activeWarehouseId\)/);
+  assert.match(workspace,/computePutawayProposal\(\{[\s\S]*?bins: data\.bins,/);
+  assert.match(section,/visiblePutawayDestination\(destinationOptions, sel\.binId\)/);
+  assert.match(section,/value=\{destinationBinId\}/);
+  assert.match(section,/destinationOptions\.map\(/);
+  assert.doesNotMatch(section,/mapBins/);
+  assert.match(section,/sel\.binId && !destinationBinId && <small role="status">/);
+  assert.match(section,/disabled=\{!data\.canEdit \|\| busy \|\| !destinationBinId\}/);
+  assert.match(section,/runAction\("PUTAWAY", \{\s*hu_id: prop\.hu_id,\s*destination_bin_id: destinationBinId,\s*resource_id: sel\.resourceId \|\| null,/);
 });

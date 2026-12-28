@@ -19,7 +19,7 @@ import {
 import { useWmsData, wmsMutation } from "@/lib/wms-client";
 import styles from "./wms.module.css";
 import WmsStockGrid from "./WmsStockGrid";
-import { appointmentPresentation, chronologicalAppointments } from "@/lib/wms-presentation";
+import { appointmentPresentation, chronologicalAppointments, putawayDestinationOptions, visiblePutawayDestination } from "@/lib/wms-presentation";
 
 const TABS = [
   "Mapa y Ubicaciones",
@@ -117,7 +117,7 @@ export default function WmsWorkspace({
     [data.zones, activeWarehouseId],
   );
 
-  const bins = useMemo(
+  const mapBins = useMemo(
     () =>
       data.bins.filter((b) => {
         if (b.warehouse_id !== activeWarehouseId) return false;
@@ -129,6 +129,11 @@ export default function WmsWorkspace({
         return true;
       }),
     [data.bins, activeWarehouseId, zoneFilter, tempFilter, zones],
+  );
+
+  const destinationOptions = useMemo(
+    () => putawayDestinationOptions(data.bins, activeWarehouseId),
+    [data.bins, activeWarehouseId],
   );
 
   const quants = useMemo(
@@ -403,8 +408,8 @@ export default function WmsWorkspace({
             </div>
 
             <div className={styles.cards}>
-              {!loading && !error && bins.length === 0 && <p className={styles.emptyState}>No hay ubicaciones en los datos cargados con estos filtros.</p>}
-              {bins.map((bin) => {
+              {!loading && !error && mapBins.length === 0 && <p className={styles.emptyState}>No hay ubicaciones en los datos cargados con estos filtros.</p>}
+              {mapBins.map((bin) => {
                 const z = bin.zone_id ? zoneById.get(bin.zone_id) : undefined;
                 const binHus = hus.filter(
                   (h) => h.current_bin_id === bin.id && h.state === "STORED",
@@ -633,6 +638,7 @@ export default function WmsWorkspace({
                       binId: prop.recommended_bin_id ?? "",
                       resourceId: resources.find((r) => r.is_active && r.status === "AVAILABLE")?.id ?? "",
                     };
+                    const destinationBinId = visiblePutawayDestination(destinationOptions, sel.binId);
                     return (
                       <tr key={prop.hu_id}>
                         <td>
@@ -652,7 +658,7 @@ export default function WmsWorkspace({
                           <div className={styles.inlineForm}>
                             <select
                               aria-label={`Ubicación destino para ${prop.hu_code}`}
-                              value={sel.binId}
+                              value={destinationBinId}
                               onChange={(e) =>
                                 setPutawayInputs((prev) => ({
                                   ...prev,
@@ -661,14 +667,13 @@ export default function WmsWorkspace({
                               }
                             >
                               <option value="">Seleccionar ubicación...</option>
-                              {bins
-                                .filter((b) => !b.is_blocked && b.is_active)
-                                .map((b) => (
+                              {destinationOptions.map((b) => (
                                   <option key={b.id} value={b.id}>
                                     {b.bin_code} ({b.bin_type})
                                   </option>
                                 ))}
                             </select>
+                            {sel.binId && !destinationBinId && <small role="status">La ubicación seleccionada ya no está disponible en los datos cargados; selecciona otra.</small>}
                             <select
                               aria-label={`Recurso para ${prop.hu_code}`}
                               value={sel.resourceId}
@@ -694,11 +699,11 @@ export default function WmsWorkspace({
                           <button
                             type="button"
                             className={screenButton.primary}
-                            disabled={!data.canEdit || busy || !sel.binId}
+                            disabled={!data.canEdit || busy || !destinationBinId}
                             onClick={() =>
                               void runAction("PUTAWAY", {
                                 hu_id: prop.hu_id,
-                                destination_bin_id: sel.binId,
+                                destination_bin_id: destinationBinId,
                                 resource_id: sel.resourceId || null,
                               })
                             }
