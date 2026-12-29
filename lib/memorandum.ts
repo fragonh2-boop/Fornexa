@@ -24,6 +24,13 @@ export const memorandumCommitCoverage = 691;
 export const memorandumPending: MemorandumPending[] = [
   {
     area: "Funcional",
+    title: "Partidas — confirmación de advertencias vigentes del cliente",
+    summary: "Candidatura para vincular la confirmación de advertencias al conjunto presentado, incluyendo su identidad y estado. Si cambia entre la primera solicitud y la confirmación, se solicita una nueva revisión conservando el formulario; un bloqueo HARD sigue impidiendo avanzar. No modifica permisos, datos ni reglas de clasificación; requiere CI y validación de compatibilidad de consumidores.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
+    area: "Funcional",
     title: "CMR — acceso y emisión independientes de la copia local",
     summary: "Candidatura para que un almacenamiento local bloqueado, dañado o de formato inesperado no impida consultar el documento con la sesión o clave ya admitidas por el servidor. Si el servidor confirma la emisión y falla la copia local, conserva el aviso de éxito y advierte del fallo del navegador; no se repite la emisión ni se sobrescribe una copia de formato inesperado. Clave explícita prioritaria, sin cambios de permisos, API, datos ni reglas. Pendiente de CI y comprobación visual autenticada.",
     priority: "Ahora",

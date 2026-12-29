@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getAuthenticatedContext, getAuthenticatedOrReviewContext } from "@/lib/auth-context";
 import { createSupabaseAdmin } from "@/lib/supabase-admin";
+import { acceptsCustomerWarningSnapshot, customerWarningSnapshot } from "@/lib/customer-warning-snapshot";
 import { normalizeAdHocAddress, type AdHocAddress, type AddressUse } from "@/lib/ad-hoc-address";
 import { evaluateAdrWarnings, shouldBlockForPolicy, type AdrDeclaration, type AdrFrequency, type AdrLineInput, type AdrPolicy, type HazardStatus } from "@/lib/adr";
 
@@ -144,19 +145,21 @@ export async function POST(request: Request) {
   const customerId = customer.id;
 
   const { data: activeBlocks, error: blocksError } = await supabase.from("customer_blocks")
-    .select("block_type,behavior,reason")
+    .select("block_type,behavior,reason,id,blocked_at")
     .eq("tenant_id", tenantId).eq("party_id", customerId).is("released_at", null);
   if (blocksError) return NextResponse.json({ error: "No se pudo validar el estado operativo del cliente." }, { status: 500 });
   const customerWarnings = [
     ...(customer.status === "ACTIVE" ? [] : [{ block_type: "LIFECYCLE", behavior: "WARNING", reason: `El cliente está en estado ${customer.status}.` }]),
-    ...(activeBlocks ?? []),
+    ...(activeBlocks ?? []).map(item => ({ block_type: item.block_type, behavior: item.behavior, reason: item.reason })),
   ];
   const hardBlock = customerWarnings.find(item => item.behavior === "HARD");
   if (hardBlock) return NextResponse.json({ error: `El cliente no admite nuevas partidas: ${hardBlock.reason}`, customerWarnings }, { status: 423 });
-  if (customerWarnings.length && body.acknowledgedCustomerWarnings !== true) {
+  const warningSnapshot = customerWarningSnapshot(tenantId, customerId, customer.status, activeBlocks ?? []);
+  if (customerWarnings.length && !acceptsCustomerWarningSnapshot(body.acknowledgedCustomerWarnings, body.customerWarningSnapshot, warningSnapshot)) {
     return NextResponse.json({
       error: "El cliente tiene advertencias activas. Confirma que deseas continuar.",
       confirmationRequired: true,
+      customerWarningSnapshot: warningSnapshot,
       customerWarnings,
     }, { status: 409 });
   }
