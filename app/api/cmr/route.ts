@@ -59,7 +59,27 @@ export async function POST(request: NextRequest) {
   if (isCmrAdrRegimeMissing(input)) missing.push("Régimen ADR");
   if (missing.length) return NextResponse.json({ error: "El CMR está incompleto.", missing }, { status: 422 });
 
+  const invalidCustomers = () => NextResponse.json({ error: "Selecciona clientes activos del maestro de este tenant." }, { status: 422 });
+  if (!Array.isArray(input.customerIds) ||
+      input.customerIds.some(code => typeof code !== "string" || !code.trim()) ||
+      new Set(input.customerIds).size !== input.customerIds.length) return invalidCustomers();
+
   const supabase = createSupabaseAdmin();
+  for (let offset = 0; offset < input.customerIds.length; offset += 100) {
+    const expected = input.customerIds.slice(offset, offset + 100);
+    const { data: customers, error: customerError } = await supabase.from("parties")
+      .select("code")
+      .eq("tenant_id", auth.tenantId)
+      .eq("is_customer", true)
+      .eq("status", "ACTIVE")
+      .in("code", expected);
+    if (customerError) return failure(customerError);
+    const actual = customers ?? [];
+    const found = new Set(actual.map(row => row.code));
+    if (actual.length !== expected.length || found.size !== expected.length ||
+        expected.some(code => !found.has(code))) return invalidCustomers();
+  }
+
   const cmrKey = createCmrKey();
   const goodsLines = normalizeGoodsLines(input);
   const attachments = normalizeAttachments(input.attachedDocuments);

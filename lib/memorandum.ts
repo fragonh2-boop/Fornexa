@@ -23,6 +23,13 @@ export const memorandumCommitCoverage = 691;
 
 export const memorandumPending: MemorandumPending[] = [
   {
+    area: "Funcional",
+    title: "CMR — validar clientes activos antes de emitir",
+    summary: "Candidatura para comprobar en el servidor los códigos de cliente seleccionados: deben ser únicos, corresponder al maestro del tenant y estar activos. Conserva el orden, la validación existente de expediciones, los permisos y las reglas ADR; si falta un cliente válido, no inicia la emisión. No acredita atomicidad frente a cambios concurrentes del maestro. Pendiente de CI y prueba funcional autenticada.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
     area: "Técnico",
     title: "Infraestructura — diagnóstico de disponibilidad de Storage",
     summary: "Candidatura para exigir un recuento válido en las ocho comprobaciones HEAD de almacenamiento y distinguir fallos sin atribuirlos automáticamente a tablas inexistentes. Conserva el contrato READY y los códigos HTTP; las respuestas fallidas pasan a CHECK_FAILED con motivos acotados, sin detalles del proveedor. Requiere validar compatibilidad de consumidores; sin SQL, datos ni permisos nuevos.",
