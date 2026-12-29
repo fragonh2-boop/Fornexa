@@ -6232,6 +6232,14 @@ export function validResolvedWrapperModuleEvidence(row) {
     !e.path.startsWith('/')&&!e.path.split('/').includes('..')&&/^[a-f0-9]{40}$/.test(e.blob||'');
 }
 
+// Scope classifies the source location, not the effects or reachability of a call.
+export function httpObservationSourceScope(path,sourceEntry) {
+  if(sourceEntry?.kind==='test'||path.startsWith('tests/'))return 'test';
+  if(sourceEntry?.kind==='demo'||sourceEntry?.area==='demo')return 'demo';
+  if(sourceEntry?.kind==='script'||sourceEntry?.area==='scripts'||path.startsWith('scripts/'))return 'script-source-not-runtime-proof';
+  return 'source-not-runtime-proof';
+}
+
 // These are variant observations, not the count of distinct runtime requests.
 export function summarizeHttpObservations(rows) {
   const validEvidence=r=>r&&typeof r.path==='string'&&/^[a-f0-9]{40}$/.test(r.blob||'')&&Number.isSafeInteger(r.line)&&r.line>0;
@@ -6292,7 +6300,7 @@ export function relate(entries, analysesInput, { nativeNavigation = null, pwa = 
     }
 
     if (facts.kind === 'ts') {
-      const observationScope=sourceEntry?.kind==='test'||p.startsWith('tests/')?'test':sourceEntry?.kind==='demo'||sourceEntry?.area==='demo'?'demo':'source-not-runtime-proof';
+      const observationScope=httpObservationSourceScope(p,sourceEntry);
       for (const neg of facts.negativeCandidates || []) {
         if (['dynamic-endpoint','external-fetch-url'].includes(neg.reason)) httpObservations.push({sourceScope:observationScope,
           path:p,blob:facts.blob,line:neg.line,kind:'fetch-url-observation',status:neg.reason==='external-fetch-url'?'external-not-internal':'unresolved',
@@ -9225,6 +9233,28 @@ function runSelfTests() {
     assert.equal(counts.invalidObservationCount,1);
     assert.equal(counts.byStatus.mapped,3);
     assert.equal(counts.byScope.unclassified,3);
+  }
+
+  // Scripts are an explicit source scope, but still contribute real HTTP
+  // observations and negative diagnostics; scope never certifies execution.
+  {
+    const scriptPath='scripts/http-scope-probe.ts',testPath='tests/http-scope-probe.test.ts',libPath='lib/http-scope-probe.ts';
+    const probe='export async function probe(){await fetch("/api/example");await fetch("/api/missing");}';
+    const catalog=buildSyntheticCatalog({
+      'app/api/example/route.ts':'export async function GET(){return Response.json({});}',
+      [scriptPath]:probe,[testPath]:probe,[libPath]:probe,
+    });
+    const ledger=catalog.httpCallsiteLedger;
+    assert.equal(ledger.invalidObservationCount,0);
+    for(const [path,scope] of [[scriptPath,'script-source-not-runtime-proof'],[testPath,'test'],[libPath,'source-not-runtime-proof']]){
+      const rows=ledger.observations.filter(r=>r.path===path);
+      assert.equal(rows.length,2);
+      assert.ok(rows.every(r=>r.sourceScope===scope));
+      assert.ok(rows.some(r=>r.status==='mapped'&&r.targetIds.includes('api:GET /api/example')));
+      assert.ok(rows.some(r=>r.status==='unresolved'&&r.reason==='no-matching-handler'));
+    }
+    assert.equal(ledger.byScope['script-source-not-runtime-proof'],2);
+    assert.equal(ledger.coverageComplete,false);
   }
 
   // Finite telemetry dispatcher: imported literal keys resolve to data candidates, not HTTP callers.
