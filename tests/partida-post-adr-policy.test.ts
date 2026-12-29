@@ -34,7 +34,7 @@ function fixture(opts: Fixture = {}) {
       insert(v: unknown) { operation = "insert"; value = v; return q; },
       update(v: unknown) { operation = "update"; value = v; return q; },
       delete() { operation = "delete"; return q; },
-      then(resolve: (result: typeof result) => unknown, reject: (error: unknown) => unknown) {
+      then(resolve: (value: typeof result) => unknown, reject: (error: unknown) => unknown) {
         if (!executed) {
           executed = true;
           events.push({ table, operation, value });
