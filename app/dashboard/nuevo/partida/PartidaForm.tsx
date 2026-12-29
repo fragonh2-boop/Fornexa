@@ -36,10 +36,41 @@ type GoodsLine = {
   key: string; sku: string; description: string; hazardStatus: HazardStatus; hazmatEntry: HazmatEntry | null;
   technicalName: string; netQuantity: string; quantityUom: string; packageCount: string; packagingTypeId: string;
   rememberForProduct: boolean; articleMessage: string;
+  descriptionSource: "none" | "lookup" | "manual";
+  classificationSource: "none" | "lookup" | "manual";
+  manualClassificationReview: boolean;
 };
 
 function newLine(): GoodsLine {
-  return { key: crypto.randomUUID(), sku: "", description: "", hazardStatus: "UNKNOWN", hazmatEntry: null, technicalName: "", netQuantity: "", quantityUom: "kg", packageCount: "", packagingTypeId: "", rememberForProduct: false, articleMessage: "" };
+  return { key: crypto.randomUUID(), sku: "", description: "", hazardStatus: "UNKNOWN", hazmatEntry: null, technicalName: "", netQuantity: "", quantityUom: "kg", packageCount: "", packagingTypeId: "", rememberForProduct: false, articleMessage: "", descriptionSource: "none", classificationSource: "none", manualClassificationReview: false };
+}
+
+// Only data previously inherited from a lookup is cleared on identity changes.
+// A manual classification remains visible but must be reviewed in its new context.
+function invalidateArticleIdentity(line: GoodsLine): GoodsLine {
+  const inherited = line.classificationSource === "lookup";
+  return {
+    ...line,
+    ...(line.descriptionSource === "lookup" ? { description: "", descriptionSource: "none" as const } : {}),
+    ...(inherited ? { hazardStatus: "UNKNOWN" as const, hazmatEntry: null, classificationSource: "none" as const, packagingTypeId: "" } : {}),
+    rememberForProduct: false,
+    manualClassificationReview: line.classificationSource === "manual",
+    articleMessage: inherited ? "Clasificación heredada anterior retirada. Revisa el artículo." : "",
+  };
+}
+
+function applyArticleLookup(line: GoodsLine, item: { name: string; hazardStatus: HazardStatus; hazmatEntry: HazmatEntry | null }, notice: string): GoodsLine {
+  const manual = line.classificationSource === "manual";
+  const entryChanged = line.hazmatEntry?.id !== item.hazmatEntry?.id;
+  return {
+    ...line,
+    ...(line.descriptionSource !== "manual" ? { description: item.name, descriptionSource: "lookup" as const } : {}),
+    ...(!manual ? {
+      hazardStatus: item.hazardStatus, hazmatEntry: item.hazmatEntry, classificationSource: "lookup" as const,
+      ...(entryChanged ? { packagingTypeId: "", rememberForProduct: false } : {}),
+    } : {}),
+    articleMessage: manual ? "Artículo consultado. Clasificación manual conservada; no se ha aplicado ADR del maestro." : notice,
+  };
 }
 
 function normalizeDecimal(raw: string) {
@@ -60,9 +91,12 @@ export default function PartidaForm({ customers, addresses, services, readOnly =
   const basePath = demoData ? "/demo" : "/dashboard";
   const router = useRouter();
   const formRef = useRef<HTMLFormElement>(null);
+  const submitInFlight = useRef(false);
   const keepRef = useRef<HTMLButtonElement>(null);
   const exitRef = useRef<HTMLButtonElement>(null);
   const [customerCode, setCustomerCode] = useState("");
+  const currentCustomerCode = useRef("");
+  const articleRequests = useRef(new Map<string, symbol>());
   const [reference, setReference] = useState("");
   const [serviceCode, setServiceCode] = useState("");
   const [requestedDate, setRequestedDate] = useState("");
@@ -155,23 +189,67 @@ export default function PartidaForm({ customers, addresses, services, readOnly =
     return () => window.removeEventListener("keydown", onKeyDown, { capture: true });
   }, [readOnly]);
 
-  function updateLine(key: string, patch: Partial<GoodsLine>) { setLines(current => current.map(line => line.key === key ? { ...line, ...patch } : line)); }
+  function updateLine(key: string, patch: Partial<GoodsLine>) {
+    setLines(current => current.map(line => {
+      if (line.key !== key) return line;
+      const classificationEdited = Object.hasOwn(patch, "hazmatEntry") || (patch.hazardStatus !== undefined && patch.hazardStatus !== line.hazardStatus);
+      return {
+        ...line, ...patch,
+        ...(Object.hasOwn(patch, "description") ? { descriptionSource: "manual" as const } : {}),
+        ...(classificationEdited ? { classificationSource: "manual" as const, manualClassificationReview: false } : {}),
+      };
+    }));
+  }
+
+  function changeCustomer(code: string) {
+    if (currentCustomerCode.current === code) return;
+    currentCustomerCode.current = code;
+    articleRequests.current.clear();
+    setLines(current => current.map(invalidateArticleIdentity));
+    setCustomerCode(code);
+  }
+
+  function changeSku(key: string, sku: string) {
+    articleRequests.current.delete(key);
+    setLines(current => current.map(line => line.key === key
+      ? { ...(line.sku.trim().toUpperCase() !== sku.trim().toUpperCase() ? invalidateArticleIdentity(line) : { ...line, articleMessage: "" }), sku }
+      : line));
+  }
+
+  function removeLine(key: string) {
+    articleRequests.current.delete(key);
+    setLines(current => current.filter(line => line.key !== key));
+  }
 
   async function lookupArticle(line: GoodsLine) {
-    if (!customer || !line.sku.trim()) return;
-    if (demoData) {
-      const item = demoData.products.find(item => item.ownerCustomerCode === customer.code && item.sku === line.sku.trim().toUpperCase() && item.status === "ACTIVE");
-      updateLine(line.key, { description: line.description || item?.name || "", hazardStatus: "UNKNOWN", hazmatEntry: null, articleMessage: item ? "Artículo ficticio: clasificación ADR no verificada." : "Artículo de muestra no encontrado." });
+    const sku = line.sku.trim().toUpperCase();
+    if (!customer || !sku || currentCustomerCode.current !== customer.code) {
+      articleRequests.current.delete(line.key);
       return;
     }
-    updateLine(line.key, { articleMessage: "Consultando maestro de artículos…" });
+    const code = customer.code;
+    const token = Symbol();
+    articleRequests.current.set(line.key, token);
+    const apply = (update: (current: GoodsLine) => GoodsLine) => setLines(current => current.map(item =>
+      item.key === line.key && item.sku.trim().toUpperCase() === sku &&
+      currentCustomerCode.current === code && articleRequests.current.get(line.key) === token ? update(item) : item));
+    if (demoData) {
+      const item = demoData.products.find(item => item.ownerCustomerCode === code && item.sku === sku && item.status === "ACTIVE");
+      apply(current => item
+        ? applyArticleLookup(current, { name: item.name, hazardStatus: "UNKNOWN", hazmatEntry: null }, "Artículo ficticio: clasificación ADR no verificada.")
+        : { ...current, articleMessage: "Artículo de muestra no encontrado." });
+      return;
+    }
+    apply(current => ({ ...current, articleMessage: "Consultando maestro de artículos…" }));
     try {
-      const response = await fetch(`/api/products/lookup?customerCode=${encodeURIComponent(customer.code)}&sku=${encodeURIComponent(line.sku)}`, { cache: "no-store" });
+      const response = await fetch(`/api/products/lookup?customerCode=${encodeURIComponent(code)}&sku=${encodeURIComponent(sku)}`, { cache: "no-store" });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || "No se pudo consultar el artículo.");
-      if (!result.item) return updateLine(line.key, { articleMessage: "Artículo nuevo para este cliente. Puedes recordar su clasificación al guardar." });
-      updateLine(line.key, { description: line.description || result.item.name, hazardStatus: result.item.hazardStatus, hazmatEntry: result.item.hazmatEntry, articleMessage: result.item.hazmatEntry ? `Clasificación heredada del artículo · ${result.item.assignmentStatus}` : "Artículo conocido sin clasificación ADR enlazada." });
-    } catch (error) { updateLine(line.key, { articleMessage: error instanceof Error ? error.message : "No se pudo consultar el artículo." }); }
+      if (!result.item) return apply(current => ({ ...current, articleMessage: "Artículo nuevo para este cliente. Puedes recordar su clasificación al guardar." }));
+      apply(current => applyArticleLookup(current, result.item, result.item.hazmatEntry ? `Clasificación heredada del artículo · ${result.item.assignmentStatus}` : "Artículo conocido sin clasificación ADR enlazada."));
+    } catch (error) {
+      apply(current => ({ ...current, articleMessage: error instanceof Error ? error.message : "No se pudo consultar el artículo." }));
+    }
   }
 
   async function searchHazmat() {
@@ -194,6 +272,7 @@ export default function PartidaForm({ customers, addresses, services, readOnly =
   }
 
   function resetForm() {
+    articleRequests.current.clear(); currentCustomerCode.current = "";
     setCustomerCode(""); setReference(""); setServiceCode(""); setRequestedDate(""); setPickupAddressId(""); setDeliveryAddressId(""); setPickupDraft(EMPTY_AD_HOC_ADDRESS); setDeliveryDraft(EMPTY_AD_HOC_ADDRESS);
     setPackages(""); setWeight(""); setVolume(""); setLinearMeters(""); setGoodsDescription("");
     setAdrDeclaration("UNANSWERED"); setLines([newLine()]); setLastFingerprint("");
@@ -216,6 +295,7 @@ export default function PartidaForm({ customers, addresses, services, readOnly =
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (submitInFlight.current) return;
     if (readOnly) return setMessage("Modo revisión: solo lectura.");
     const mode = ((((event.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null)?.value || "keep") as SaveMode);
     if (!customer) return setMessage("Selecciona un Customer ID válido.");
@@ -236,11 +316,13 @@ export default function PartidaForm({ customers, addresses, services, readOnly =
     const body = payload() as ReturnType<typeof payload> & { acknowledgedCustomerWarnings?: boolean; customerWarningSnapshot?: string };
     const fingerprint = JSON.stringify(body);
     if (mode === "keep" && fingerprint === lastFingerprint && !window.confirm("No has modificado ningún dato. ¿Crear otra partida idéntica?")) return setMessage("Guardado cancelado.");
+    submitInFlight.current = true;
     setSaving(true); setMessage("");
+    const uncertainResult = "No se pudo confirmar la creación de la partida. Se conservan los datos; comprueba el listado antes de volver a guardar.";
     try {
-      let response = await fetch("/api/orders", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      let response = await fetch("/api/orders", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).catch(() => { throw new Error(uncertainResult); });
       let result = await response.json().catch(() => ({}));
-      if (response.status === 409 && result.confirmationRequired && Array.isArray(result.customerWarnings)) {
+      if (response.status === 409 && result?.confirmationRequired && Array.isArray(result.customerWarnings)) {
         const detail = result.customerWarnings.map((warning: { reason?: string }) => `• ${warning.reason ?? "Advertencia activa"}`).join("\n");
         if (!window.confirm(`${result.error}\n\n${detail}\n\n¿Continuar y dejar constancia en auditoría?`)) throw new Error("Guardado cancelado por el usuario.");
         if (typeof result.customerWarningSnapshot !== "string" || !/^[a-f0-9]{64}$/.test(result.customerWarningSnapshot)) {
@@ -248,25 +330,26 @@ export default function PartidaForm({ customers, addresses, services, readOnly =
         }
         body.acknowledgedCustomerWarnings = true;
         body.customerWarningSnapshot = result.customerWarningSnapshot;
-        response = await fetch("/api/orders", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+        response = await fetch("/api/orders", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).catch(() => { throw new Error(uncertainResult); });
         result = await response.json().catch(() => ({}));
-        if (response.status === 409 && result.confirmationRequired) {
+        if (response.status === 409 && result?.confirmationRequired) {
           throw new Error("Las advertencias del cliente han cambiado. Revisa y vuelve a guardar para confirmar las actuales.");
         }
       }
-      if (!response.ok) throw new Error(result.error || "No se pudo guardar la partida.");
-      const code = result.item?.id ?? "Partida";
+      if (!response.ok) throw new Error(result?.error || "No se pudo guardar la partida.");
+      const code = result?.item?.id;
+      if (response.status !== 201 || typeof code !== "string" || code.trim() === "" || code !== code.trim()) throw new Error(uncertainResult);
       if (mode === "exit") { router.push(`${basePath}/partidas`); router.refresh(); return; }
       if (mode === "new") { resetForm(); setMessage(`${code} creada. Formulario preparado para una nueva partida.`); }
       else { setLastFingerprint(fingerprint); setMessage(`${code} creada con ${result.item?.adrWarnings ?? 0} advertencia(s) ADR registradas.`); }
       router.refresh();
     } catch (error) { setMessage(error instanceof Error ? error.message : "No se pudo guardar la partida."); }
-    finally { setSaving(false); }
+    finally { submitInFlight.current = false; setSaving(false); }
   }
 
   return <form ref={formRef} className={styles.form} onSubmit={submit}>
     <section className={styles.card}><div className={styles.cardHeader}><div><p>CLIENTE Y SERVICIO</p><h2>Datos del pedido</h2></div><span>Datos verificados</span></div><div className={styles.grid}>
-      <label>Customer ID maestro<input autoFocus name="customerCode" value={customerCode} onChange={event => setCustomerCode(event.target.value.toUpperCase())} list="canonical-customers" required placeholder="CLI-000146" /></label><datalist id="canonical-customers">{customers.map(item => <option key={item.code} value={item.code}>{item.name}</option>)}</datalist>
+      <label>Customer ID maestro<input autoFocus name="customerCode" value={customerCode} onChange={event => changeCustomer(event.target.value.toUpperCase())} list="canonical-customers" required placeholder="CLI-000146" /></label><datalist id="canonical-customers">{customers.map(item => <option key={item.code} value={item.code}>{item.name}</option>)}</datalist>
       <label>Cliente<input value={customer?.name ?? ""} readOnly placeholder="Se completa desde el maestro" /></label><label>Referencia cliente<input value={reference} onChange={event => setReference(event.target.value)} /></label>
       <label>Servicio<select required value={serviceCode} className={!serviceCode ? styles.placeholderControl : ""} onChange={event => setServiceCode(event.target.value)}><option value="" disabled>Seleccionar</option>{effectiveServices.map(item => <option key={item.code} value={item.code}>{item.name === item.code ? item.name : `${item.name} · ${item.code}`}</option>)}</select></label><label>Fecha prevista<input type="date" value={requestedDate} onChange={event => setRequestedDate(event.target.value)} /></label>
       <div className={styles.field}><label htmlFor="partida-adr-profile">Perfil ADR</label><input id="partida-adr-profile" value={customer ? ({ NEVER: "Nunca", SOMETIMES: "A veces", ALWAYS: "Siempre" }[customer.adrFrequency]) : ""} readOnly placeholder="Selecciona primero el cliente" />{customer ? <Link className={styles.fieldHelp} href={`${basePath}/registros/clientes/${encodeURIComponent(customer.code)}#control-adr`}>{customer.preferredClasses.length ? `Clases habituales: ${customer.preferredClasses.join(", ")} · Configurar` : "Sin clases habituales configuradas · Configurar"}</Link> : <span className={styles.fieldHelpPlaceholder}>Selecciona un cliente para consultar su configuración</span>}</div>
@@ -281,10 +364,12 @@ export default function PartidaForm({ customers, addresses, services, readOnly =
     </div></section>
 
     <section className={styles.card}><div className={styles.cardHeader}><div><p>MERCANCÍA</p><h2>Magnitudes generales</h2></div></div><div className={styles.grid}>
-      <label className={styles.wide}>Artículo maestro (opcional)<input list="partida-product-catalog" disabled={!customer} value={lines[0]?.sku ?? ""} onChange={event => lines[0] && updateLine(lines[0].key, { sku: event.target.value.toUpperCase(), articleMessage: "" })} onBlur={() => lines[0] && lookupArticle(lines[0])} placeholder={customer ? "SKU del catálogo del cliente" : "Selecciona primero el cliente"} />{productCatalogState === "loading" && <span className={styles.fieldHelpPlaceholder}>Cargando artículos activos…</span>}{productCatalogState === "error" && <span className={styles.fieldHelpPlaceholder}>No se pudo cargar el selector; puedes escribir un SKU para comprobarlo.</span>}<datalist id="partida-product-catalog">{productOptions.map(item => <option key={item.id} value={item.sku}>{item.name}{item.description ? ` · ${item.description}` : ""}</option>)}</datalist></label>
+      <label className={styles.wide}>Artículo maestro (opcional)<input list="partida-product-catalog" disabled={!customer} value={lines[0]?.sku ?? ""} onChange={event => lines[0] && changeSku(lines[0].key, event.target.value.toUpperCase())} onBlur={() => lines[0] && lookupArticle(lines[0])} placeholder={customer ? "SKU del catálogo del cliente" : "Selecciona primero el cliente"} />{productCatalogState === "loading" && <span className={styles.fieldHelpPlaceholder}>Cargando artículos activos…</span>}{productCatalogState === "error" && <span className={styles.fieldHelpPlaceholder}>No se pudo cargar el selector; puedes escribir un SKU para comprobarlo.</span>}<datalist id="partida-product-catalog">{productOptions.map(item => <option key={item.id} value={item.sku}>{item.name}{item.description ? ` · ${item.description}` : ""}</option>)}</datalist></label>
       <label>Bultos totales<input type="number" min="1" step="1" value={packages} onChange={event => setPackages(event.target.value.replace(/\D/g, ""))} required /></label><label>Peso total (kg)<input inputMode="decimal" value={weight} onChange={event => setWeight(event.target.value.replace(/[^0-9.,]/g, ""))} required placeholder="0,00" /></label>
       <label>Volumen (m³)<input inputMode="decimal" value={volume} onChange={event => setVolume(event.target.value.replace(/[^0-9.,]/g, ""))} placeholder="0,00" /></label><label>Metros lineales<input inputMode="decimal" value={linearMeters} onChange={event => setLinearMeters(event.target.value.replace(/[^0-9.,]/g, ""))} placeholder="0,00" /></label>
       <label className={styles.wide}>Descripción general<input value={goodsDescription} onChange={event => setGoodsDescription(event.target.value)} placeholder="Resumen operativo de la mercancía" /></label>
+      {adrDeclaration !== "YES" && lines[0]?.articleMessage && <p className={styles.wide + " " + styles.hint} role="status">{lines[0].articleMessage}</p>}
+      {lines.some(line => line.manualClassificationReview) && <p className={styles.wide + " " + styles.warning} role="status">Cambió el cliente o el SKU. Revisa las clasificaciones ADR introducidas manualmente antes de guardar.</p>}
     </div></section>
 
     <section className={styles.card}><div className={styles.cardHeader}><div><p>CLASIFICACIÓN</p><h2>Mercancías peligrosas</h2></div><span>{adrWarnings.length ? `${adrWarnings.length} avisos` : "Sin avisos"}</span></div>
@@ -292,8 +377,8 @@ export default function PartidaForm({ customers, addresses, services, readOnly =
       {customer?.adrFrequency === "ALWAYS" && <p className={styles.hint}>Este cliente declara envíos ADR habitualmente. Puedes cambiar la decisión si este pedido es una excepción.</p>}
       {customer?.adrFrequency === "SOMETIMES" && adrDeclaration === "UNANSWERED" && <p className={styles.warning}>Este cliente requiere decidir expresamente si el pedido contiene ADR.</p>}
       {adrDeclaration === "YES" && <div className={styles.lines}>{lines.map((line, index) => <article className={styles.lineCard} key={line.key}>
-        <div className={styles.lineHeader}><strong>Línea {index + 1}</strong>{lines.length > 1 && <button type="button" onClick={() => setLines(current => current.filter(item => item.key !== line.key))}>Eliminar</button>}</div>
-        <div className={styles.grid}><label>SKU del cliente<input list="partida-product-catalog" value={line.sku} onChange={event => updateLine(line.key, { sku: event.target.value.toUpperCase(), articleMessage: "" })} onBlur={() => lookupArticle(line)} placeholder="Referencia del artículo" /></label><label>Artículo / mercancía<input value={line.description} onChange={event => updateLine(line.key, { description: event.target.value })} placeholder="Descripción concreta" /></label></div>
+        <div className={styles.lineHeader}><strong>Línea {index + 1}</strong>{lines.length > 1 && <button type="button" onClick={() => removeLine(line.key)}>Eliminar</button>}</div>
+        <div className={styles.grid}><label>SKU del cliente<input list="partida-product-catalog" value={line.sku} onChange={event => changeSku(line.key, event.target.value.toUpperCase())} onBlur={() => lookupArticle(line)} placeholder="Referencia del artículo" /></label><label>Artículo / mercancía<input value={line.description} onChange={event => updateLine(line.key, { description: event.target.value })} placeholder="Descripción concreta" /></label></div>
         {line.articleMessage && <p className={styles.hint}>{line.articleMessage}</p>}
         <div className={styles.lineChoice}><button type="button" className={line.hazardStatus === "NON_HAZARDOUS" ? styles.selected : ""} onClick={() => updateLine(line.key, { hazardStatus: "NON_HAZARDOUS", hazmatEntry: null })}>No peligrosa</button><button type="button" className={line.hazardStatus === "HAZMAT" ? styles.selected : ""} onClick={() => { updateLine(line.key, { hazardStatus: "HAZMAT" }); setSearchLine(line.key); }}>Peligrosa</button></div>
         {line.hazardStatus === "HAZMAT" && <>{line.hazmatEntry ? <div className={styles.adrSummary}><div><small>{line.hazmatEntry.edition?.code ?? "ADR"}</small><strong>UN {line.hazmatEntry.un_number} · {line.hazmatEntry.proper_shipping_name_es}</strong><span>Clase {line.hazmatEntry.class_code}{line.hazmatEntry.packing_group ? ` · GE ${line.hazmatEntry.packing_group}` : ""}{line.hazmatEntry.tunnel_restriction_code ? ` · Túnel ${line.hazmatEntry.tunnel_restriction_code}` : ""}</span></div><button type="button" onClick={() => setSearchLine(line.key)}>Cambiar</button></div> : <button type="button" className={styles.searchButton} onClick={() => setSearchLine(line.key)}>Buscar en maestro ADR verificado</button>}

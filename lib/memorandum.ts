@@ -31,6 +31,20 @@ export const memorandumPending: MemorandumPending[] = [
   },
   {
     area: "Funcional",
+    title: "Partidas — confirmación de alta y guardado simultáneo",
+    summary: "Candidatura para evitar dos envíos simultáneos desde el mismo formulario de alta, conservar sus datos ante una respuesta ambigua y exigir la confirmación de creación con código válido antes de salir o limpiar. F2, F4 y nueva partida conservan su semántica; la confirmación de advertencias sigue admitiendo un segundo POST explícito. No acredita idempotencia del servidor; pendiente de CI y comprobación visual.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
+    area: "Funcional",
+    title: "Partidas — respuestas vigentes del maestro de artículos",
+    summary: "Candidatura para ignorar respuestas tardías si cambia el cliente, SKU, línea o consulta. Los datos anteriormente heredados se retiran al cambiar su contexto; se conservan las ediciones manuales y se muestra aviso para revisar la clasificación propia. No modifica reglas ADR, API, datos ni modos de guardado. Pendiente de CI y prueba funcional autenticada.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
+    area: "Funcional",
     title: "Partidas — referencias temporales de archivos en el alta",
     summary: "Candidatura para informar de que los archivos seleccionados en el alta solo son referencias temporales y no se adjuntan ni se suben al guardar la orden. Permite quitar la selección y la limpia al preparar una nueva partida, sin modificar los demás modos de guardado, la edición de pedidos, las API ni los datos. Pendiente de CI y prueba visual autenticada.",
     priority: "Ahora",
