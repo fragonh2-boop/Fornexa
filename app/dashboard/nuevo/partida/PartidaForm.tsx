@@ -6,7 +6,6 @@ import { useRouter } from "next/navigation";
 import { defaultAdrDeclaration, evaluateAdrWarnings, shouldBlockForPolicy, type AdrDeclaration, type AdrFrequency, type AdrPolicy, type HazardStatus } from "@/lib/adr";
 import { EMPTY_AD_HOC_ADDRESS, NEW_ADDRESS_OPTION, normalizeAdHocAddress, type AdHocAddressDraft } from "@/lib/ad-hoc-address";
 import { getComboConfig, COMBO_UPDATED_EVENT } from "@/lib/combo-config";
-import { getStorageConfig, STORAGE_UPDATED_EVENT } from "@/lib/storage-config";
 import styles from "./partida-form.module.css";
 
 export type CustomerOption = { code: string; name: string; adrControl: boolean; adrFrequency: AdrFrequency; adrPolicy: AdrPolicy; preferredClasses: string[] };
@@ -88,17 +87,13 @@ export default function PartidaForm({ customers, addresses, services, readOnly =
   const [productOptions, setProductOptions] = useState<ProductOption[]>([]);
   const [productCatalogState, setProductCatalogState] = useState<"idle" | "loading" | "ready" | "error">("idle");
   const [comboConfig, setComboConfig] = useState(() => getComboConfig("order_service"));
-  const [storageConfig, setStorageConfig] = useState(() => getStorageConfig());
-  const [attachments, setAttachments] = useState<Array<{ name: string; size: number; path: string }>>([]);
+  const [fileReferences, setFileReferences] = useState<Array<{ name: string; size: number }>>([]);
 
   useEffect(() => {
     function onComboUpdated() { setComboConfig(getComboConfig("order_service")); }
-    function onStorageUpdated() { setStorageConfig(getStorageConfig()); }
     window.addEventListener(COMBO_UPDATED_EVENT, onComboUpdated);
-    window.addEventListener(STORAGE_UPDATED_EVENT, onStorageUpdated);
     return () => {
       window.removeEventListener(COMBO_UPDATED_EVENT, onComboUpdated);
-      window.removeEventListener(STORAGE_UPDATED_EVENT, onStorageUpdated);
     };
   }, []);
 
@@ -202,6 +197,7 @@ export default function PartidaForm({ customers, addresses, services, readOnly =
     setCustomerCode(""); setReference(""); setServiceCode(""); setRequestedDate(""); setPickupAddressId(""); setDeliveryAddressId(""); setPickupDraft(EMPTY_AD_HOC_ADDRESS); setDeliveryDraft(EMPTY_AD_HOC_ADDRESS);
     setPackages(""); setWeight(""); setVolume(""); setLinearMeters(""); setGoodsDescription("");
     setAdrDeclaration("UNANSWERED"); setLines([newLine()]); setLastFingerprint("");
+    setFileReferences([]);
     window.setTimeout(() => formRef.current?.querySelector<HTMLInputElement>('input[name="customerCode"]')?.focus(), 0);
   }
 
@@ -313,41 +309,42 @@ export default function PartidaForm({ customers, addresses, services, readOnly =
       <div className={styles.cardHeader}>
         <div>
           <p>DOCUMENTACIÓN</p>
-          <h2>Archivos adjuntos</h2>
+          <h2>Referencias de archivos</h2>
         </div>
-        <span>{attachments.length} archivo(s)</span>
+        <span>{fileReferences.length} archivo(s) seleccionados</span>
       </div>
       <div className={styles.grid}>
         <div className={styles.wide}>
-          <p className={styles.hint} style={{ margin: "0 0 10px" }}>
-            Destino local configurado: <strong>{storageConfig.localDirectory}</strong> ({storageConfig.provider === "local" ? "Almacenamiento local" : "Claude Space"}).
+          <p id="partida-file-reference-help" className={styles.hint}>
+            La selección es temporal y solo muestra el nombre y tamaño. Los archivos no se suben ni se adjuntan a la orden al guardarla.
           </p>
-          <label style={{ display: "inline-block", cursor: "pointer", background: "#f0f4f8", border: "1px dashed #b8c8d8", borderRadius: 8, padding: "10px 16px", fontWeight: 700, color: "#1a3550" }}>
-            📎 Seleccionar archivos para adjuntar a la orden
+          <label>
+            Seleccionar archivos como referencia temporal
             <input
               type="file"
               multiple
-              style={{ display: "none" }}
-              onChange={e => {
-                const files = e.target.files;
+              aria-describedby="partida-file-reference-help"
+              disabled={saving}
+              onChange={event => {
+                const files = event.currentTarget.files;
                 if (!files || !files.length) return;
-                const added = Array.from(files).map(f => ({
-                  name: f.name,
-                  size: f.size,
-                  path: `${storageConfig.localDirectory}/${f.name}`,
-                }));
-                setAttachments(prev => [...prev, ...added]);
+                const added = Array.from(files).map(file => ({ name: file.name, size: file.size }));
+                setFileReferences(prev => [...prev, ...added]);
+                event.currentTarget.value = "";
               }}
             />
           </label>
-          {attachments.length > 0 && (
-            <ul style={{ margin: "12px 0 0", paddingLeft: "18px", fontSize: "13px", color: "#37475a" }}>
-              {attachments.map((att, idx) => (
-                <li key={idx}>
-                  <strong>{att.name}</strong> ({Math.round(att.size / 1024)} KB) · <code>{att.path}</code>
-                </li>
-              ))}
-            </ul>
+          {fileReferences.length > 0 && (
+            <>
+              <ul style={{ margin: "12px 0 0", paddingLeft: "18px", fontSize: "13px", color: "#37475a" }}>
+                {fileReferences.map((file, idx) => (
+                  <li key={idx}>
+                    <strong>{file.name}</strong> ({Math.round(file.size / 1024)} KB)
+                  </li>
+                ))}
+              </ul>
+              <button type="button" className={styles.addLine} disabled={saving} onClick={() => setFileReferences([])}>Quitar toda la selección</button>
+            </>
           )}
         </div>
       </div>
@@ -356,6 +353,7 @@ export default function PartidaForm({ customers, addresses, services, readOnly =
     {searchLine && <div className={styles.modalBackdrop} role="presentation" onMouseDown={() => setSearchLine(null)}><section className={styles.modal} role="dialog" aria-modal="true" aria-label="Buscar clasificación ADR" onMouseDown={event => event.stopPropagation()}><div className={styles.modalHeader}><div><p>MAESTRO OFICIAL</p><h2>Clasificar mercancía</h2></div><button type="button" onClick={() => setSearchLine(null)}>Cerrar</button></div><div className={styles.searchRow}><input autoFocus value={hazmatQuery} onChange={event => setHazmatQuery(event.target.value)} onKeyDown={event => event.key === "Enter" && (event.preventDefault(), searchHazmat())} placeholder="Número ONU o designación oficial" /><button type="button" onClick={searchHazmat} disabled={searching}>{searching ? "Buscando…" : "Buscar"}</button></div>{hazmatResults.length ? <div className={styles.results}>{hazmatResults.map(entry => <button type="button" key={entry.id} onClick={() => chooseHazmat(entry)}><strong>UN {entry.un_number}</strong><span>{entry.proper_shipping_name_es}</span><small>Clase {entry.class_code}{entry.packing_group ? ` · GE ${entry.packing_group}` : ""} · {entry.edition?.code}</small></button>)}</div> : <p className={styles.empty}>Busca sobre ediciones ADR activadas por un administrador. Si no hay resultados, el pedido puede conservarse con advertencia para revisión.</p>}</section></div>}
 
     {message && <p className={styles.message}>{message}</p>}
+    {fileReferences.length > 0 && <p className={styles.warning} role="status">Guardar la orden no guarda los {fileReferences.length} archivo(s) seleccionados. Guardar y nueva elimina esta selección temporal.</p>}
     <div className={styles.saveBar}><Link href={`${basePath}/partidas`}>Volver a Órdenes</Link><div className={styles.saveActions}><button type="submit" name="saveMode" value="new" className={styles.secondary} disabled={saving || readOnly}>Guardar y nueva</button><button ref={keepRef} type="submit" name="saveMode" value="keep" disabled={saving || readOnly}>Guardar y mantener <kbd>F4</kbd></button><button ref={exitRef} type="submit" name="saveMode" value="exit" disabled={saving || readOnly}>Guardar y salir <kbd>F2</kbd></button></div></div>
   </form>;
 }

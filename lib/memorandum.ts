@@ -24,6 +24,13 @@ export const memorandumCommitCoverage = 691;
 export const memorandumPending: MemorandumPending[] = [
   {
     area: "Funcional",
+    title: "Partidas — referencias temporales de archivos en el alta",
+    summary: "Candidatura para informar de que los archivos seleccionados en el alta solo son referencias temporales y no se adjuntan ni se suben al guardar la orden. Permite quitar la selección y la limpia al preparar una nueva partida, sin modificar los demás modos de guardado, la edición de pedidos, las API ni los datos. Pendiente de CI y prueba visual autenticada.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
+    area: "Funcional",
     title: "Partidas — confirmación de advertencias vigentes del cliente",
     summary: "Candidatura para vincular la confirmación de advertencias al conjunto presentado, incluyendo su identidad y estado. Si cambia entre la primera solicitud y la confirmación, se solicita una nueva revisión conservando el formulario; un bloqueo HARD sigue impidiendo avanzar. No modifica permisos, datos ni reglas de clasificación; requiere CI y validación de compatibilidad de consumidores.",
     priority: "Ahora",
