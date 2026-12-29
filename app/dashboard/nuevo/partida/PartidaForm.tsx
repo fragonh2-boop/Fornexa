@@ -237,7 +237,7 @@ export default function PartidaForm({ customers, addresses, services, readOnly =
       setMessage("Guardado simulado: no se ha creado ninguna partida ni dirección en el maestro.");
       return;
     }
-    const body = payload() as ReturnType<typeof payload> & { acknowledgedCustomerWarnings?: boolean };
+    const body = payload() as ReturnType<typeof payload> & { acknowledgedCustomerWarnings?: boolean; customerWarningSnapshot?: string };
     const fingerprint = JSON.stringify(body);
     if (mode === "keep" && fingerprint === lastFingerprint && !window.confirm("No has modificado ningún dato. ¿Crear otra partida idéntica?")) return setMessage("Guardado cancelado.");
     setSaving(true); setMessage("");
@@ -247,9 +247,16 @@ export default function PartidaForm({ customers, addresses, services, readOnly =
       if (response.status === 409 && result.confirmationRequired && Array.isArray(result.customerWarnings)) {
         const detail = result.customerWarnings.map((warning: { reason?: string }) => `• ${warning.reason ?? "Advertencia activa"}`).join("\n");
         if (!window.confirm(`${result.error}\n\n${detail}\n\n¿Continuar y dejar constancia en auditoría?`)) throw new Error("Guardado cancelado por el usuario.");
+        if (typeof result.customerWarningSnapshot !== "string" || !/^[a-f0-9]{64}$/.test(result.customerWarningSnapshot)) {
+          throw new Error("No se pudieron verificar las advertencias. Vuelve a guardar para revisarlas.");
+        }
         body.acknowledgedCustomerWarnings = true;
+        body.customerWarningSnapshot = result.customerWarningSnapshot;
         response = await fetch("/api/orders", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
         result = await response.json().catch(() => ({}));
+        if (response.status === 409 && result.confirmationRequired) {
+          throw new Error("Las advertencias del cliente han cambiado. Revisa y vuelve a guardar para confirmar las actuales.");
+        }
       }
       if (!response.ok) throw new Error(result.error || "No se pudo guardar la partida.");
       const code = result.item?.id ?? "Partida";
