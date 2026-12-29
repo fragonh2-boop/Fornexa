@@ -30,6 +30,13 @@ export const memorandumPending: MemorandumPending[] = [
     state: "En seguimiento",
   },
   {
+    area: "Funcional",
+    title: "Partidas — aplicar la política ADR vigente antes del alta",
+    summary: "Candidatura para distinguir un fallo de lectura del perfil ADR de un perfil inexistente y aplicar la política de bloqueo ya configurada también a los avisos detectados en el maestro de mercancías peligrosas. Se detiene el alta antes de escribir cuando corresponde; no modifica las reglas ADR, el contrato de guardado, los permisos ni los datos. Pendiente de CI y prueba funcional autenticada.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
     area: "Técnico",
     title: "Infraestructura — diagnóstico de disponibilidad de Storage",
     summary: "Candidatura para exigir un recuento válido en las ocho comprobaciones HEAD de almacenamiento y distinguir fallos sin atribuirlos automáticamente a tablas inexistentes. Conserva el contrato READY y los códigos HTTP; las respuestas fallidas pasan a CHECK_FAILED con motivos acotados, sin detalles del proveedor. Requiere validar compatibilidad de consumidores; sin SQL, datos ni permisos nuevos.",
