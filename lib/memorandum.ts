@@ -24,7 +24,7 @@ export const memorandumCommitCoverage = 691;
 export const memorandumPending: MemorandumPending[] = [
   {
     area: "Técnico",
-    title: "Infraestructura — diagnóstico de disponibilidad del almacenamiento",
+    title: "Infraestructura — diagnóstico de disponibilidad de Storage",
     summary: "Candidatura para exigir un recuento válido en las ocho comprobaciones HEAD de almacenamiento y distinguir fallos sin atribuirlos automáticamente a tablas inexistentes. Conserva el contrato READY y los códigos HTTP; las respuestas fallidas pasan a CHECK_FAILED con motivos acotados, sin detalles del proveedor. Requiere validar compatibilidad de consumidores; sin SQL, datos ni permisos nuevos.",
     priority: "Ahora",
     state: "En seguimiento",
