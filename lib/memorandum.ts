@@ -24,6 +24,13 @@ export const memorandumCommitCoverage = 691;
 export const memorandumPending: MemorandumPending[] = [
   {
     area: "Funcional",
+    title: "Partidas — proteger el estado al editar una orden",
+    summary: "Candidatura para aplicar el control de concurrencia existente también cuando el editor envía explícitamente el mismo estado leído por el servidor. Si una operación concurrente cambia el estado antes de guardar, se rechaza la edición sin pisar el cambio. Las solicitudes que no escriben estado conservan su comportamiento. No altera transiciones, permisos, API de alta ni datos. Pendiente de CI y prueba funcional autenticada.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
+    area: "Funcional",
     title: "CMR — validar clientes activos antes de emitir",
     summary: "Candidatura para comprobar en el servidor los códigos de cliente seleccionados: deben ser únicos, corresponder al maestro del tenant y estar activos. Conserva el orden, la validación existente de expediciones, los permisos y las reglas ADR; si falta un cliente válido, no inicia la emisión. No acredita atomicidad frente a cambios concurrentes del maestro. Pendiente de CI y prueba funcional autenticada.",
     priority: "Ahora",
