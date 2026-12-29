@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getAuthenticatedOrReviewContext } from "@/lib/auth-context";
 import { createSupabaseAdmin } from "@/lib/supabase-admin";
+import { storageProbeFailure } from "@/lib/storage-health";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -23,23 +24,24 @@ export async function GET() {
   try {
     const supabase = createSupabaseAdmin();
     const checks = await Promise.all(requiredTables.map(async table => {
-      const { error } = await supabase.from(table).select("*", { count: "exact", head: true });
-      return { table, ready: !error };
+      const { error, count, status } = await supabase.from(table).select("*", { count: "exact", head: true });
+      return { table, failure: storageProbeFailure({ error, count, status }) };
     }));
-    const missing = checks.filter(check => !check.ready).map(check => check.table);
+    const failedChecks = checks.flatMap(check => check.failure === null ? [] : [{ table: check.table, reason: check.failure }]);
 
     return NextResponse.json({
       service: "fornexa-operational-storage",
-      status: missing.length ? "SCHEMA_REQUIRED" : "READY",
+      status: failedChecks.length ? "CHECK_FAILED" : "READY",
       database: "supabase-postgresql",
-      schemaReady: missing.length === 0,
-      tables: checks.filter(check => check.ready).map(check => check.table),
-      missing,
-    }, { status: missing.length ? 503 : 200, headers: { "Cache-Control": "no-store" } });
+      schemaReady: failedChecks.length === 0,
+      tables: checks.filter(check => check.failure === null).map(check => check.table),
+      ...(failedChecks.length ? { failedChecks } : { missing: [] }),
+    }, { status: failedChecks.length ? 503 : 200, headers: { "Cache-Control": "no-store" } });
   } catch {
     return NextResponse.json({
       service: "fornexa-operational-storage",
-      status: "DATABASE_UNREACHABLE",
+      status: "CHECK_FAILED",
+      failure: "PROBE_EXCEPTION",
       database: "supabase-postgresql",
       schemaReady: false,
     }, { status: 503, headers: { "Cache-Control": "no-store" } });
