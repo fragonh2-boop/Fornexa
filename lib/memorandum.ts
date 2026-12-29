@@ -24,6 +24,13 @@ export const memorandumCommitCoverage = 691;
 export const memorandumPending: MemorandumPending[] = [
   {
     area: "Funcional",
+    title: "Partidas — referencias temporales de archivos en el alta",
+    summary: "Candidatura para informar de que los archivos seleccionados en el alta solo son referencias temporales y no se adjuntan ni se suben al guardar la orden. Permite quitar la selección y la limpia al preparar una nueva partida, sin modificar los demás modos de guardado, la edición de pedidos, las API ni los datos. Pendiente de CI y prueba visual autenticada.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
+    area: "Funcional",
     title: "CMR — separar direcciones de las partes y lugares de transporte",
     summary: "Candidatura de lectura: conserva los lugares de carga y entrega del documento y muestra en las casillas de las partes solo su dirección canónica registrada. Si falta, indica Dirección no registrada, sin sustituirla por el muelle. No modifica la emisión, documentos almacenados, permisos, datos ni esquema. Requiere CI, validación de consumidores del GET y revisión de la presentación de documentos históricos.",
     priority: "Ahora",
