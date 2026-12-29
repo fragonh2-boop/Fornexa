@@ -23,6 +23,13 @@ export const memorandumCommitCoverage = 691;
 
 export const memorandumPending: MemorandumPending[] = [
   {
+    area: "Técnico",
+    title: "Infraestructura — diagnóstico de disponibilidad de Storage",
+    summary: "Candidatura para exigir un recuento válido en las ocho comprobaciones HEAD de almacenamiento y distinguir fallos sin atribuirlos automáticamente a tablas inexistentes. Conserva el contrato READY y los códigos HTTP; las respuestas fallidas pasan a CHECK_FAILED con motivos acotados, sin detalles del proveedor. Requiere validar compatibilidad de consumidores; sin SQL, datos ni permisos nuevos.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
     area: "Funcional",
     title: "Partidas — confirmación de alta y guardado simultáneo",
     summary: "Candidatura para evitar dos envíos simultáneos desde el mismo formulario de alta, conservar sus datos ante una respuesta ambigua y exigir la confirmación de creación con código válido antes de salir o limpiar. F2, F4 y nueva partida conservan su semántica; la confirmación de advertencias sigue admitiendo un segundo POST explícito. No acredita idempotencia del servidor; pendiente de CI y comprobación visual.",
