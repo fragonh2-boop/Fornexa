@@ -683,8 +683,9 @@ export async function PATCH(request: Request) {
     .eq("id", existingOrder.id)
     .eq("tenant_id", tenantId);
 
-  // Compare-and-swap atómico para transiciones de estado: evita colisiones TOCTOU concurrentes
-  if (updatePayload.status !== undefined && updatePayload.status !== existingOrder.status) {
+  // Compare-and-swap para toda escritura explícita de estado, incluso si al leer era el mismo.
+  // Otra operación puede haber cambiado el estado entre esa lectura y el UPDATE.
+  if (updatePayload.status !== undefined) {
     updateQuery = updateQuery.eq("status", existingOrder.status);
   }
 
