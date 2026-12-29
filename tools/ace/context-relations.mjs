@@ -6214,12 +6214,57 @@ function resolveWrapperChain(analysesObj,tsPathsSet,startPath,startFnName,depth=
   return {chains,incomplete:incomplete||chains.length===0};
 }
 
-function resolvedWrapperModuleEvidence(from,imp,paths) {
-  // Existing resolver is first-match; suppress witness if another candidate exists.
+// Enumerate the resolver's actual fallbacks, adding source extensions it does
+// not index. This is a conservative source-witness check, not a new resolver.
+function wrapperModuleCandidates(from,spec) {
+  const candidates=new Set();
+  resolveLocal(from,spec,{has:path=>{candidates.add(path);return false;}});
+  const [base]=candidates;
+  for(const path of [...candidates]){
+    if(path===base)continue;
+    if(/\.(ts|tsx|js|mjs)$/.test(path))for(const suffix of ['.jsx','.mts','.cts','.cjs','.d.ts']){
+      candidates.add(path.replace(/\.(ts|tsx|js|mjs)$/,suffix));
+    }
+  }
+  return candidates;
+}
+
+function resolvedWrapperModuleEvidence(from,imp,paths,treeMap) {
   if(!imp?.spec||!imp.targetPath||resolveLocal(from,imp.spec,paths)!==imp.targetPath||
       !/^[a-f0-9]{40}$/.test(imp.targetFacts?.blob||''))return {};
-  const second=resolveLocal(from,imp.spec,{has:path=>path!==imp.targetPath&&paths.has(path)});
-  return second?{}:{resolvedModuleEvidence:{path:imp.targetPath,blob:imp.targetFacts.blob,role:'resolved-import-module'}};
+  const selected=treeMap?.get(imp.targetPath);
+  if(selected?.type!=='blob'||!['100644','100755'].includes(selected.mode)||selected.blobSha!==imp.targetFacts.blob)return {};
+  const alternatives=[...wrapperModuleCandidates(from,imp.spec)].filter(path=>path!==imp.targetPath&&treeMap.has(path)).sort();
+  if(alternatives.length){
+    const competingSources=alternatives.map(path=>{
+      const obj=treeMap.get(path);
+      return {path,objectId:obj.blobSha,type:obj.type,mode:obj.mode};
+    });
+    if(!competingSources.every(validCompetingModuleSource))return {};
+    return {ambiguousModuleEvidence:{role:'competing-import-modules',spec:imp.spec,
+      selectedPath:imp.targetPath,selectedBlob:imp.targetFacts.blob,competingSources}};
+  }
+  return {resolvedModuleEvidence:{path:imp.targetPath,blob:imp.targetFacts.blob,role:'resolved-import-module'}};
+}
+function validCompetingModuleSource(e){
+  return e&&typeof e.path==='string'&&e.path.length>0&&/^[a-f0-9]{40}$/.test(e.objectId||'')&&
+    ((e.type==='blob'&&['100644','100755','120000'].includes(e.mode))||(e.type==='commit'&&e.mode==='160000'));
+}
+
+// Ambiguity records competing committed objects, including symlinks/gitlinks,
+// not proof that any competing file exports the called symbol.
+export function validAmbiguousModuleEvidence(row){
+  const e=row.ambiguousModuleEvidence,i=row.importEvidence;
+  if(row.resolvedModuleEvidence||row.kind!=='wrapper-candidate'||row.status!=='unproven-wrapper'||
+    !['wrapper-chain-unproven','wrapper-chain-incomplete'].includes(row.reason)||row.targetIds?.length!==0||
+    !i||i.path!==row.path||i.blob!==row.blob||!Number.isSafeInteger(i.line)||i.line<=0||
+    !e||e.role!=='competing-import-modules'||typeof e.spec!=='string'||typeof e.selectedPath!=='string'||
+    !/^[a-f0-9]{40}$/.test(e.selectedBlob||'')||!Array.isArray(e.competingSources)||!e.competingSources.length)return false;
+  const candidates=wrapperModuleCandidates(row.path,e.spec);
+  if(!candidates.has(e.selectedPath)||resolveLocal(row.path,e.spec,{has:path=>path===e.selectedPath})!==e.selectedPath)return false;
+  const names=e.competingSources.map(x=>x?.path);
+  return new Set(names).size===names.length&&e.competingSources.every(x=>validCompetingModuleSource(x)&&
+    x.path!==e.selectedPath&&candidates.has(x.path));
 }
 // A uniquely resolved local module is source evidence, not proof of an exported
 // function or of a fetch. Keep it only on an otherwise unproven wrapper row.
@@ -6247,6 +6292,7 @@ export function summarizeHttpObservations(rows) {
     (!r.wrapperChainEvidence||(Array.isArray(r.wrapperChainEvidence)&&r.wrapperChainEvidence.length>0&&r.wrapperChainEvidence.every(e=>validEvidence(e)&&e.role==='wrapper-forward'&&(e.importLine===undefined||Number.isSafeInteger(e.importLine)&&e.importLine>0))))&&
     (!r.importEvidence||(validEvidence(r.importEvidence)&&r.importEvidence.path===r.path&&r.importEvidence.blob===r.blob))&&
     (!r.resolvedModuleEvidence||validResolvedWrapperModuleEvidence(r))&&
+    (!r.ambiguousModuleEvidence||validAmbiguousModuleEvidence(r))&&
     (r.status!=='known-non-fetch'||(r.targetIds?.length===0&&validEvidence(r.importEvidence)&&isKnownNonFetchPathKind(r)))&&
     (!r.evidenceLines||(Array.isArray(r.evidenceLines)&&r.evidenceLines.every(line=>Number.isSafeInteger(line)&&line>0))));
   valid.sort((a,b)=>a.path.localeCompare(b.path)||a.line-b.line||JSON.stringify(a).localeCompare(JSON.stringify(b)));
@@ -6257,7 +6303,7 @@ export function summarizeHttpObservations(rows) {
     invalidObservationCount:rows.length-valid.length,byStatus,byReason,byScope,byKind,observations:valid};
 }
 
-export function relate(entries, analysesInput, { nativeNavigation = null, pwa = null, sqlLineage = null } = {}) {
+export function relate(entries, analysesInput, { nativeNavigation = null, pwa = null, sqlLineage = null, treeMap = null } = {}) {
   const analysesObj = analysesInput instanceof Map ? Object.fromEntries(analysesInput) : (analysesInput || {});
   const tsPathsSet = new Set(Object.keys(analysesObj).filter(p => /\.(ts|tsx|js|mjs)$/.test(p)));
   const idx = buildEntryIndexes(entries, analysesObj);
@@ -6696,7 +6742,7 @@ export function relate(entries, analysesInput, { nativeNavigation = null, pwa = 
         if (!imp) {httpObservations.push({...row,status:'unproven-wrapper',reason:'wrapper-import-unresolved'});continue;}
         const chainResult=resolveWrapperChain(analysesObj,tsPathsSet,imp.targetPath,imp.importedName);
         if(chainResult.incomplete||!chainResult.chains.length){
-          const moduleEvidence=resolvedWrapperModuleEvidence(p,imp,tsPathsSet);
+          const moduleEvidence=resolvedWrapperModuleEvidence(p,imp,tsPathsSet,treeMap);
           httpObservations.push({...row,...moduleEvidence,status:'unproven-wrapper',
             reason:chainResult.chains.length?'wrapper-chain-incomplete':'wrapper-chain-unproven'});
           if(!chainResult.chains.length)continue;
@@ -8019,7 +8065,7 @@ export function buildCatalogFromTree({ sha, treeSha = null, rawLsTree = null, tr
   }
   const pwa = identifyPwa(blobs, paths);
   const sqlLineage = lineageFromTree(treeMap, readBlob);
-  const { entries, relations, unresolved, negatives, warnings, httpCallsiteLedger, foreignKeyGraph } = relate(rawEntries, effective, { nativeNavigation, pwa, sqlLineage });
+  const { entries, relations, unresolved, negatives, warnings, httpCallsiteLedger, foreignKeyGraph } = relate(rawEntries, effective, { nativeNavigation, pwa, sqlLineage, treeMap });
   const summary = summarizeByKind(entries);
   const wms = extractWmsFactSummary({ sha, treeMap, lsTreeRaw: rawLsTree, eligible, analyses, readBlob, wmsPhase, wmsMode });
   const effectiveWarnings = wms.verificationStatus === 'unverified'
@@ -9185,6 +9231,17 @@ function runSelfTests() {
     const ambiguous=buildSyntheticCatalog({...files,'lib/uncertain-helper.tsx':files[modulePath]});
     const uncertain=ambiguous.httpCallsiteLedger.observations.filter(r=>r.path===source&&r.status==='unproven-wrapper');
     assert.equal(uncertain.length,1);assert.equal(uncertain[0].resolvedModuleEvidence,undefined);
+    assert.equal(uncertain[0].ambiguousModuleEvidence?.competingSources[0]?.path,'lib/uncertain-helper.tsx');
+    for(const alternative of ['lib/uncertain-helper.jsx','lib/uncertain-helper.mts','lib/uncertain-helper.cts',
+      'lib/uncertain-helper.cjs','lib/uncertain-helper.d.ts','lib/uncertain-helper/index.jsx']){
+      const candidate=buildSyntheticCatalog({...files,[alternative]:'export function helper(path){return path;}'});
+      const conflicts=candidate.httpCallsiteLedger.observations.filter(r=>r.path===source&&r.status==='unproven-wrapper');
+      assert.equal(conflicts.length,1);assert.equal(conflicts[0].resolvedModuleEvidence,undefined);
+      assert.equal(conflicts[0].ambiguousModuleEvidence?.competingSources[0]?.path,alternative);
+      assert.equal(candidate.httpCallsiteLedger.invalidObservationCount,0);
+      assert.equal(summarizeHttpObservations([{...conflicts[0],resolvedModuleEvidence:row.resolvedModuleEvidence}]).invalidObservationCount,1);
+    }
+
     for(const bad of [{...row,resolvedModuleEvidence:{...row.resolvedModuleEvidence,blob:'bad'}},
       {...row,resolvedModuleEvidence:{...row.resolvedModuleEvidence,path:'../outside.ts'}},
       {...row,importEvidence:undefined},{...row,targetIds:['api:GET /api/example']}]){
