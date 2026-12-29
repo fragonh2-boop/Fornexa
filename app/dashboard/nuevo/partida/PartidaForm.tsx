@@ -60,6 +60,7 @@ export default function PartidaForm({ customers, addresses, services, readOnly =
   const basePath = demoData ? "/demo" : "/dashboard";
   const router = useRouter();
   const formRef = useRef<HTMLFormElement>(null);
+  const submitInFlight = useRef(false);
   const keepRef = useRef<HTMLButtonElement>(null);
   const exitRef = useRef<HTMLButtonElement>(null);
   const [customerCode, setCustomerCode] = useState("");
@@ -216,6 +217,7 @@ export default function PartidaForm({ customers, addresses, services, readOnly =
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (submitInFlight.current) return;
     if (readOnly) return setMessage("Modo revisión: solo lectura.");
     const mode = ((((event.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null)?.value || "keep") as SaveMode);
     if (!customer) return setMessage("Selecciona un Customer ID válido.");
@@ -236,11 +238,13 @@ export default function PartidaForm({ customers, addresses, services, readOnly =
     const body = payload() as ReturnType<typeof payload> & { acknowledgedCustomerWarnings?: boolean; customerWarningSnapshot?: string };
     const fingerprint = JSON.stringify(body);
     if (mode === "keep" && fingerprint === lastFingerprint && !window.confirm("No has modificado ningún dato. ¿Crear otra partida idéntica?")) return setMessage("Guardado cancelado.");
+    submitInFlight.current = true;
     setSaving(true); setMessage("");
+    const uncertainResult = "No se pudo confirmar la creación de la partida. Se conservan los datos; comprueba el listado antes de volver a guardar.";
     try {
-      let response = await fetch("/api/orders", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      let response = await fetch("/api/orders", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).catch(() => { throw new Error(uncertainResult); });
       let result = await response.json().catch(() => ({}));
-      if (response.status === 409 && result.confirmationRequired && Array.isArray(result.customerWarnings)) {
+      if (response.status === 409 && result?.confirmationRequired && Array.isArray(result.customerWarnings)) {
         const detail = result.customerWarnings.map((warning: { reason?: string }) => `• ${warning.reason ?? "Advertencia activa"}`).join("\n");
         if (!window.confirm(`${result.error}\n\n${detail}\n\n¿Continuar y dejar constancia en auditoría?`)) throw new Error("Guardado cancelado por el usuario.");
         if (typeof result.customerWarningSnapshot !== "string" || !/^[a-f0-9]{64}$/.test(result.customerWarningSnapshot)) {
@@ -248,20 +252,21 @@ export default function PartidaForm({ customers, addresses, services, readOnly =
         }
         body.acknowledgedCustomerWarnings = true;
         body.customerWarningSnapshot = result.customerWarningSnapshot;
-        response = await fetch("/api/orders", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+        response = await fetch("/api/orders", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).catch(() => { throw new Error(uncertainResult); });
         result = await response.json().catch(() => ({}));
-        if (response.status === 409 && result.confirmationRequired) {
+        if (response.status === 409 && result?.confirmationRequired) {
           throw new Error("Las advertencias del cliente han cambiado. Revisa y vuelve a guardar para confirmar las actuales.");
         }
       }
-      if (!response.ok) throw new Error(result.error || "No se pudo guardar la partida.");
-      const code = result.item?.id ?? "Partida";
+      if (!response.ok) throw new Error(result?.error || "No se pudo guardar la partida.");
+      const code = result?.item?.id;
+      if (response.status !== 201 || typeof code !== "string" || code.trim() === "" || code !== code.trim()) throw new Error(uncertainResult);
       if (mode === "exit") { router.push(`${basePath}/partidas`); router.refresh(); return; }
       if (mode === "new") { resetForm(); setMessage(`${code} creada. Formulario preparado para una nueva partida.`); }
       else { setLastFingerprint(fingerprint); setMessage(`${code} creada con ${result.item?.adrWarnings ?? 0} advertencia(s) ADR registradas.`); }
       router.refresh();
     } catch (error) { setMessage(error instanceof Error ? error.message : "No se pudo guardar la partida."); }
-    finally { setSaving(false); }
+    finally { submitInFlight.current = false; setSaving(false); }
   }
 
   return <form ref={formRef} className={styles.form} onSubmit={submit}>

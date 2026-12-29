@@ -56,8 +56,10 @@ test("order guard rechecks actual warning set before subsequent validation; HARD
 
 test("Partida only retries once with a validated snapshot and preserves the form on stale confirmation", () => {
   const form = readFileSync(new URL("../app/dashboard/nuevo/partida/PartidaForm.tsx", import.meta.url), "utf8");
-  const start = form.indexOf("if (response.status === 409 && result.confirmationRequired");
-  const retry = form.slice(start, form.indexOf("      if (!response.ok)", start));
+  const start = form.search(/if \(response\.status === 409 && result(?:\?\.|\.)confirmationRequired/);
+  const end = form.indexOf("      if (!response.ok)", start);
+  assert.ok(start >= 0 && end > start, "warning retry block must exist before the error guard");
+  const retry = form.slice(start, end);
   assert.match(retry, /window\.confirm/);
   assert.match(retry, /body\.customerWarningSnapshot = result\.customerWarningSnapshot/);
   assert.match(retry, /Las advertencias del cliente han cambiado/);
