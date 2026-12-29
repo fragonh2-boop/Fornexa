@@ -150,8 +150,7 @@ function projectCanonicalDocument(document: Record<string, unknown>, canonical: 
     sender: text(sender?.legal_name) || document.sender,
     recipient: text(consignee?.legal_name) || document.recipient,
     carrier: text(carrier?.legal_name) || document.carrier,
-    pickup_location: text(sender?.address) || document.pickup_location,
-    delivery_location: text(consignee?.address) || document.delivery_location,
+    // Party addresses are represented in canonical.parties, not transport locations.
     metadata: { ...previousMetadata, schemaVersion: 3, cmr },
   };
 }

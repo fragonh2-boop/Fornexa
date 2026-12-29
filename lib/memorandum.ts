@@ -24,6 +24,13 @@ export const memorandumCommitCoverage = 691;
 export const memorandumPending: MemorandumPending[] = [
   {
     area: "Funcional",
+    title: "CMR — separar direcciones de las partes y lugares de transporte",
+    summary: "Candidatura de lectura: conserva los lugares de carga y entrega del documento y muestra en las casillas de las partes solo su dirección canónica registrada. Si falta, indica Dirección no registrada, sin sustituirla por el muelle. No modifica la emisión, documentos almacenados, permisos, datos ni esquema. Requiere CI, validación de consumidores del GET y revisión de la presentación de documentos históricos.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
+    area: "Funcional",
     title: "Partidas — confirmación de advertencias vigentes del cliente",
     summary: "Candidatura para vincular la confirmación de advertencias al conjunto presentado, incluyendo su identidad y estado. Si cambia entre la primera solicitud y la confirmación, se solicita una nueva revisión conservando el formulario; un bloqueo HARD sigue impidiendo avanzar. No modifica permisos, datos ni reglas de clasificación; requiere CI y validación de compatibilidad de consumidores.",
     priority: "Ahora",
