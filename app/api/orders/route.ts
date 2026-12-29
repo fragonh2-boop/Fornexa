@@ -227,9 +227,12 @@ export async function POST(request: Request) {
     }
   }
 
-  const { data: adrProfile } = await supabase.from("party_adr_profiles")
+  const { data: adrProfile, error: adrProfileError } = await supabase.from("party_adr_profiles")
     .select("frequency,validation_policy")
     .eq("tenant_id", tenantId).eq("party_id", customer.id).maybeSingle();
+  if (adrProfileError) {
+    return NextResponse.json({ error: "No se pudo validar la política ADR del cliente." }, { status: 500 });
+  }
   const frequency = (adrProfile?.frequency ?? (customer.adr_control ? "SOMETIMES" : "NEVER")) as AdrFrequency;
   const validationPolicy = (adrProfile?.validation_policy ?? "WARNING") as AdrPolicy;
   const legacyAdr = text(body.adr).toUpperCase();
@@ -276,6 +279,11 @@ export async function POST(request: Request) {
     const entry = line.hazmatEntryId ? entryById.get(line.hazmatEntryId) : null;
     if (entry?.technical_name_required && !line.technicalName) adrWarnings.push({ code: "ADR_TECHNICAL_NAME_MISSING", line: index + 1, message: `La línea ${index + 1} requiere nombre técnico para su entrada N.E.P.` });
   });
+
+  // The same configured policy also applies to warnings discovered by the master lookup.
+  if (shouldBlockForPolicy(validationPolicy, adrWarnings)) {
+    return NextResponse.json({ error: `La política ADR del cliente bloquea la confirmación: ${adrWarnings[0]?.message}` }, { status: 400 });
+  }
 
   const activeEdition = (entries ?? [])[0]?.edition_id ?? null;
   const adr = { declared: adrDeclaration === "YES", declaration: adrDeclaration, warningCount: adrWarnings.length, warnings: adrWarnings };
