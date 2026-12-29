@@ -23,6 +23,13 @@ export const memorandumCommitCoverage = 691;
 
 export const memorandumPending: MemorandumPending[] = [
   {
+    area: "Funcional",
+    title: "Partidas — distinguir fallo del catálogo al editar servicios",
+    summary: "Candidatura para detener la edición antes de escribir o auditar si falla la consulta del catálogo por código o nombre. Mantiene la prioridad de búsqueda, el fallback al nombre cuando no hay coincidencias y el comportamiento actual de servicios sin correspondencia y selección múltiple. No modifica reglas de negocio, permisos, API de alta ni datos. Pendiente de CI y prueba funcional autenticada.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
     area: "Técnico",
     title: "Telemática — autenticar las comprobaciones con proveedores",
     summary: "Candidatura para respetar el contrato de prueba autenticada antes de cualquier llamada a un proveedor configurado. La consulta de disponibilidad conserva sus datos y no llama al proveedor; las respuestas no se almacenan en caché. No modifica credenciales, reglas de roles ni contratos comerciales. Pendiente de CI; pruebas aisladas sin conexiones externas.",

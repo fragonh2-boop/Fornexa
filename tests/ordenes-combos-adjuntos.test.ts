@@ -161,7 +161,9 @@ test("orders PATCH enforces lifecycle transitions, atomic CAS and parameterized 
   // Parameter decoding with safe URI protection
   assert.match(routeSource, /decodeURIComponent\(String\(body\.code\)\)/);
   // Parameterized service lookup in memory rather than raw .or()
-  assert.match(routeSource, /const \{ data: services \} = await supabase/);
+  assert.match(routeSource, /const \{ data: services, error: serviceCodeError \} = await supabase/);
+  assert.match(routeSource, /\.in\("code", \[codeCandidate, legacyCode\]\)/);
+  assert.match(routeSource, /const \{ data: byName, error: serviceNameError \} = await supabase/);
   assert.doesNotMatch(routeSource, /\.or\(`code\.eq/);
 });
 
