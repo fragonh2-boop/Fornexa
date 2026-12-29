@@ -29,7 +29,6 @@ function harness(replies: Reply[], confirm = () => true, lastFingerprint = "") {
   const calls: Array<{ url: string; method: string; body: Record<string, unknown> }> = [];
   const effects: Effect[] = [];
   const values = { customerCode: "CLI-001", reference: "ref", packages: 1 };
-  let submit: Submission;
   const hooks = {
     setMessage: (value: string) => effects.push(["message", value]),
     setSaving: (value: boolean) => effects.push(["saving", value]),
@@ -60,7 +59,7 @@ function harness(replies: Reply[], confirm = () => true, lastFingerprint = "") {
     ${handler}
     return submit;
   `);
-  submit = build(fetchMock, hooks) as Submission;
+  const submit = build(fetchMock, hooks) as Submission;
   return { submit, calls, effects, values };
 }
 const modes = ["new", "keep", "exit"] as const;
