@@ -596,11 +596,15 @@ export async function PATCH(request: Request) {
       const codeCandidate = rawService.toUpperCase();
       const legacyCode = LEGACY_SERVICE_CODES[rawService] || codeCandidate;
       // Búsqueda parametrizada sin interpolación PostgREST priorizando coincidencias por código
-      const { data: services } = await supabase
+      const { data: services, error: serviceCodeError } = await supabase
         .from("service_catalog")
         .select("id,code,name")
         .eq("tenant_id", tenantId)
         .in("code", [codeCandidate, legacyCode]);
+      if (serviceCodeError) {
+        console.error("Orders API PATCH service code error", serviceCodeError);
+        return NextResponse.json({ error: "No se pudo consultar el servicio de la orden." }, { status: 500 });
+      }
 
       if (services && services.length > 0) {
         const matched = services.find((s) => s.code.toUpperCase() === codeCandidate) || services[0];
@@ -608,12 +612,16 @@ export async function PATCH(request: Request) {
           updatePayload.service_id = matched.id;
         }
       } else {
-        const { data: byName } = await supabase
+        const { data: byName, error: serviceNameError } = await supabase
           .from("service_catalog")
           .select("id,code,name")
           .eq("tenant_id", tenantId)
           .eq("name", rawService)
           .limit(1);
+        if (serviceNameError) {
+          console.error("Orders API PATCH service name error", serviceNameError);
+          return NextResponse.json({ error: "No se pudo consultar el servicio de la orden." }, { status: 500 });
+        }
         if (byName && byName.length > 0) {
           updatePayload.service_id = byName[0].id;
         }

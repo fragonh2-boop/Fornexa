@@ -9,13 +9,21 @@ const helpers = source.slice(source.indexOf("const LEGACY_SERVICE_CODES"), sourc
   .replace(/import\s*\{[\s\S]*?\}\s*from\s*"@\/lib\/order-status";/, "");
 const handler = stripTypeScriptTypes(helpers + source.slice(source.indexOf("export async function PATCH")))
   .replace("export async function PATCH", "async function PATCH");
-type Options = { initial?: string | null; concurrent?: string; authenticated?: boolean; updateError?: boolean };
+type Service = { id: string; code: string; name: string };
+type Options = {
+  initial?: string | null; concurrent?: string; authenticated?: boolean; updateError?: boolean;
+  serviceRows?: Service[]; serviceNameRows?: Service[]; serviceError?: "code" | "name"; initialService?: Service;
+};
 function fixture(opts: Options = {}) {
   const calls: Array<{ table: string; op: string; filters: Record<string, unknown>; patch?: Record<string, unknown> }> = [];
   let saved: Record<string, unknown> = {
     id: "uuid", code: "ORDER", tenant_id: "tenant", business_id: "business", status: opts.initial === undefined ? "READY" : opts.initial,
     reference: "base", customer_reference: "base", packages: 1, metadata: { retained: true }, created_at: "2026-12-01T10:00:00Z",
   };
+  if (opts.initialService) {
+    saved.service_id = opts.initialService.id;
+    saved.service = opts.initialService;
+  }
   let updates = 0;
   let auditEvents = 0;
   function query(table: string) {
@@ -44,9 +52,20 @@ function fixture(opts: Options = {}) {
             const matched = Object.entries(filters).every(([key, value]) => saved[key] === value);
             if (opts.updateError) result = { data: null, error: { message: "Synthetic failure" } };
             else if (!matched) result = { data: null, error: null };
-            else { updates++; saved = { ...saved, ...patch }; result = { data: { ...saved }, error: null }; }
+            else {
+              updates++;
+              saved = { ...saved, ...patch };
+              const serviceRows = [...(opts.serviceRows ?? []), ...(opts.serviceNameRows ?? [])];
+              const matchedService = serviceRows.find(row => row.id === saved.service_id);
+              if (matchedService) saved.service = matchedService;
+              result = { data: { ...saved }, error: null };
+            }
           } else if (table === "service_catalog" && op === "select") {
-            result = { data: [{ id: "service-uuid", code: "GROUPAGE", name: "Grupaje" }], error: null };
+            const byName = Object.hasOwn(filters, "name");
+            const serviceRows = byName ? opts.serviceNameRows ?? [] : opts.serviceRows ?? [{ id: "service-uuid", code: "GROUPAGE", name: "Grupaje" }];
+            result = opts.serviceError === (byName ? "name" : "code")
+              ? { data: null, error: { message: "Synthetic catalog failure" } }
+              : { data: serviceRows, error: null };
           } else if (table === "audit_events" && op === "insert") {
             auditEvents++; result = { data: null, error: null };
           } else {
@@ -145,4 +164,64 @@ test("PATCH provider update failure preserves existing 500 and does not audit", 
   assert.equal(result.status, 500);
   assert.equal(f.updates(), 0);
   assert.equal(f.audits(), 0);
+});
+
+const previousService = { id: "previous", code: "GROUPAGE", name: "Grupaje" };
+const newService = { id: "new", code: "DIRECT", name: "Directo" };
+
+for (const stage of ["code", "name"] as const) {
+  test(`PATCH service catalog ${stage} read failure rejects before any write`, async () => {
+    const f = fixture({ initialService: previousService, serviceRows: [], serviceNameRows: [newService], serviceError: stage });
+    const result = await f.run({ service: "Directo", reference: "edit", selectedServices: ["Directo"], status: "PLANNED" });
+    assert.equal(result.status, 500);
+    assert.match(result.body.error, /consultar el servicio/);
+    assert.equal(f.saved().service_id, previousService.id);
+    assert.equal(f.saved().customer_reference, "base");
+    assert.equal(f.saved().status, "READY");
+    assert.deepEqual(f.saved().metadata, { retained: true });
+    assert.equal(f.updates(), 0);
+    assert.equal(f.audits(), 0);
+    assert.deepEqual(f.calls.filter(call => call.op !== "select"), []);
+    const reads = f.calls.filter(call => call.table === "service_catalog").map(call => call.filters);
+    assert.deepEqual(reads, stage === "code"
+      ? [{ tenant_id: "tenant", code: ["DIRECTO", "DIRECT"] }]
+      : [{ tenant_id: "tenant", code: ["DIRECTO", "DIRECT"] }, { tenant_id: "tenant", name: "Directo" }]);
+  });
+}
+
+test("PATCH service exact code, legacy code and successful name fallback remain supported", async () => {
+  const cases = [
+    { body: { serviceCode: "DIRECT" }, options: { serviceRows: [newService] } },
+    { body: { service: "Directo" }, options: { serviceRows: [newService] } },
+    { body: { service: "Directo" }, options: { serviceRows: [], serviceNameRows: [newService] } },
+  ];
+  for (const { body, options } of cases) {
+    const f = fixture({ initialService: previousService, ...options });
+    const result = await f.run({ ...body, selectedServices: ["Directo", " Directo ", "Custom"], reference: "edit" });
+    assert.equal(result.status, 200);
+    assert.equal(result.body.item.service, "Directo");
+    assert.equal(f.saved().service_id, newService.id);
+    assert.deepEqual(f.saved().metadata, { retained: true, selected_services: ["Directo", "Custom"] });
+    assert.equal(f.updates(), 1);
+    assert.equal(f.audits(), 1);
+  }
+  const exact = { id: "exact", code: "DIRECTO", name: "Exact match" };
+  const f = fixture({ serviceRows: [newService, exact] });
+  assert.equal((await f.run({ service: "Directo" })).status, 200);
+  assert.equal(f.saved().service_id, exact.id);
+});
+
+test("PATCH no matching service, omitted or blank service preserve existing policy", async () => {
+  const unknown = fixture({ initialService: previousService, serviceRows: [], serviceNameRows: [] });
+  const result = await unknown.run({ service: "Dedicado", reference: "edit", selectedServices: ["Dedicado"] });
+  assert.equal(result.status, 200);
+  assert.equal(unknown.saved().service_id, previousService.id);
+  assert.equal(result.body.item.service, "Grupaje");
+  assert.deepEqual(unknown.saved().metadata, { retained: true, selected_services: ["Dedicado"] });
+  for (const body of [{ reference: "edit" }, { service: "", reference: "edit" }, { selectedServices: [] }]) {
+    const f = fixture({ initialService: previousService, serviceError: "code" });
+    assert.equal((await f.run(body)).status, 200);
+    assert.equal(f.saved().service_id, previousService.id);
+    assert.equal(f.calls.filter(call => call.table === "service_catalog").length, 0);
+  }
 });

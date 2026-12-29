@@ -24,6 +24,13 @@ export const memorandumCommitCoverage = 691;
 export const memorandumPending: MemorandumPending[] = [
   {
     area: "Funcional",
+    title: "Partidas — distinguir fallo del catálogo al editar servicios",
+    summary: "Candidatura para detener la edición antes de escribir o auditar si falla la consulta del catálogo por código o nombre. Mantiene la prioridad de búsqueda, el fallback al nombre cuando no hay coincidencias y el comportamiento actual de servicios sin correspondencia y selección múltiple. No modifica reglas de negocio, permisos, API de alta ni datos. Pendiente de CI y prueba funcional autenticada.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
+    area: "Funcional",
     title: "Partidas — proteger el estado al editar una orden",
     summary: "Candidatura para aplicar el control de concurrencia existente también cuando el editor envía explícitamente el mismo estado leído por el servidor. Si una operación concurrente cambia el estado antes de guardar, se rechaza la edición sin pisar el cambio. Las solicitudes que no escriben estado conservan su comportamiento. No altera transiciones, permisos, API de alta ni datos. Pendiente de CI y prueba funcional autenticada.",
     priority: "Ahora",
