@@ -30,6 +30,13 @@ export const memorandumPending: MemorandumPending[] = [
     state: "En seguimiento",
   },
   {
+    area: "Técnico",
+    title: "Telemática — autenticar las comprobaciones con proveedores",
+    summary: "Candidatura para respetar el contrato de prueba autenticada antes de cualquier llamada a un proveedor configurado. La consulta de disponibilidad conserva sus datos y no llama al proveedor; las respuestas no se almacenan en caché. No modifica credenciales, reglas de roles ni contratos comerciales. Pendiente de CI; pruebas aisladas sin conexiones externas.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
     area: "Funcional",
     title: "Partidas — proteger el estado al editar una orden",
     summary: "Candidatura para aplicar el control de concurrencia existente también cuando el editor envía explícitamente el mismo estado leído por el servidor. Si una operación concurrente cambia el estado antes de guardar, se rechaza la edición sin pisar el cambio. Las solicitudes que no escriben estado conservan su comportamiento. No altera transiciones, permisos, API de alta ni datos. Pendiente de CI y prueba funcional autenticada.",
