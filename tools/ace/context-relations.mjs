@@ -5780,7 +5780,26 @@ export function resolveTelemetryRpcDispatch(analyses, sourcePaths) {
 
 // Only after exact factory proof in this Git tree, fold finite list/tuple table
 // witnesses into R7. Do not infer the contents or state of any table.
-function addProvenFiniteTableOps(effective){
+const ACE_FACTORY_PATHS={admin:'lib/supabase-admin.ts',ssr:'lib/supabase/server.ts'};
+function resolveColumnFactories(treeMap,effective){
+  const factoryResolutionByKind={},factoryEvidenceByKind={};
+  const exts=['.ts','.tsx','.js','.jsx','.mjs','.mts','.cts','.cjs','.d.ts'];
+  for(const [kind,path] of Object.entries(ACE_FACTORY_PATHS)){
+    const stem=path.slice(0,-3);
+    const candidates=[stem,...exts.map(e=>stem+e),...exts.map(e=>stem+'/index'+e),stem+'/package.json']
+      .filter(p=>treeMap.has(p)).map(p=>{const e=treeMap.get(p);return {path:p,blob:e.blobSha,type:e.type,mode:e.mode};});
+    const valid=candidates.every(e=>/^[a-f0-9]{40}$/.test(e.blob||'')&&
+      (e.type==='blob'&&['100644','100755','120000'].includes(e.mode)||e.type==='commit'&&e.mode==='160000'));
+    const [only]=candidates,f=effective.get(path),proof=f?.adminFactoryProof;
+    const verified=valid&&candidates.length===1&&only.path===path&&only.type==='blob'&&['100644','100755'].includes(only.mode)&&
+      f?.blob===only.blob&&proof?.clientKind===kind&&[proof.importLine,proof.returnLine].every(n=>Number.isSafeInteger(n)&&n>0);
+    factoryResolutionByKind[kind]={path,candidates,status:!valid?'invalid-tree':verified?'verified':candidates.length>1?'ambiguous':'unproven',withheldDirectCount:0};
+    if(verified)factoryEvidenceByKind[kind]={path,blob:f.blob,importLine:proof.importLine,returnLine:proof.returnLine};
+  }
+  return {factoryResolutionByKind,factoryEvidenceByKind};
+}
+
+function addProvenFiniteTableOps(effective,factoryEvidenceByKind){
   const next=new Map(effective);
   for(const [p,facts] of effective){
     const rows=[...(facts.finiteTableOps||[])];
@@ -5789,8 +5808,8 @@ function addProvenFiniteTableOps(effective){
     }
     const seen=new Set(),ops=[];
     for(const row of rows){
-      const factory=effective.get(row.factoryPath),proof=factory?.adminFactoryProof;
-      if(!proof||proof.clientKind!==row.clientKind||!/^[a-f0-9]{40}$/.test(factory?.blob||'')||!/^[a-f0-9]{40}$/.test(facts.blob||'')||
+      const proof=factoryEvidenceByKind[row.clientKind];
+      if(!proof||proof.path!==row.factoryPath||!/^[a-f0-9]{40}$/.test(proof.blob||'')||!/^[a-f0-9]{40}$/.test(facts.blob||'')||
         ![row.tableLiteralLine,row.fromLine,row.definitionLine,row.mapLine,row.clientBindingLine,row.factoryImportLine,proof.importLine,proof.returnLine].every(n=>Number.isSafeInteger(n)&&n>0)||
         !Number.isSafeInteger(row.elementIndex)||row.elementIndex<0)continue;
       const key=JSON.stringify([row.via,row.table,row.owner,row.fromLine,row.mapLine,row.elementIndex]);if(seen.has(key))continue;seen.add(key);
@@ -5798,8 +5817,8 @@ function addProvenFiniteTableOps(effective){
         [row.clientBindingLine,'client-binding'],[row.factoryImportLine,'factory-import']];
       ops.push({kind:'table',name:row.table,owner:row.owner,line:row.fromLine,finiteTable:row.via,
         relationEvidence:[...points.map(([line,role])=>({path:p,blob:facts.blob,line,role})),
-          {path:row.factoryPath,blob:factory.blob,line:proof.importLine,role:'factory-provider-import'},
-          {path:row.factoryPath,blob:factory.blob,line:proof.returnLine,role:'factory-return'}]});
+          {path:row.factoryPath,blob:proof.blob,line:proof.importLine,role:'factory-provider-import'},
+          {path:row.factoryPath,blob:proof.blob,line:proof.returnLine,role:'factory-return'}]});
     }
     if(ops.length)next.set(p,{...facts,dataOps:[...(facts.dataOps||[]),...ops]});
   }
@@ -6037,7 +6056,9 @@ function collectEntriesFromAnalyses(eligible, analyses) {
 export function catalogEntries(treeInput, readBlob, options = {}) {
   const treeMap = normalizeTreeMap(treeInput);
   const { eligible, analyses } = computeFileAnalyses(treeMap, readBlob, options);
-  const effective = addProvenFiniteTableOps(addRegulatoryDownload(resolveTelemetryRpcDispatch(resolveBucketImports(analyses, new Set(treeMap.keys())),new Set(treeMap.keys())), treeMap, readBlob));
+  const preFactory = addRegulatoryDownload(resolveTelemetryRpcDispatch(resolveBucketImports(analyses, new Set(treeMap.keys())),new Set(treeMap.keys())), treeMap, readBlob);
+  const {factoryResolutionByKind,factoryEvidenceByKind}=resolveColumnFactories(treeMap,preFactory);
+  const effective=addProvenFiniteTableOps(preFactory,factoryEvidenceByKind);
   return collectEntriesFromAnalyses(eligible, effective);
 }
 
@@ -8047,7 +8068,9 @@ function buildAccessGuardLedger(entries,effective,sourceTree){
 export function buildCatalogFromTree({ sha, treeSha = null, rawLsTree = null, treeMap: suppliedTreeMap = null, readBlob, analyzeBlob = null, wmsPhase = null, wmsMode = 'strict' }) {
   const treeMap = suppliedTreeMap ? normalizeTreeMap(suppliedTreeMap) : parseGitTree(rawLsTree);
   const { eligible, analyses, skipped, unindexedSourceCandidates } = computeFileAnalyses(treeMap, readBlob, { analyzeBlob });
-  const effective = addProvenFiniteTableOps(addRegulatoryDownload(resolveTelemetryRpcDispatch(resolveBucketImports(analyses, new Set(treeMap.keys())),new Set(treeMap.keys())), treeMap, readBlob));
+  const preFactory = addRegulatoryDownload(resolveTelemetryRpcDispatch(resolveBucketImports(analyses, new Set(treeMap.keys())),new Set(treeMap.keys())), treeMap, readBlob);
+  const {factoryResolutionByKind,factoryEvidenceByKind}=resolveColumnFactories(treeMap,preFactory);
+  const effective=addProvenFiniteTableOps(preFactory,factoryEvidenceByKind);
   const rawEntries = collectEntriesFromAnalyses(eligible, effective);
   const qrInputs = qrSourcePaths.map(path => [path, treeMap.get(path)]);
   const nativeNavigation = ![...treeMap.keys()].some(nativeRootAlternative) && qrInputs.every(([, obj]) => obj?.type === 'blob'
@@ -8082,16 +8105,13 @@ export function buildCatalogFromTree({ sha, treeSha = null, rawLsTree = null, tr
   const coverage = buildCoverageSummary({ entries, summary, unresolved, skipped, warnings: effectiveWarnings, wms, unindexedSourceCandidates });
   const accessGuardLedger=buildAccessGuardLedger(entries,effective,treeMap);
   const columnRows=[];
-  const factoryEvidenceByKind={};
-  for(const [kind,path] of [['admin','lib/supabase-admin.ts'],['ssr','lib/supabase/server.ts']]){
-    const f=effective.get(path),proof=f?.adminFactoryProof;
-    if(proof?.clientKind===kind&&/^[a-f0-9]{40}$/.test(f.blob||'')&&[proof.importLine,proof.returnLine].every(n=>Number.isSafeInteger(n)&&n>0))
-      factoryEvidenceByKind[kind]={path,blob:f.blob,importLine:proof.importLine,returnLine:proof.returnLine};
-  }
   let withheldCount=0;
   for(const [path,facts] of effective){
     for(const row of facts.columnObservations||[]){
-      if(!factoryEvidenceByKind[row.clientKind]||row.factoryPath!==factoryEvidenceByKind[row.clientKind].path){withheldCount++;continue;}
+      if(!factoryEvidenceByKind[row.clientKind]||row.factoryPath!==factoryEvidenceByKind[row.clientKind].path){
+        withheldCount++; const resolution=factoryResolutionByKind[row.clientKind];
+        if(resolution)resolution.withheldDirectCount++; continue;
+      }
       if(!/^[a-f0-9]{40}$/.test(facts.blob||'')||![row.line,row.fromLine,row.clientBindingLine,row.factoryImportLine].every(n=>Number.isSafeInteger(n)&&n>0))continue;
       columnRows.push({path,blob:facts.blob,origin:'direct-factory',...row});
     }
@@ -8166,8 +8186,8 @@ export function buildCatalogFromTree({ sha, treeSha = null, rawLsTree = null, tr
   columnRows.sort((a,b)=>a.path.localeCompare(b.path)||a.line-b.line||a.clientKind.localeCompare(b.clientKind));
   const columnUseLedger={scope:'proven-client-static-column-observations',coverageComplete:false,databaseState:'not-verified',
     parameterCandidateCount,unprovenParameterObservationCount,
-    status:Object.keys(factoryEvidenceByKind).length&&withheldCount===0?'static-factory-proof':'factory-unverified',withheldCount,
-    factoryEvidence:factoryEvidenceByKind.admin??null,factoryEvidenceByKind,
+    status:Object.keys(factoryEvidenceByKind).length===2?'static-factory-proof':Object.keys(factoryEvidenceByKind).length===1?'partial-factory-proof':'factory-unverified',withheldCount,
+    factoryEvidence:factoryEvidenceByKind.admin??null,factoryEvidenceByKind,factoryResolutionByKind,
     observationCount:columnRows.length,literalCount:columnRows.filter(r=>r.status==='literal-columns').length,observations:columnRows};
 
   const ddl=sqlLineage.columnLineage;
@@ -8407,7 +8427,7 @@ function runSelfTests() {
     const factory='import { createClient } from "@supabase/supabase-js"; export function createSupabaseAdmin(){return createClient(url,key,{auth:{}});}';
     const cat=buildSyntheticCatalog({[route]:setup+'db.from("jobs").select("id");','lib/supabase-admin.ts':factory});
     assert.equal(cat.columnUseLedger.observationCount,1);assert.equal(cat.columnUseLedger.coverageComplete,false);
-    assert.equal(cat.columnUseLedger.status,'static-factory-proof');
+    assert.equal(cat.columnUseLedger.status,'partial-factory-proof');
     const invalid=buildSyntheticCatalog({[route]:setup+'db.from("jobs").select("id");','lib/supabase-admin.ts':factory.replace('@supabase/supabase-js','./fake')});
     assert.equal(invalid.columnUseLedger.observationCount,0);assert.equal(invalid.columnUseLedger.withheldCount,1);
     const migration='supabase/migrations/20260101000000_columns.sql',boot='supabase/bootstrap/git-only-sql/fixture.sql';
@@ -8523,6 +8543,22 @@ function runSelfTests() {
     assert.equal(buildSyntheticCatalog({...testFiles,[route]:tuple.replace('db.from(table)','other.from(table)')}).columnUseLedger.observationCount,0);
     const provider='import { createSupabaseAdmin } from "@/lib/supabase-admin"; export async function resolve(){const db=createSupabaseAdmin(); return cond?{db,access:x}:null;} export async function load(context){const {db,access}=context; db.from("jobs").select("id");}';
     const consume='import {resolve,load} from "@/lib/provider"; async function f(){const ctx=cond?await resolve():null; if(ctx)await load(ctx);}';
+    for(const alternative of ['lib/supabase-admin.jsx','lib/supabase-admin/index.mts','lib/supabase-admin/package.json','lib/supabase-admin.tsx']){
+      const competing={...testFiles,[ssr]:server,[rel]:serverUse,[alternative]:'export function unrelated(){}'};
+      for(const fixture of [setup+'db.from("jobs").select("id");',tuple,list,finiteLocal,local,chain]){
+        const rejected=buildSyntheticCatalog({...competing,[route]:fixture});
+        assert.equal(rejected.columnUseLedger.factoryResolutionByKind.admin.status,'ambiguous');
+        assert.equal(rejected.columnUseLedger.factoryResolutionByKind.ssr.status,'verified');
+        assert.equal(rejected.columnUseLedger.status,'partial-factory-proof');
+        assert.equal(rejected.columnUseLedger.observations.filter(r=>r.clientKind==='admin').length,0);
+        assert.equal(rejected.columnUseLedger.observations.filter(r=>r.clientKind==='ssr').length,1);
+        assert.equal(rejected.relations.filter(r=>r.rule==='R7 data'&&r.via?.startsWith('finite-table')).length,0);
+        assert.deepEqual(rejected.columnUseLedger,JSON.parse(JSON.stringify(rejected.columnUseLedger)));
+      }
+      const rejected=buildSyntheticCatalog({...competing,[route]:consume,'lib/provider.ts':provider});
+      assert.equal(rejected.columnUseLedger.observations.filter(r=>r.clientKind==='admin').length,0);
+      assert.equal(rejected.columnUseLedger.observations.filter(r=>r.clientKind==='ssr').length,1);
+    }
     const obj=buildSyntheticCatalog({...testFiles,[route]:consume,'lib/provider.ts':provider});
     assert.equal(obj.columnUseLedger.observationCount,1);
     const o=obj.columnUseLedger.observations[0];assert.equal(o.origin,'proven-object-parameter-call');assert.equal(o.callEvidence[0].objectProvider.path,'lib/provider.ts');
