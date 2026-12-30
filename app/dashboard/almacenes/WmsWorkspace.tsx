@@ -1015,7 +1015,11 @@ export default function WmsWorkspace({
                                     <button
                                       type="button"
                                       className={screenButton.secondary}
-                                      disabled={!data.canEdit || busy}
+                                      disabled={!data.canEdit || busy || (loadPolicy.require_state_control_on_load && !hu.state_controlled_at)}
+                                      aria-describedby={`wms-label-control-${hu.id}`}
+                                      title={loadPolicy.require_state_control_on_load && !hu.state_controlled_at
+                                        ? "Requiere superar el control de estado previo (WMS_CONTROL_PENDING)"
+                                        : "Emitir etiqueta"}
                                       onClick={() =>
                                         void runAction("LABEL", {
                                           hu_id: hu.id,
@@ -1030,6 +1034,13 @@ export default function WmsWorkspace({
                                     >
                                       Emitir Etiqueta (LABEL)
                                     </button>
+                                    <small id={`wms-label-control-${hu.id}`}>
+                                      {loadPolicy.require_state_control_on_load
+                                        ? hu.state_controlled_at
+                                          ? "Control de estado obligatorio superado."
+                                          : "Supera el control de estado antes de emitir la etiqueta."
+                                        : "Control de estado opcional para emitir la etiqueta."}
+                                    </small>
                                   </div>
                                 )}
 

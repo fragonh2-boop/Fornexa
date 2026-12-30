@@ -24,6 +24,13 @@ export const memorandumCommitCoverage = 691;
 export const memorandumPending: MemorandumPending[] = [
   {
     area: "Funcional",
+    title: "Almacenes — control de estado antes de emitir la etiqueta",
+    summary: "Candidatura para que Carga y Expedición deshabilite la emisión de etiqueta cuando la política exige control físico y este sigue pendiente, mostrando la regla junto al botón. Conserva el control opcional y las acciones y mediciones existentes. Alinea la pantalla con el rechazo WMS_CONTROL_PENDING ya establecido en el servidor; no modifica API, SQL, permisos ni datos. Pendiente de CI; la verificación funcional autenticada en producción sigue pendiente.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
+    area: "Funcional",
     title: "Muelles — validar regla y dirección antes de guardar",
     summary: "Candidatura para informar de reglas ausentes, desactivadas, de otro almacén o incompatibles con la dirección antes del envío de una cita, incluida la acción por teclado. Conserva reglas BOTH, dirección coincidente, validaciones de horario y conflicto y controles de servidor existentes. Sin cambios en API, permisos, datos ni esquema; pendiente de CI.",
     priority: "Ahora",
