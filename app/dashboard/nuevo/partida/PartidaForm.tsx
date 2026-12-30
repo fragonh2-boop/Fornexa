@@ -348,22 +348,33 @@ export default function PartidaForm({ customers, addresses, services, readOnly =
   }
 
   return <form ref={formRef} className={styles.form} onSubmit={submit}>
-    <section className={styles.card}><div className={styles.cardHeader}><div><p>CLIENTE Y SERVICIO</p><h2>Datos del pedido</h2></div><span>Datos verificados</span></div><div className={styles.grid}>
+    <div className={styles.mesaHeader}>
+      <div><strong>ÓRDENES / MESA OPERATIVA</strong><span>{customer?.name || "Cliente pendiente"} · {serviceCode || "Servicio pendiente"}{requestedDate ? ` · ${requestedDate}` : ""}</span></div>
+      <span>{saving ? "Guardando…" : readOnly ? "Solo lectura" : "Datos de trabajo"}</span>
+    </div>
+    <div className={styles.mesaContainer}>
+    <div className={styles.mesa}>
+      <div className={styles.mesaPrimary}>
+    <section className={styles.card}><div className={styles.cardHeader}><div><p>01 · CLIENTE Y SERVICIO</p><h2>Datos del pedido</h2></div></div><div className={`${styles.grid} ${styles.customerGrid}`}>
       <label>Customer ID maestro<input autoFocus name="customerCode" value={customerCode} onChange={event => changeCustomer(event.target.value.toUpperCase())} list="canonical-customers" required placeholder="CLI-000146" /></label><datalist id="canonical-customers">{customers.map(item => <option key={item.code} value={item.code}>{item.name}</option>)}</datalist>
       <label>Cliente<input value={customer?.name ?? ""} readOnly placeholder="Se completa desde el maestro" /></label><label>Referencia cliente<input value={reference} onChange={event => setReference(event.target.value)} /></label>
       <label>Servicio<select required value={serviceCode} className={!serviceCode ? styles.placeholderControl : ""} onChange={event => setServiceCode(event.target.value)}><option value="" disabled>Seleccionar</option>{effectiveServices.map(item => <option key={item.code} value={item.code}>{item.name === item.code ? item.name : `${item.name} · ${item.code}`}</option>)}</select></label><label>Fecha prevista<input type="date" value={requestedDate} onChange={event => setRequestedDate(event.target.value)} /></label>
       <div className={styles.field}><label htmlFor="partida-adr-profile">Perfil ADR</label><input id="partida-adr-profile" value={customer ? ({ NEVER: "Nunca", SOMETIMES: "A veces", ALWAYS: "Siempre" }[customer.adrFrequency]) : ""} readOnly placeholder="Selecciona primero el cliente" />{customer ? <Link className={styles.fieldHelp} href={`${basePath}/registros/clientes/${encodeURIComponent(customer.code)}#control-adr`}>{customer.preferredClasses.length ? `Clases habituales: ${customer.preferredClasses.join(", ")} · Configurar` : "Sin clases habituales configuradas · Configurar"}</Link> : <span className={styles.fieldHelpPlaceholder}>Selecciona un cliente para consultar su configuración</span>}</div>
     </div></section>
 
-    <section className={styles.card}><div className={styles.cardHeader}><div><p>RUTA</p><h2>Recogida y entrega</h2></div></div><div className={styles.grid}>
+    <section className={styles.card}><div className={styles.cardHeader}><div><p>02 · RUTA</p><h2>Recogida y entrega</h2></div></div><div className={`${styles.grid} ${styles.routeGrid}`}>
+      <div className={styles.routeBlock}><strong>RECOGIDA · Origen físico</strong>
       <label>Punto de recogida<select value={pickupAddressId} required disabled={!customer} className={!pickupAddressId ? styles.placeholderControl : ""} onChange={event => setPickupAddressId(event.target.value)}><option value="" disabled>Seleccionar</option>{pickupOptions.map(item => <option key={item.id} value={item.id}>{item.code} · {item.name} · {item.city}</option>)}<option value={NEW_ADDRESS_OPTION}>+ Nueva dirección de recogida</option></select></label>
-      <label>Punto de entrega<select value={deliveryAddressId} required disabled={!customer} className={!deliveryAddressId ? styles.placeholderControl : ""} onChange={event => setDeliveryAddressId(event.target.value)}><option value="" disabled>Seleccionar</option>{deliveryOptions.map(item => <option key={item.id} value={item.id}>{item.code} · {item.name} · {item.city}</option>)}<option value={NEW_ADDRESS_OPTION}>+ Nueva dirección de entrega</option></select></label>
       {pickupIsNew ? <AdHocAddressFields use="pickup" draft={pickupDraft} customerName={customer?.name ?? ""} onChange={patch => setPickupDraft(current => ({ ...current, ...patch }))} /> : <label>Dirección recogida<input value={pickup ? `${pickup.address} · ${pickup.postalCode} ${pickup.city} · ${pickup.countryCode}` : ""} readOnly /></label>}
+      </div>
+      <div className={styles.routeBlock}><strong>ENTREGA · Destino físico</strong>
+      <label>Punto de entrega<select value={deliveryAddressId} required disabled={!customer} className={!deliveryAddressId ? styles.placeholderControl : ""} onChange={event => setDeliveryAddressId(event.target.value)}><option value="" disabled>Seleccionar</option>{deliveryOptions.map(item => <option key={item.id} value={item.id}>{item.code} · {item.name} · {item.city}</option>)}<option value={NEW_ADDRESS_OPTION}>+ Nueva dirección de entrega</option></select></label>
       {deliveryIsNew ? <AdHocAddressFields use="delivery" draft={deliveryDraft} customerName={customer?.name ?? ""} onChange={patch => setDeliveryDraft(current => ({ ...current, ...patch }))} /> : <label>Dirección entrega<input value={delivery ? `${delivery.address} · ${delivery.postalCode} ${delivery.city} · ${delivery.countryCode}` : ""} readOnly /></label>}
+      </div>
       {customer && (!pickupOptions.length || !deliveryOptions.length) && <Link className={styles.routeHelp} href={`${basePath}/registros/clientes/${encodeURIComponent(customer.code)}#direcciones`}>Este cliente aún no tiene direcciones operativas en el maestro. Puedes escribir una nueva con «+ Nueva dirección» o ir al maestro de direcciones</Link>}
     </div></section>
 
-    <section className={styles.card}><div className={styles.cardHeader}><div><p>MERCANCÍA</p><h2>Magnitudes generales</h2></div></div><div className={styles.grid}>
+    <section className={styles.card}><div className={styles.cardHeader}><div><p>03 · MERCANCÍA</p><h2>Magnitudes generales</h2></div></div><div className={`${styles.grid} ${styles.goodsGrid}`}>
       <label className={styles.wide}>Artículo maestro (opcional)<input list="partida-product-catalog" disabled={!customer} value={lines[0]?.sku ?? ""} onChange={event => lines[0] && changeSku(lines[0].key, event.target.value.toUpperCase())} onBlur={() => lines[0] && lookupArticle(lines[0])} placeholder={customer ? "SKU del catálogo del cliente" : "Selecciona primero el cliente"} />{productCatalogState === "loading" && <span className={styles.fieldHelpPlaceholder}>Cargando artículos activos…</span>}{productCatalogState === "error" && <span className={styles.fieldHelpPlaceholder}>No se pudo cargar el selector; puedes escribir un SKU para comprobarlo.</span>}<datalist id="partida-product-catalog">{productOptions.map(item => <option key={item.id} value={item.sku}>{item.name}{item.description ? ` · ${item.description}` : ""}</option>)}</datalist></label>
       <label>Bultos totales<input type="number" min="1" step="1" value={packages} onChange={event => setPackages(event.target.value.replace(/\D/g, ""))} required /></label><label>Peso total (kg)<input inputMode="decimal" value={weight} onChange={event => setWeight(event.target.value.replace(/[^0-9.,]/g, ""))} required placeholder="0,00" /></label>
       <label>Volumen (m³)<input inputMode="decimal" value={volume} onChange={event => setVolume(event.target.value.replace(/[^0-9.,]/g, ""))} placeholder="0,00" /></label><label>Metros lineales<input inputMode="decimal" value={linearMeters} onChange={event => setLinearMeters(event.target.value.replace(/[^0-9.,]/g, ""))} placeholder="0,00" /></label>
@@ -372,7 +383,7 @@ export default function PartidaForm({ customers, addresses, services, readOnly =
       {lines.some(line => line.manualClassificationReview) && <p className={styles.wide + " " + styles.warning} role="status">Cambió el cliente o el SKU. Revisa las clasificaciones ADR introducidas manualmente antes de guardar.</p>}
     </div></section>
 
-    <section className={styles.card}><div className={styles.cardHeader}><div><p>CLASIFICACIÓN</p><h2>Mercancías peligrosas</h2></div><span>{adrWarnings.length ? `${adrWarnings.length} avisos` : "Sin avisos"}</span></div>
+    <section className={styles.card}><div className={styles.cardHeader}><div><p>04 · CLASIFICACIÓN</p><h2>Mercancías peligrosas</h2></div><span>{adrWarnings.length ? `${adrWarnings.length} avisos` : "Sin avisos"}</span></div>
       <div className={styles.adrChoice}><button type="button" className={adrDeclaration === "NO" ? styles.selected : ""} onClick={() => setAdrDeclaration("NO")}>No contiene ADR</button><button type="button" className={adrDeclaration === "YES" ? styles.selected : ""} onClick={() => setAdrDeclaration("YES")}>Sí contiene ADR</button></div>
       {customer?.adrFrequency === "ALWAYS" && <p className={styles.hint}>Este cliente declara envíos ADR habitualmente. Puedes cambiar la decisión si este pedido es una excepción.</p>}
       {customer?.adrFrequency === "SOMETIMES" && adrDeclaration === "UNANSWERED" && <p className={styles.warning}>Este cliente requiere decidir expresamente si el pedido contiene ADR.</p>}
@@ -390,10 +401,24 @@ export default function PartidaForm({ customers, addresses, services, readOnly =
       {adrWarnings.length > 0 && <div className={styles.warningList}><strong>Revisión ADR</strong>{adrWarnings.map((warning, index) => <p key={`${warning.code}-${index}`}>{warning.message}</p>)}<small>Se guardarán como advertencias auditadas. La política del cliente decide si bloquean.</small></div>}
     </section>
 
-    <section className={styles.card}>
+      </div>
+      <aside className={styles.mesaInspector} aria-label="Resumen y referencias de la orden">
+        <details className={styles.inspectorCard} open>
+          <summary>Resumen operativo</summary>
+          <dl className={styles.mesaSummary}>
+            <div><dt>Bultos</dt><dd>{packages || "—"}</dd></div>
+            <div><dt>Peso (kg)</dt><dd>{weight || "—"}</dd></div>
+            <div><dt>Volumen (m³)</dt><dd>{volume || "—"}</dd></div>
+            <div><dt>Metros lineales</dt><dd>{linearMeters || "—"}</dd></div>
+          </dl>
+        </details>
+        <p className={styles.inspectorNotice} role="status">ADR: {adrDeclaration === "YES" ? "Sí" : adrDeclaration === "NO" ? "No" : "Pendiente"} · {adrWarnings.length} aviso(s)</p>
+        <details className={styles.inspectorCard}>
+          <summary>Referencias de archivos ({fileReferences.length})</summary>
+          <section className={styles.card}>
       <div className={styles.cardHeader}>
         <div>
-          <p>DOCUMENTACIÓN</p>
+          <p>05 · DOCUMENTACIÓN</p>
           <h2>Referencias de archivos</h2>
         </div>
         <span>{fileReferences.length} archivo(s) seleccionados</span>
@@ -434,10 +459,15 @@ export default function PartidaForm({ customers, addresses, services, readOnly =
         </div>
       </div>
     </section>
+        </details>
+        <p className={styles.inspectorNotice}>Los archivos seleccionados son referencias temporales; no se suben ni se adjuntan al guardar.</p>
+      </aside>
+    </div>
+    </div>
 
     {searchLine && <div className={styles.modalBackdrop} role="presentation" onMouseDown={() => setSearchLine(null)}><section className={styles.modal} role="dialog" aria-modal="true" aria-label="Buscar clasificación ADR" onMouseDown={event => event.stopPropagation()}><div className={styles.modalHeader}><div><p>MAESTRO OFICIAL</p><h2>Clasificar mercancía</h2></div><button type="button" onClick={() => setSearchLine(null)}>Cerrar</button></div><div className={styles.searchRow}><input autoFocus value={hazmatQuery} onChange={event => setHazmatQuery(event.target.value)} onKeyDown={event => event.key === "Enter" && (event.preventDefault(), searchHazmat())} placeholder="Número ONU o designación oficial" /><button type="button" onClick={searchHazmat} disabled={searching}>{searching ? "Buscando…" : "Buscar"}</button></div>{hazmatResults.length ? <div className={styles.results}>{hazmatResults.map(entry => <button type="button" key={entry.id} onClick={() => chooseHazmat(entry)}><strong>UN {entry.un_number}</strong><span>{entry.proper_shipping_name_es}</span><small>Clase {entry.class_code}{entry.packing_group ? ` · GE ${entry.packing_group}` : ""} · {entry.edition?.code}</small></button>)}</div> : <p className={styles.empty}>Busca sobre ediciones ADR activadas por un administrador. Si no hay resultados, el pedido puede conservarse con advertencia para revisión.</p>}</section></div>}
 
-    {message && <p className={styles.message}>{message}</p>}
+    {message && <p className={styles.message} role="status">{message}</p>}
     {fileReferences.length > 0 && <p className={styles.warning} role="status">Guardar la orden no guarda los {fileReferences.length} archivo(s) seleccionados. Guardar y nueva elimina esta selección temporal.</p>}
     <div className={styles.saveBar}><Link href={`${basePath}/partidas`}>Volver a Órdenes</Link><div className={styles.saveActions}><button type="submit" name="saveMode" value="new" className={styles.secondary} disabled={saving || readOnly}>Guardar y nueva</button><button ref={keepRef} type="submit" name="saveMode" value="keep" disabled={saving || readOnly}>Guardar y mantener <kbd>F4</kbd></button><button ref={exitRef} type="submit" name="saveMode" value="exit" disabled={saving || readOnly}>Guardar y salir <kbd>F2</kbd></button></div></div>
   </form>;

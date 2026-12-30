@@ -24,6 +24,13 @@ export const memorandumCommitCoverage = 691;
 export const memorandumPending: MemorandumPending[] = [
   {
     area: "Funcional",
+    title: "Órdenes — nueva mesa operativa continua de alta",
+    summary: "Candidatura de Nueva orden con superficie única, cabecera operativa, secciones numeradas y recogida/entrega agrupadas. Conserva campos, F2/F4/nueva, validaciones, permisos y payload; resumen físico y referencias temporales sin afirmar costes ni adjuntos persistidos. Listado y detalle sin cambios. Pendiente de CI y aceptación visual adaptativa.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
+    area: "Funcional",
     title: "Control Tower — incidencias registradas de viajes y muelles",
     summary: "Candidatura de consulta de paradas en INCIDENT y citas NO_SHOW en la ventana del día de Madrid, con enlace a viaje o módulo Muelles, tenant verificado, lecturas limitadas y estados independientes de vacío, parcial o indisponible. No modifica datos, permisos, API ni reglas de negocio; no calcula SLA ni severidad. Pendiente de CI y prueba visual autenticada.",
     priority: "Ahora",
