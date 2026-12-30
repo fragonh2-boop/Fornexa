@@ -24,6 +24,13 @@ export const memorandumCommitCoverage = 691;
 export const memorandumPending: MemorandumPending[] = [
   {
     area: "Funcional",
+    title: "Rejilla común — distinguir filtros sin resultados de ausencia de registros",
+    summary: "Candidatura para mantener el mensaje propio de la vista únicamente cuando no hay filas de origen y mostrar un mensaje de filtros sin resultados si existen filas pero ninguna coincide. Conserva búsqueda, filtros, orden, exportación, navegación y preferencias; sin cambios de cargadores, API ni datos. Pendiente de CI y prueba visual autenticada.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
+    area: "Funcional",
     title: "Control Tower — coherencia de los indicadores operativos",
     summary: "Candidatura para excluir expedientes cancelados del indicador de activos, de acuerdo con el criterio ya existente en Control Tower, y denominar Documentos CMR al contador de todos los documentos sin confundirlo con una emisión efectiva. No cambia consultas, permisos, datos ni estados de negocio. Pendiente de CI y prueba visual autenticada.",
     priority: "Ahora",
