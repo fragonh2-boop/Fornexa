@@ -24,6 +24,13 @@ export const memorandumCommitCoverage = 691;
 export const memorandumPending: MemorandumPending[] = [
   {
     area: "Funcional",
+    title: "CMR — actualización del documento sin respuestas solapadas",
+    summary: "Candidatura para serializar las lecturas periódicas del detalle y descartar respuestas de una vista cerrada o de un contexto anterior. Una respuesta antigua no puede volver a mostrar datos después de una denegación posterior; el intervalo nominal de quince segundos se conserva, omitiendo los ciclos aún ocupados. No modifica la autorización del servidor, los datos, el QR ni las reglas documentales. Pendiente de CI y prueba visual autenticada.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
+    area: "Funcional",
     title: "Partidas — distinguir fallo del catálogo al editar servicios",
     summary: "Candidatura para detener la edición antes de escribir o auditar si falla la consulta del catálogo por código o nombre. Mantiene la prioridad de búsqueda, el fallback al nombre cuando no hay coincidencias y el comportamiento actual de servicios sin correspondencia y selección múltiple. No modifica reglas de negocio, permisos, API de alta ni datos. Pendiente de CI y prueba funcional autenticada.",
     priority: "Ahora",
