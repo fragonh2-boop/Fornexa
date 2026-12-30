@@ -264,6 +264,7 @@ jobs:
       - name: Compare navigation contracts against the verified PR base
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           MERGE: ${{ github.sha }}
           GIT_NO_LAZY_FETCH: '1'
         run: |
@@ -587,6 +588,67 @@ jobs:
           }
           lines.push('- Informativo: navegación QR/PWA, datos/SQL/HTTP y dependencias de pruebas; no certifica cobertura total ni fallos en ejecución.');
           console.log(lines.join('\n'));
+          function aceReceipt({base,merge,head,tree,parents,toolsTree,node,typescript,pnpm,catalog,comparison,rc,readCommitMeta}) {
+            const fail=()=>{throw new Error('receipt-unavailable');};
+            const sha=x=>typeof x==='string'&&/^[0-9a-f]{40}$/.test(x);
+            const hash=x=>typeof x==='string'&&/^[0-9a-f]{64}$/.test(x);
+            const version=x=>typeof x==='string'&&x.length<=40&&/^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(x);
+            const int=x=>Number.isSafeInteger(x)&&x>=0;
+            if(![base,merge,head,tree,toolsTree,...parents].every(sha)||parents.length!==2||parents[0]!==base||parents[1]!==head||
+              ![node,typescript,pnpm].every(version)||!['0','2'].includes(rc))fail();
+            const c=catalog.json,m=comparison.json;
+            if(c?.formatVersion!==8||c.sha!==merge||c.tree!==tree||m?.formatVersion!==8||m.baseSha!==base||m.headSha!==merge||m.sha!==merge||
+              m.budget!==65536||!['comparable','incomparable'].includes(m.contractComparison?.status))fail();
+            const files=[catalog,comparison];
+            if(!files.every(f=>int(f.bytes)&&f.bytes>0&&hash(f.sha256))||catalog.bytes>64*1024*1024||comparison.bytes>4*1024*1024)fail();
+            const inputs=readCommitMeta();
+            if(!inputs||!['tools','lock','package','workflow'].every(k=>hash(inputs[k])))fail();
+            const receipt={version:1,scope:'ace-static-exact-byte-receipt',coverageComplete:false,databaseState:'not-verified',
+              commit:merge,tree,parents:[base,head],runtime:{node,typescript,pnpm},toolsTree,
+              inputSha256:{tools:inputs.tools,lock:inputs.lock,package:inputs.package,workflow:inputs.workflow},
+              catalog:{sha256:catalog.sha256,bytes:catalog.bytes},comparison:{sha256:comparison.sha256,bytes:comparison.bytes,exitCode:Number(rc),
+                navigationStatus:m.contractComparison.status,budget:65536}};
+            const out=JSON.stringify(receipt);
+            if(out.length>2048)fail();
+            return out;
+          }
+          try {
+            const {createHash}=require('node:crypto');
+            const {execFileSync}=require('node:child_process');
+            const git=(args)=>execFileSync('git',args,{stdio:['ignore','pipe','pipe'],maxBuffer:8*1024*1024});
+            const digest=b=>createHash('sha256').update(b).digest('hex');
+            const readFile=(p,max)=>{
+              const stat=fs.lstatSync(p);
+              if(!stat.isFile()||stat.size<=0||stat.size>max)throw new Error('receipt-unavailable');
+              const buf=fs.readFileSync(p);
+              if(buf.length!==stat.size)throw new Error('receipt-unavailable');
+              return {json:JSON.parse(buf.toString('utf8')),bytes:buf.length,sha256:digest(buf)};
+            };
+            if(git(['rev-parse','HEAD']).toString('utf8').trim()!==merge)throw new Error('receipt-unavailable');
+            const tree=git(['rev-parse',merge+'^{tree}']).toString('utf8').trim();
+            const parents=git(['show','-s','--format=%P',merge]).toString('utf8').trim().split(' ');
+            const toolsTree=git(['rev-parse',merge+':tools/ace']).toString('utf8').trim();
+            const head=process.env.HEAD_SHA;
+            const readCommitMeta=()=>{
+              const hashFile=p=>{
+                const committed=git(['show',merge+':'+p]);
+                const present=fs.readFileSync(p);
+                if(!present.equals(committed))throw new Error('receipt-unavailable');
+                return digest(committed);
+              };
+              const paths=git(['ls-tree','-r','--name-only','-z',merge,'--','tools/ace']).toString('utf8').split('\0').filter(Boolean).sort();
+              if(paths.length>64||!paths.includes('tools/ace/context-catalog.mjs')||!paths.includes('tools/ace/context-change.mjs')||
+                !paths.every(p=>/^tools\/ace\/[a-z0-9-]+\.mjs$/.test(p)))throw new Error('receipt-unavailable');
+              return {tools:digest(JSON.stringify(paths.map(p=>[p,hashFile(p)]))),
+                lock:hashFile('pnpm-lock.yaml'),package:hashFile('package.json'),workflow:hashFile('.github/workflows/ace-v8-informational.yml')};
+            };
+            const receipt=aceReceipt({base,merge,head,tree,parents,toolsTree,node:process.version,typescript:require('typescript/package.json').version,
+              pnpm:execFileSync('pnpm',['--version'],{stdio:['ignore','pipe','pipe'],maxBuffer:1024}).toString('utf8').trim(),
+              catalog:readFile(process.env.RUNNER_TEMP+'/ace-v8-catalog.json',64*1024*1024),comparison:readFile(path,4*1024*1024),rc,readCommitMeta});
+            process.stderr.write('ACE exact byte receipt: '+receipt+'\n');
+          } catch {
+            process.stderr.write('::warning::ACE exact byte receipt unavailable.\n');
+          }
           JS
           then
             unavailable 'invalid-comparison-output'
