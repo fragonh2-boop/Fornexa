@@ -105,11 +105,16 @@ export default function OrderEditorWorkspace({
   const requestedDateAvailable = !initialOrder.requestedDateUnavailable &&
     (initialOrder.requestedDate !== undefined || simulation || basePath === "/demo");
   
+  // UUID is the global primary key in real orders; demo IDs are a separate namespace.
+  // Deliberately do not read or migrate legacy code-keyed references.
+  const attachmentScope = simulation || basePath === "/demo" ? "demo" : "dashboard";
+  const attachmentStorageKey = `fornexa_order_attachments_v2:${attachmentScope}:${initialOrder.id}`;
   const [attachments, setAttachments] = useState<OrderAttachment[]>(() => {
+    if (readOnly) return [];
     if (initialOrder.attachments && initialOrder.attachments.length) return initialOrder.attachments;
     if (typeof window !== "undefined") {
       try {
-        const saved = localStorage.getItem(`fornexa_order_attachments_${initialOrder.code}`);
+        const saved = localStorage.getItem(attachmentStorageKey);
         if (saved) {
           const parsed = JSON.parse(saved);
           if (Array.isArray(parsed)) return parsed;
@@ -143,14 +148,14 @@ export default function OrderEditorWorkspace({
     };
   }, []);
 
-  // Save attachments to localStorage
+  // Local references never enter read-only sessions or the legacy code-keyed cache.
   useEffect(() => {
-    if (typeof window !== "undefined") {
+    if (!readOnly && typeof window !== "undefined") {
       try {
-        localStorage.setItem(`fornexa_order_attachments_${order.code}`, JSON.stringify(attachments));
+        localStorage.setItem(attachmentStorageKey, JSON.stringify(attachments));
       } catch {}
     }
-  }, [attachments, order.code]);
+  }, [attachments, attachmentStorageKey, readOnly]);
 
   const serviceOptions = useMemo(() => {
     const defaultList = comboConfig.options.map(o => o.value);
@@ -172,6 +177,7 @@ export default function OrderEditorWorkspace({
   }, [statusComboConfig.options, order.status]);
 
   function handleFileUpload(e: React.ChangeEvent<HTMLInputElement>) {
+    if (readOnly) return;
     const files = e.target.files;
     if (!files || files.length === 0) return;
 
@@ -193,12 +199,14 @@ export default function OrderEditorWorkspace({
   }
 
   function removeAttachment(id: string) {
+    if (readOnly) return;
     setAttachments(prev => prev.filter(a => a.id !== id));
     setBannerType("success");
     setBanner("Archivo adjunto eliminado de la orden.");
   }
 
   async function handleRelaunch() {
+    if (readOnly) return;
     setSaving(true);
     setBanner(null);
     const nowIso = new Date().toISOString();
@@ -307,7 +315,8 @@ export default function OrderEditorWorkspace({
         localStorage.setItem(`fornexa_order_${order.code}`, JSON.stringify({
           ...order,
           ...updatedData,
-          attachments,
+          // References belong only to the scoped attachment key above.
+          attachments: undefined,
         }));
       } catch {}
     }
@@ -567,10 +576,10 @@ export default function OrderEditorWorkspace({
               </Link>
             </div>
             <p style={{ fontSize: "12px", color: "#637083", margin: "0 0 14px", lineHeight: "1.4" }}>
-              Nota: Los archivos adjuntos se registran como referencias locales en esta estación de trabajo (sin sincronización con la nube). Para almacenamiento centralizado empresarial, configure el conector Cloud en Integraciones.
+              Nota: Los archivos adjuntos se registran como referencias locales en esta estación de trabajo (sin sincronización con la nube). Seleccionar un conector en Integraciones no sube ni sincroniza estos archivos.
             </p>
 
-            <div
+            {readOnly ? <p>Las referencias locales no están disponibles en modo solo lectura.</p> : <div
               className={styles.attachmentDropzone}
               role="button"
               tabIndex={0}
@@ -595,9 +604,9 @@ export default function OrderEditorWorkspace({
               <p className={styles.dropzoneSubtitle}>
                 Albaranes, facturas, órdenes de carga, fotos de mercancía o documentación técnica
               </p>
-            </div>
+            </div>}
 
-            {attachments.length > 0 && (
+            {!readOnly && attachments.length > 0 && (
               <div className={styles.attachmentList}>
                 {attachments.map(att => (
                   <div key={att.id} className={styles.attachmentItem}>
