@@ -54,7 +54,7 @@ export default function ControlTowerView({ data, illustrative = false, basePath 
               <div className={`${styles.row} ${styles.head}`}><span>ID</span><span>Ruta</span><span>Partidas</span><span>Estado</span><span>Previsión</span></div>
               {data.shipments.length === 0 && <p className={styles.itemState}>Sin expediciones registradas.</p>}
               {data.shipments.map(([id, route, count, status, eta, tone]) => (
-                <Link href={illustrative ? href(`/registros/expediciones/${id}`) : href("/expediciones")} prefetch={prefetch} className={styles.row} key={id}>
+                <Link href={illustrative ? href(`/registros/expediciones/${id}`) : basePath === "/dashboard" ? href(`/expediciones/${encodeURIComponent(id)}`) : href("/expediciones")} prefetch={prefetch} className={styles.row} key={id}>
                   <strong>{id}</strong><span>{route}</span><span>{count}</span><span className={`${styles.status} ${styles[tone]}`}>{status}</span><span>{eta}</span>
                 </Link>
               ))}
