@@ -31,6 +31,13 @@ export const memorandumPending: MemorandumPending[] = [
   },
   {
     area: "Funcional",
+    title: "Partidas — referencias locales aisladas en el detalle",
+    summary: "Candidatura para separar referencias locales por identidad de pedido y entorno real/demo, en vez de por código comercial, y no cargar ni modificar referencias en modo solo lectura. Las antiguas referencias ambiguas no se migran ni se borran. Sin subida de bytes, SQL, datos ni permisos nuevos; pendiente de CI y prueba visual autenticada.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
+    area: "Funcional",
     title: "CMR — actualización del documento sin respuestas solapadas",
     summary: "Candidatura para serializar las lecturas periódicas del detalle y descartar respuestas de una vista cerrada o de un contexto anterior. Una respuesta antigua no puede volver a mostrar datos después de una denegación posterior; el intervalo nominal de quince segundos se conserva, omitiendo los ciclos aún ocupados. No modifica la autorización del servidor, los datos, el QR ni las reglas documentales. Pendiente de CI y prueba visual autenticada.",
     priority: "Ahora",

@@ -3,7 +3,10 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 const form = readFileSync(new URL("../app/dashboard/nuevo/partida/PartidaForm.tsx", import.meta.url), "utf8");
-const doc = form.slice(form.indexOf("<p>DOCUMENTACIÓN</p>"), form.indexOf("{searchLine &&"));
+const docStart = form.indexOf("<h2>Referencias de archivos</h2>");
+const docEnd = form.indexOf("{searchLine &&", docStart);
+assert.ok(docStart >= 0 && docEnd > docStart, "Bloque de referencias de archivos no localizado");
+const doc = form.slice(docStart, docEnd);
 const payload = form.slice(form.indexOf("  function payload()"), form.indexOf("  async function submit("));
 const submit = form.slice(form.indexOf("  async function submit("), form.indexOf("  return <form"));
 
