@@ -155,20 +155,37 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: duplicate ? "La partida ya tiene un expediente." : "No se pudo crear el expediente." }, { status: duplicate ? 409 : 500 });
   }
 
-  const { error: orderUpdateError } = await supabase
+  const { data: updatedOrder, error: orderUpdateError } = await supabase
     .from("orders")
     .update({ status: "PLANNED", updated_at: new Date().toISOString() })
     .eq("id", order.id)
-    .eq("tenant_id", tenantId);
+    .eq("tenant_id", tenantId)
+    .eq("status", order.status)
+    .select("id,status")
+    .maybeSingle();
 
-  if (orderUpdateError) {
-    console.error("Expeditions POST order status update", orderUpdateError);
-    const { error: rollbackError } = await supabase
+  if (!orderUpdateError && updatedOrder && (updatedOrder.id !== order.id || updatedOrder.status !== "PLANNED")) {
+    console.error("Expeditions POST unexpected order update result");
+    return NextResponse.json({ error: "No se pudo confirmar el resultado de la planificación. Compruebe el estado de la partida y el expediente antes de reintentar." }, { status: 500 });
+  }
+
+  if (orderUpdateError || !updatedOrder) {
+    const conflict = !orderUpdateError && !updatedOrder;
+    if (!conflict) console.error("Expeditions POST order status update", orderUpdateError);
+    const { data: removedExpedition, error: rollbackError } = await supabase
       .from("expeditions")
       .delete()
       .eq("id", expedition.id)
-      .eq("tenant_id", tenantId);
-    if (rollbackError) console.error("Expeditions POST compensation failed", rollbackError);
+      .eq("tenant_id", tenantId)
+      .select("id")
+      .maybeSingle();
+    if (rollbackError || removedExpedition?.id !== expedition.id) {
+      console.error("Expeditions POST compensation failed", rollbackError ?? "No matching expedition deletion confirmed");
+      return NextResponse.json({ error: "No se pudo completar la planificación ni confirmar la retirada del expediente. Compruebe su estado antes de reintentar." }, { status: 500 });
+    }
+    if (conflict) {
+      return NextResponse.json({ error: "La partida cambió durante la planificación. Revise su estado antes de reintentar." }, { status: 409 });
+    }
     return NextResponse.json({ error: "No se pudo completar la planificación de la partida." }, { status: 500 });
   }
 
