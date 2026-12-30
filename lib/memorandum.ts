@@ -24,6 +24,13 @@ export const memorandumCommitCoverage = 691;
 export const memorandumPending: MemorandumPending[] = [
   {
     area: "Funcional",
+    title: "CMR — actualización del documento sin respuestas solapadas",
+    summary: "Candidatura para serializar las lecturas periódicas del detalle y descartar respuestas de una vista cerrada o de un contexto anterior. Una respuesta antigua no puede volver a mostrar datos después de una denegación posterior; el intervalo nominal de quince segundos se conserva, omitiendo los ciclos aún ocupados. No modifica la autorización del servidor, los datos, el QR ni las reglas documentales. Pendiente de CI y prueba visual autenticada.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
+    area: "Funcional",
     title: "Partidas — conservar fecha prevista al editar una orden",
     summary: "Candidatura para recuperar la fecha de recogida en detalle según el día UTC del contrato existente y omitirla del guardado si no cambia. Conserva el valor almacenado incluso si incluye hora; el cambio o borrado deliberado mantiene el contrato vigente. Una fecha no interpretable no se puede editar, y los errores conservan el borrador. Sin cambios de API, base de datos ni reglas comerciales; pendiente de CI y prueba funcional autenticada.",
     priority: "Ahora",
