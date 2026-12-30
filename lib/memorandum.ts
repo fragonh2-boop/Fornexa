@@ -31,6 +31,13 @@ export const memorandumPending: MemorandumPending[] = [
   },
   {
     area: "Funcional",
+    title: "Muelles — validar regla y dirección antes de guardar",
+    summary: "Candidatura para informar de reglas ausentes, desactivadas, de otro almacén o incompatibles con la dirección antes del envío de una cita, incluida la acción por teclado. Conserva reglas BOTH, dirección coincidente, validaciones de horario y conflicto y controles de servidor existentes. Sin cambios en API, permisos, datos ni esquema; pendiente de CI.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
+    area: "Funcional",
     title: "Partidas — distinguir fallo del catálogo al editar servicios",
     summary: "Candidatura para detener la edición antes de escribir o auditar si falla la consulta del catálogo por código o nombre. Mantiene la prioridad de búsqueda, el fallback al nombre cuando no hay coincidencias y el comportamiento actual de servicios sin correspondencia y selección múltiple. No modifica reglas de negocio, permisos, API de alta ni datos. Pendiente de CI y prueba funcional autenticada.",
     priority: "Ahora",
