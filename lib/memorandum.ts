@@ -24,6 +24,13 @@ export const memorandumCommitCoverage = 691;
 export const memorandumPending: MemorandumPending[] = [
   {
     area: "Funcional",
+    title: "Partidas — conservar fecha prevista al editar una orden",
+    summary: "Candidatura para recuperar la fecha de recogida en detalle según el día UTC del contrato existente y omitirla del guardado si no cambia. Conserva el valor almacenado incluso si incluye hora; el cambio o borrado deliberado mantiene el contrato vigente. Una fecha no interpretable no se puede editar, y los errores conservan el borrador. Sin cambios de API, base de datos ni reglas comerciales; pendiente de CI y prueba funcional autenticada.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
+    area: "Funcional",
     title: "Partidas — distinguir fallo del catálogo al editar servicios",
     summary: "Candidatura para detener la edición antes de escribir o auditar si falla la consulta del catálogo por código o nombre. Mantiene la prioridad de búsqueda, el fallback al nombre cuando no hay coincidencias y el comportamiento actual de servicios sin correspondencia y selección múltiple. No modifica reglas de negocio, permisos, API de alta ni datos. Pendiente de CI y prueba funcional autenticada.",
     priority: "Ahora",

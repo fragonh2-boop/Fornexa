@@ -48,5 +48,5 @@ export default async function DemoOrderDetailPage({ params }: { params: Promise<
     createdAt: demoItem?.createdAt ?? "2026-10-07T08:00:00Z",
   };
 
-  return <OrderEditorWorkspace order={orderData} basePath="/demo" simulation />;
+  return <OrderEditorWorkspace key={orderData.id} order={orderData} basePath="/demo" simulation />;
 }
