@@ -26,6 +26,7 @@ export type OrderDetailData = {
   reference?: string;
   service?: string;
   requestedDate?: string;
+  requestedDateUnavailable?: boolean;
   origin?: {
     code?: string;
     name?: string;
@@ -100,6 +101,9 @@ export default function OrderEditorWorkspace({
   const [linearMeters, setLinearMeters] = useState(String(initialOrder.linearMeters ?? ""));
   const [goodsDescription, setGoodsDescription] = useState(initialOrder.goodsDescription ?? "");
   const [requestedDate, setRequestedDate] = useState(initialOrder.requestedDate ?? "");
+  const [savedRequestedDate, setSavedRequestedDate] = useState(initialOrder.requestedDate ?? "");
+  const requestedDateAvailable = !initialOrder.requestedDateUnavailable &&
+    (initialOrder.requestedDate !== undefined || simulation || basePath === "/demo");
   
   const [attachments, setAttachments] = useState<OrderAttachment[]>(() => {
     if (initialOrder.attachments && initialOrder.attachments.length) return initialOrder.attachments;
@@ -242,6 +246,7 @@ export default function OrderEditorWorkspace({
 
   async function handleSave(e?: React.FormEvent) {
     if (e) e.preventDefault();
+    if (readOnly || saving) return;
     setSaving(true);
     setBanner(null);
 
@@ -249,6 +254,8 @@ export default function OrderEditorWorkspace({
     const primaryService = comboConfig.selectionMode === "multi" ? (selectedServices[0] || service) : service;
     const finalServiceDisplay = comboConfig.selectionMode === "multi" ? selectedServices.join(", ") : service;
 
+    const submittedRequestedDate = requestedDate;
+    const requestedDateChanged = requestedDateAvailable && submittedRequestedDate !== savedRequestedDate;
     const updatedData: Partial<OrderDetailData> = {
       reference,
       service: finalServiceDisplay,
@@ -258,7 +265,7 @@ export default function OrderEditorWorkspace({
       volume,
       linearMeters,
       goodsDescription,
-      requestedDate,
+      ...(requestedDateChanged ? { requestedDate: submittedRequestedDate } : {}),
       updatedAt: nowIso,
     };
 
@@ -293,6 +300,7 @@ export default function OrderEditorWorkspace({
     }
 
     setOrder(prev => ({ ...prev, ...updatedData }));
+    if (requestedDateChanged) setSavedRequestedDate(submittedRequestedDate);
 
     if (typeof window !== "undefined") {
       try {
@@ -438,12 +446,14 @@ export default function OrderEditorWorkspace({
               </label>
 
               <label>
-                Fecha prevista de operación
+                Fecha prevista de recogida (UTC)
                 <input
                   type="date"
-                  value={requestedDate}
+                  value={requestedDateAvailable ? requestedDate : ""}
+                  disabled={!requestedDateAvailable || readOnly || saving}
                   onChange={e => setRequestedDate(e.target.value)}
                 />
+                {!requestedDateAvailable && <small role="status">No se pudo interpretar la fecha almacenada. Se conservará al guardar otros cambios.</small>}
               </label>
               <label>
                 Expediente asociado

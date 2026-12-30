@@ -2,6 +2,7 @@ import { notFound, redirect } from "next/navigation";
 import OrderEditorWorkspace, { type OrderDetailData } from "@/app/components/OrderEditorWorkspace";
 import { getAuthenticatedOrReviewContext } from "@/lib/auth-context";
 import { createSupabaseAdmin } from "@/lib/supabase-admin";
+import { projectRequestedPickupDate } from "@/lib/requested-pickup-date";
 
 const STATUS_LABELS: Record<string, string> = {
   DRAFT: "Borrador",
@@ -33,6 +34,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
       id,
       code,
       customer_reference,
+      requested_pickup_start,
       packages,
       gross_weight,
       volume,
@@ -67,6 +69,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
     customer: (order.customer as any)?.trade_name ?? (order.customer as any)?.legal_name ?? "—",
     customerCode: (order.customer as any)?.code ?? "—",
     reference: order.customer_reference ?? "",
+    ...projectRequestedPickupDate(order.requested_pickup_start),
     service: (order.service as any)?.name ?? "Grupaje",
     packages: order.packages ?? "",
     grossWeight: order.gross_weight ?? "",
@@ -94,5 +97,5 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
     createdAt: order.created_at,
   };
 
-  return <OrderEditorWorkspace order={orderData} readOnly={Boolean(auth.isReview)} />;
+  return <OrderEditorWorkspace key={orderData.id} order={orderData} readOnly={Boolean(auth.isReview)} />;
 }
