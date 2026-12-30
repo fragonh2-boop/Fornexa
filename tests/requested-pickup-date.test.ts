@@ -151,7 +151,7 @@ test("fecha desconocida no se puede borrar por error; input bloqueado y aviso ex
   assert.equal(f.ctx.bannerType, "success");
 });
 test("nuevo ID remonta editor en detalle real y demo, con baseline independiente", async () => {
-  assert.match(page, /<OrderEditorWorkspace key=\{orderData.id\}/);
+  assert.match(page, /<OrderEditorWorkspace key=\{`\$\{orderData.id\}:\$\{Boolean\(auth.isReview\)\}`\}/);
   assert.match(demoPage, /<OrderEditorWorkspace key=\{orderData.id\}/);
   const first = fixture(detail(postDate("2026-01-05"), "A"));
   first.ctx.requestedDate = "2026-01-06";

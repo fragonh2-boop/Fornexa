@@ -97,5 +97,5 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
     createdAt: order.created_at,
   };
 
-  return <OrderEditorWorkspace key={orderData.id} order={orderData} readOnly={Boolean(auth.isReview)} />;
+  return <OrderEditorWorkspace key={`${orderData.id}:${Boolean(auth.isReview)}`} order={orderData} readOnly={Boolean(auth.isReview)} />;
 }
