@@ -13,6 +13,7 @@ export type AvailableOrder = {
   service: string;
   goods: string;
   adr: string;
+  requestedPickup?: { requestedDate: string; requestedDateUnavailable: boolean };
 };
 
 export default function ExpeditionForm({ orders, readOnly = false, simulation = false, basePath = "/dashboard" }: {
@@ -26,6 +27,10 @@ export default function ExpeditionForm({ orders, readOnly = false, simulation = 
   const [message, setMessage] = useState("");
   const [saving, setSaving] = useState(false);
   const current = useMemo(() => orders.find(order => order.code === selected), [orders, selected]);
+
+  const requestedPickupLabel = !current ? "—" :
+    !current.requestedPickup || current.requestedPickup.requestedDateUnavailable ? "No disponible" :
+    current.requestedPickup.requestedDate || "Sin fecha solicitada";
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -81,9 +86,10 @@ export default function ExpeditionForm({ orders, readOnly = false, simulation = 
         <label>Partida<input value={current?.code ?? "—"} readOnly /></label>
         <label>Ruta<input value={current?.route ?? "—"} readOnly /></label>
         <label>Servicio<input value={current?.service ?? "—"} readOnly /></label>
+        <label>Recogida solicitada (Partida)<input value={requestedPickupLabel} readOnly /></label>
         <label>Fecha de salida<input type="date" value={plannedDeparture} onChange={event => setPlannedDeparture(event.target.value)} /></label>
       </div>
-      <p className={styles.note}>Cliente, servicio, origen y destino se heredan de la Partida. No se pueden cambiar aquí para evitar divergencias entre pedido y expediente.</p>
+      <p className={styles.note}>Cliente, servicio, origen y destino se heredan de la Partida. No se pueden cambiar aquí para evitar divergencias entre pedido y expediente. La recogida solicitada es informativa; la fecha de salida se planifica de forma independiente.</p>
     </section>
 
     {message && <p className={styles.message} role="status">{message}</p>}

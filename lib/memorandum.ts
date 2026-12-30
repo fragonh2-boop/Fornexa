@@ -24,6 +24,13 @@ export const memorandumCommitCoverage = 691;
 export const memorandumPending: MemorandumPending[] = [
   {
     area: "Funcional",
+    title: "Expediciones — visibilidad de la recogida solicitada",
+    summary: "Candidatura para mostrar en la planificación del nuevo expediente el día UTC solicitado en la partida seleccionada, distinguiendo ausencia conocida y fecha no disponible. Es una referencia de solo lectura y no rellena ni modifica la fecha de salida; sin cambios de API, SQL, datos ni demo. Pendiente de CI y prueba visual autenticada.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
+    area: "Funcional",
     title: "Partidas — referencias locales aisladas en el detalle",
     summary: "Candidatura para separar referencias locales por identidad de pedido y entorno real/demo, en vez de por código comercial, y no cargar ni modificar referencias en modo solo lectura. Las antiguas referencias ambiguas no se migran ni se borran. Sin subida de bytes, SQL, datos ni permisos nuevos; pendiente de CI y prueba visual autenticada.",
     priority: "Ahora",
