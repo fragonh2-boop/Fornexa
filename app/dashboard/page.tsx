@@ -2,6 +2,7 @@ import ControlTowerView, { type ControlTowerOverview } from "../components/Contr
 import { getAuthenticatedOrReviewContext } from "@/lib/auth-context";
 import { isDemoDataAllowed } from "@/lib/demo-mode";
 import { createSupabaseAdmin } from "@/lib/supabase-admin";
+import { loadControlTowerIncidents } from "@/lib/control-tower-incidents";
 
 export const dynamic = "force-dynamic";
 
@@ -99,5 +100,5 @@ async function getRealOverview(): Promise<Overview> {
 
 export default async function DashboardPage(){
 const demo = isDemoDataAllowed();
-const data = demo ? DEMO : await getRealOverview();
-return <ControlTowerView data={data} illustrative={demo} />}
+const [data, incidents] = demo ? [DEMO, null] as const : await Promise.all([getRealOverview(), loadControlTowerIncidents()]);
+return <ControlTowerView data={data} illustrative={demo} incidents={incidents} />}

@@ -2,6 +2,8 @@ import Link from "next/link";
 import { dashboardHref, type DashboardBasePath } from "./DashboardNavigation";
 import { MetricGrid, ScreenHeader, screenButton } from "./ScreenChrome";
 import styles from "../dashboard/dashboard.module.css";
+import ControlTowerIncidentsPanel from "./ControlTowerIncidentsPanel";
+import type { ControlTowerIncidents } from "../../lib/control-tower-incidents";
 
 export type ControlTowerOverview = {
   metrics: string[][];
@@ -12,10 +14,11 @@ export type ControlTowerOverview = {
 };
 
 /** Pure presentation: the production loader and demo fixtures share this JSX. */
-export default function ControlTowerView({ data, illustrative = false, basePath = "/dashboard" }: {
+export default function ControlTowerView({ data, illustrative = false, basePath = "/dashboard", incidents = null }: {
   data: ControlTowerOverview;
   illustrative?: boolean;
   basePath?: DashboardBasePath;
+  incidents?: ControlTowerIncidents | null;
 }) {
   const href = (suffix = "") => dashboardHref(basePath, suffix);
   const prefetch = basePath === "/demo" ? false : undefined;
@@ -30,6 +33,7 @@ export default function ControlTowerView({ data, illustrative = false, basePath 
         {data.readError && <p role="alert" className={styles.itemState}>No se han podido leer los datos operativos. Las cifras no están disponibles en este momento.</p>}
         <MetricGrid items={data.metrics.map(([value, label, note]) => ({ label, value, note }))} />
         <section className={styles.operationsGrid}>
+          {!illustrative && basePath === "/dashboard" && <ControlTowerIncidentsPanel data={incidents} />}
           <article className={styles.panel}>
             <div className={styles.panelTitle}>
               <div><p className={styles.eyebrow}>MIS PEDIDOS</p><h2>Últimas partidas</h2></div>

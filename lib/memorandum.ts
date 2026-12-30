@@ -24,6 +24,13 @@ export const memorandumCommitCoverage = 691;
 export const memorandumPending: MemorandumPending[] = [
   {
     area: "Funcional",
+    title: "Control Tower — incidencias registradas de viajes y muelles",
+    summary: "Candidatura de consulta de paradas en INCIDENT y citas NO_SHOW en la ventana del día de Madrid, con enlace a viaje o módulo Muelles, tenant verificado, lecturas limitadas y estados independientes de vacío, parcial o indisponible. No modifica datos, permisos, API ni reglas de negocio; no calcula SLA ni severidad. Pendiente de CI y prueba visual autenticada.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
+    area: "Funcional",
     title: "Rejilla común — distinguir filtros sin resultados de ausencia de registros",
     summary: "Candidatura para mantener el mensaje propio de la vista únicamente cuando no hay filas de origen y mostrar un mensaje de filtros sin resultados si existen filas pero ninguna coincide. Conserva búsqueda, filtros, orden, exportación, navegación y preferencias; sin cambios de cargadores, API ni datos. Pendiente de CI y prueba visual autenticada.",
     priority: "Ahora",
