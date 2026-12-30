@@ -80,7 +80,10 @@ export default function AppointmentEditor({
       current, warehouseId: wid, ruleId: rid, date: day, time,
       timezone: warehouseTimezone, defaultDuration: rule?.default_duration_minutes ?? 60,
     }));
-    if (!rule) validation = "Selecciona una regla activa.";
+    if (!rule || !rule.is_active || rule.warehouse_id !== wid)
+      validation = "Selecciona una regla activa de este almacén.";
+    else if (rule.direction !== "BOTH" && rule.direction !== direction)
+      validation = "La regla seleccionada no admite esta dirección. Selecciona una regla compatible.";
     else if (!isWithinOpeningHours(start, end, opening, holidays) && !override)
       validation = "La ventana está fuera del horario de servicio.";
     else if (
