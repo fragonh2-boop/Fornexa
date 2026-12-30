@@ -24,6 +24,13 @@ export const memorandumCommitCoverage = 691;
 export const memorandumPending: MemorandumPending[] = [
   {
     area: "Funcional",
+    title: "Rejilla común — distinguir filtros sin resultados de ausencia de registros",
+    summary: "Candidatura para mantener el mensaje propio de la vista únicamente cuando no hay filas de origen y mostrar un mensaje de filtros sin resultados si existen filas pero ninguna coincide. Conserva búsqueda, filtros, orden, exportación, navegación y preferencias; sin cambios de cargadores, API ni datos. Pendiente de CI y prueba visual autenticada.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
+    area: "Funcional",
     title: "Expediciones — visibilidad de la recogida solicitada",
     summary: "Candidatura para mostrar en la planificación del nuevo expediente el día UTC solicitado en la partida seleccionada, distinguiendo ausencia conocida y fecha no disponible. Es una referencia de solo lectura y no rellena ni modifica la fecha de salida; sin cambios de API, SQL, datos ni demo. Pendiente de CI y prueba visual autenticada.",
     priority: "Ahora",
