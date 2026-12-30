@@ -183,7 +183,7 @@ export default function DataGrid({ storageKey, columns, rows, rowHrefs, searchPl
           const cells = visibleColumns.map((column, columnIndex) => <div key={column.key} className={styles.cell}>{columnIndex === 0 ? <strong>{text(row[column.key]) || "—"}</strong> : text(row[column.key]) || "—"}</div>);
           return href ? <Link href={href} target={openLinksInNewTab ? "_blank" : undefined} rel={openLinksInNewTab ? "noopener noreferrer" : undefined} className={styles.row} key={`${index}-${text(row[columns[0]?.key])}`}>{cells}</Link> : <div className={styles.row} key={`${index}-${text(row[columns[0]?.key])}`}>{cells}</div>;
         })}
-        {!processed.length && <div className={styles.empty}>{emptyMessage}</div>}
+        {!processed.length && <div className={styles.empty}>{rows.length ? "No hay resultados con los filtros actuales." : emptyMessage}</div>}
       </div>
     </div>
   </div>;

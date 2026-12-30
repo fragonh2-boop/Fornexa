@@ -35,7 +35,7 @@ export default function ExpedicionesListView({ items, basePath = "/dashboard" }:
   }));
   const groupedAlbaranes = items.reduce((total, item) => total + item.albaranesCount, 0);
   const multiTrip = items.filter(item => item.viajesCount > 1).length;
-  const activos = items.filter(item => item.estado !== "Entregado" && item.estado !== "Cerrado").length;
+  const activos = items.filter(item => item.estado !== "Entregado" && item.estado !== "Cerrado" && item.estado !== "Cancelado").length;
 
   return <AppShell><div className={styles.page}>
     <ScreenHeader eyebrow="EXPEDIENTE LOGÍSTICO" title="Expedientes" description="Unidad operativa persistente: nace de un pedido y puede recorrer uno o varios viajes.">
@@ -62,6 +62,7 @@ export default function ExpedicionesListView({ items, basePath = "/dashboard" }:
           { key: "estado", label: "Estado" },
         ]}
         rows={rows}
+        rowHrefs={demo ? undefined : items.map(item => `/dashboard/expediciones/${encodeURIComponent(item.id)}`)}
         searchPlaceholder="Buscar por expediente, pedido, viaje, ruta, servicio o estado"
         emptyMessage="No hay expedientes todavía. Se crean automáticamente al consolidar albaranes de un pedido."
       />
