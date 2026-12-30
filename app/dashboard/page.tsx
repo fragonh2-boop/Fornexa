@@ -14,7 +14,7 @@ const trips = [["VJ-260041","2 expediciones","La Jonquera","En ruta"],["VJ-26004
 type Overview = ControlTowerOverview;
 
 const DEMO: Overview = { metrics, shipments, parts, trips };
-const METRIC_LABELS = ["Expediciones activas","Partidas abiertas","Viajes en curso","CMR emitidos"];
+const METRIC_LABELS = ["Expediciones activas","Partidas abiertas","Viajes en curso","Documentos CMR"];
 const EMPTY: Overview = { metrics: METRIC_LABELS.map(label => ["0", label, ""]), shipments: [], parts: [], trips: [] };
 // A read failure must never look like a real zero: show "—" and an explicit notice.
 const UNAVAILABLE: Overview = { metrics: METRIC_LABELS.map(label => ["—", label, ""]), shipments: [], parts: [], trips: [], readError: true };
@@ -82,7 +82,7 @@ async function readRealOverview(): Promise<Overview> {
       [String(activeExpeditions.count ?? 0), "Expediciones activas", ""],
       [String(openOrders.count ?? 0), "Partidas abiertas", ""],
       [String(runningTrips.count ?? 0), "Viajes en curso", ""],
-      [String(cmrs.count ?? 0), "CMR emitidos", ""],
+      [String(cmrs.count ?? 0), "Documentos CMR", ""],
     ],
     shipments, parts, trips,
   };

@@ -24,6 +24,13 @@ export const memorandumCommitCoverage = 691;
 export const memorandumPending: MemorandumPending[] = [
   {
     area: "Funcional",
+    title: "Control Tower — coherencia de los indicadores operativos",
+    summary: "Candidatura para excluir expedientes cancelados del indicador de activos, de acuerdo con el criterio ya existente en Control Tower, y denominar Documentos CMR al contador de todos los documentos sin confundirlo con una emisión efectiva. No cambia consultas, permisos, datos ni estados de negocio. Pendiente de CI y prueba visual autenticada.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
+    area: "Funcional",
     title: "Expediciones — visibilidad de la recogida solicitada",
     summary: "Candidatura para mostrar en la planificación del nuevo expediente el día UTC solicitado en la partida seleccionada, distinguiendo ausencia conocida y fecha no disponible. Es una referencia de solo lectura y no rellena ni modifica la fecha de salida; sin cambios de API, SQL, datos ni demo. Pendiente de CI y prueba visual autenticada.",
     priority: "Ahora",
