@@ -24,6 +24,13 @@ export const memorandumCommitCoverage = 691;
 export const memorandumPending: MemorandumPending[] = [
   {
     area: "Funcional",
+    title: "Expediciones — visibilidad de la recogida solicitada",
+    summary: "Candidatura para mostrar en la planificación del nuevo expediente el día UTC solicitado en la partida seleccionada, distinguiendo ausencia conocida y fecha no disponible. Es una referencia de solo lectura y no rellena ni modifica la fecha de salida; sin cambios de API, SQL, datos ni demo. Pendiente de CI y prueba visual autenticada.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
+    area: "Funcional",
     title: "Expediciones — proteger el estado de la partida al planificar",
     summary: "Candidatura para actualizar la partida solo si conserva el estado leído, y confirmar el expediente únicamente tras comprobar la fila actualizada. Si no coincide el estado o falla el guardado, intenta retirar exclusivamente el expediente creado y comprueba la compensación; si no puede confirmarse o el resultado es inesperado, informa de la incertidumbre antes de reintentar. Conserva las reglas de estado y permisos existentes; no garantiza atomicidad ni modifica SQL o datos. Pendiente de CI y prueba funcional autenticada.",
     priority: "Ahora",

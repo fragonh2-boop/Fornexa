@@ -1,6 +1,7 @@
 import { redirect } from "next/navigation";
 import { getAuthenticatedOrReviewContext } from "@/lib/auth-context";
 import { createSupabaseAdmin } from "@/lib/supabase-admin";
+import { projectRequestedPickupDate } from "@/lib/requested-pickup-date";
 import type { AvailableOrder } from "./ExpeditionForm";
 import NewExpeditionView from "./NewExpeditionView";
 
@@ -24,7 +25,7 @@ export default async function NewExpeditionPage() {
   const { data, error } = await supabase
     .from("orders")
     .select(`
-      code,status,packages,gross_weight,volume,adr,
+      code,status,packages,gross_weight,volume,adr,requested_pickup_start,
       customer:parties!orders_customer_id_fkey(code,trade_name,legal_name),
       pickup:party_addresses!orders_pickup_address_id_fkey(city,code),
       delivery:party_addresses!orders_delivery_address_id_fkey(city,code),
@@ -51,6 +52,7 @@ export default async function NewExpeditionPage() {
         order.volume != null ? `${Number(order.volume).toLocaleString("es-ES")} m³` : null,
       ].filter(Boolean).join(" · ") || "—",
       adr: adrLabel(order.adr),
+      requestedPickup: projectRequestedPickupDate(order.requested_pickup_start),
     }));
 
   return <NewExpeditionView orders={orders} readOnly={Boolean(auth.isReview)} />;
