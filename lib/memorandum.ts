@@ -24,6 +24,13 @@ export const memorandumCommitCoverage = 691;
 export const memorandumPending: MemorandumPending[] = [
   {
     area: "Funcional",
+    title: "Órdenes — nueva mesa operativa continua de alta",
+    summary: "Candidatura de Nueva orden con superficie única, cabecera operativa, secciones numeradas y recogida/entrega agrupadas. Conserva campos, F2/F4/nueva, validaciones, permisos y payload; resumen físico y referencias temporales sin afirmar costes ni adjuntos persistidos. Listado y detalle sin cambios. Pendiente de CI y aceptación visual adaptativa.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
+    area: "Funcional",
     title: "CMR — actualización del documento sin respuestas solapadas",
     summary: "Candidatura para serializar las lecturas periódicas del detalle y descartar respuestas de una vista cerrada o de un contexto anterior. Una respuesta antigua no puede volver a mostrar datos después de una denegación posterior; el intervalo nominal de quince segundos se conserva, omitiendo los ciclos aún ocupados. No modifica la autorización del servidor, los datos, el QR ni las reglas documentales. Pendiente de CI y prueba visual autenticada.",
     priority: "Ahora",
