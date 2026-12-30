@@ -97,3 +97,32 @@ test("Pantalla usa las filas verificadas y muestra las reglas antes de confirmar
   assert.match(workspace, /loadPolicy\.require_state_control_on_load && !hu\.state_controlled_at/);
   assert.match(workspace, /Escanea la etiqueta exacta antes de cargar/);
 });
+
+test("Carga: emitir etiqueta refleja el control previo que exige el servidor", () => {
+  const workspace = readFileSync(new URL("../app/dashboard/almacenes/WmsWorkspace.tsx", import.meta.url), "utf8");
+  const actionIndex = workspace.indexOf('void runAction("LABEL"');
+  assert.ok(actionIndex > 0);
+  const labelButton = workspace.slice(workspace.lastIndexOf("<button", actionIndex), actionIndex);
+  const disabledExpression = labelButton.match(/disabled=\{([^}]+)\}/)?.[1];
+  assert.ok(disabledExpression, "Debe existir condición disabled para emitir etiqueta");
+  // Exercise the real rendered button expression rather than duplicating its condition.
+  const isDisabled = new Function("data", "busy", "loadPolicy", "hu", "return (" + disabledExpression + ");");
+  const required = resolveEffectiveWmsPolicy(policies, "A", "owner", null, null, asOf);
+  const optional = resolveEffectiveWmsPolicy(policies, "A", null, null, null, asOf);
+  assert.equal(isDisabled({ canEdit: true }, false, required, { state_controlled_at: null }), true, "el servidor rechaza la etiqueta sin control obligatorio");
+  assert.equal(isDisabled({ canEdit: true }, false, required, { state_controlled_at: "2026-12-26T08:00:00Z" }), false);
+  assert.equal(isDisabled({ canEdit: true }, false, optional, { state_controlled_at: null }), false);
+  assert.equal(isDisabled({ canEdit: false }, false, optional, { state_controlled_at: null }), true);
+  assert.equal(isDisabled({ canEdit: true }, true, optional, { state_controlled_at: null }), true);
+  for (const migration of ["20261019120000_wms_c3_server_load_controls.sql", "20261208120000_wms_e2_replenishment_atomic.sql"]) {
+    const sql = readFileSync(new URL("../supabase/migrations/" + migration, import.meta.url), "utf8");
+    const labelBranch = sql.match(/elsif p_action = 'LABEL' then([\s\S]*?)elsif p_action = 'LOAD' then/)?.[1];
+    assert.ok(labelBranch);
+    assert.match(labelBranch, /fornexa_wms_effective_policy\(p_tenant, v_hu\.warehouse_id, v_hu\.owner_party_id, null\)/);
+    assert.match(labelBranch, /fornexa_wms_policy_bool\(v_policy, 'require_state_control_on_load', true\)[\s\S]*?v_hu\.state_controlled_at is null[\s\S]*?raise exception 'WMS_CONTROL_PENDING'/);
+  }
+  assert.match(labelButton, /aria-describedby=\{`wms-label-control-\$\{hu\.id\}`\}/);
+  const labelSection = workspace.slice(actionIndex, workspace.indexOf("{hu.label_issued_at &&", actionIndex));
+  assert.match(labelSection, /<small id=\{`wms-label-control-\$\{hu\.id\}`\}>/);
+  assert.match(labelSection, /Supera el control de estado antes de emitir la etiqueta/);
+});
