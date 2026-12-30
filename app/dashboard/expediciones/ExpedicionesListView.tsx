@@ -62,6 +62,7 @@ export default function ExpedicionesListView({ items, basePath = "/dashboard" }:
           { key: "estado", label: "Estado" },
         ]}
         rows={rows}
+        rowHrefs={demo ? undefined : items.map(item => `/dashboard/expediciones/${encodeURIComponent(item.id)}`)}
         searchPlaceholder="Buscar por expediente, pedido, viaje, ruta, servicio o estado"
         emptyMessage="No hay expedientes todavía. Se crean automáticamente al consolidar albaranes de un pedido."
       />
