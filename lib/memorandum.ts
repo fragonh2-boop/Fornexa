@@ -24,6 +24,13 @@ export const memorandumCommitCoverage = 691;
 export const memorandumPending: MemorandumPending[] = [
   {
     area: "Funcional",
+    title: "Control Tower — incidencias registradas de viajes y muelles",
+    summary: "Candidatura de consulta de paradas en INCIDENT y citas NO_SHOW en la ventana del día de Madrid, con enlace a viaje o módulo Muelles, tenant verificado, lecturas limitadas y estados independientes de vacío, parcial o indisponible. No modifica datos, permisos, API ni reglas de negocio; no calcula SLA ni severidad. Pendiente de CI y prueba visual autenticada.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
+    area: "Funcional",
     title: "Expediciones — ficha real de consulta",
     summary: "Candidatura de primera fase: ficha por código con estado, fechas previstas, y pedido verificado dentro del mismo tenant. Enlaces desde listado y Control Tower reales; demo sin cambios. No modifica datos, permisos ni API; albaranes, viajes y CMR pendientes. Pendiente de CI y prueba visual autenticada.",
     priority: "Ahora",
