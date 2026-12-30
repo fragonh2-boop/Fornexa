@@ -24,6 +24,13 @@ export const memorandumCommitCoverage = 691;
 export const memorandumPending: MemorandumPending[] = [
   {
     area: "Funcional",
+    title: "Órdenes — mesa operativa compacta de alta",
+    summary: "Candidatura de Nueva orden con agrupación compacta de los campos existentes, resumen físico plegable y referencias temporales con aviso visible. Conserva F2/F4, guardar y nueva, validaciones, permisos y payload; no incorpora roles, importes, búsqueda avanzada ni persistencia documental. Listado y detalle sin cambios. Pendiente de CI y revisión visual adaptativa.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
+    area: "Funcional",
     title: "Almacenes — control de estado antes de emitir la etiqueta",
     summary: "Candidatura para que Carga y Expedición deshabilite la emisión de etiqueta cuando la política exige control físico y este sigue pendiente, mostrando la regla junto al botón. Conserva el control opcional y las acciones y mediciones existentes. Alinea la pantalla con el rechazo WMS_CONTROL_PENDING ya establecido en el servidor; no modifica API, SQL, permisos ni datos. Pendiente de CI; la verificación funcional autenticada en producción sigue pendiente.",
     priority: "Ahora",
