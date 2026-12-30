@@ -31,6 +31,13 @@ export const memorandumPending: MemorandumPending[] = [
   },
   {
     area: "Funcional",
+    title: "Expediciones — ficha real de consulta",
+    summary: "Candidatura de primera fase: ficha por código con estado, fechas previstas, y pedido verificado dentro del mismo tenant. Enlaces desde listado y Control Tower reales; demo sin cambios. No modifica datos, permisos ni API; albaranes, viajes y CMR pendientes. Pendiente de CI y prueba visual autenticada.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
+    area: "Funcional",
     title: "Rejilla común — distinguir filtros sin resultados de ausencia de registros",
     summary: "Candidatura para mantener el mensaje propio de la vista únicamente cuando no hay filas de origen y mostrar un mensaje de filtros sin resultados si existen filas pero ninguna coincide. Conserva búsqueda, filtros, orden, exportación, navegación y preferencias; sin cambios de cargadores, API ni datos. Pendiente de CI y prueba visual autenticada.",
     priority: "Ahora",
