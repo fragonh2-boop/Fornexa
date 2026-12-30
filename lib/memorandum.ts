@@ -24,6 +24,13 @@ export const memorandumCommitCoverage = 691;
 export const memorandumPending: MemorandumPending[] = [
   {
     area: "Funcional",
+    title: "Partidas — conservar fecha prevista al editar una orden",
+    summary: "Candidatura para recuperar la fecha de recogida en detalle según el día UTC del contrato existente y omitirla del guardado si no cambia. Conserva el valor almacenado incluso si incluye hora; el cambio o borrado deliberado mantiene el contrato vigente. Una fecha no interpretable no se puede editar, y los errores conservan el borrador. Sin cambios de API, base de datos ni reglas comerciales; pendiente de CI y prueba funcional autenticada.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
+    area: "Funcional",
     title: "Almacenes — control de estado antes de emitir la etiqueta",
     summary: "Candidatura para que Carga y Expedición deshabilite la emisión de etiqueta cuando la política exige control físico y este sigue pendiente, mostrando la regla junto al botón. Conserva el control opcional y las acciones y mediciones existentes. Alinea la pantalla con el rechazo WMS_CONTROL_PENDING ya establecido en el servidor; no modifica API, SQL, permisos ni datos. Pendiente de CI; la verificación funcional autenticada en producción sigue pendiente.",
     priority: "Ahora",
