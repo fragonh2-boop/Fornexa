@@ -24,6 +24,13 @@ export const memorandumCommitCoverage = 691;
 export const memorandumPending: MemorandumPending[] = [
   {
     area: "Funcional",
+    title: "CMR — emisión documental atómica",
+    summary: "Candidatura de transacción única para documento, partes, mercancías, referencias, cláusulas, expediciones, paradas y evento. Revalida tenant y referencias operativas; conserva numeración y acceso actuales. Solo reintenta colisión confirmada de número; no elimina ni reintenta una respuesta incierta. Pendiente de PostgreSQL aislado, CI y aceptación autenticada; sin migración aplicada.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
+    area: "Funcional",
     title: "Órdenes — contraste y ancho de nuevas direcciones",
     summary: "Candidatura limitada a contraste de campos activos y ayudas, y apilado de la fila de nueva dirección cuando el ancho del contenedor principal es insuficiente. Conserva el diseño A2 validado, la estructura de recogida/entrega, los campos y su orden; sin cambios de lógica, datos ni permisos. Pendiente de CI y prueba visual.",
     priority: "Ahora",

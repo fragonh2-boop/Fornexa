@@ -221,103 +221,96 @@ export async function POST(request: NextRequest) {
     },
   };
 
-  let document: { id: string; status: string; issued_at: string } | null = null;
+  // Prepare all rows before making the sole transactional write.
+  const partyRows = [
+    { role: "sender", sequence: 1, customer_id: input.customerIds?.[0] || null, legal_name: input.expedidor!.trim(), address: input.carga!.trim(), metadata: {} },
+    { role: "consignee", sequence: 1, legal_name: input.destinatario!.trim(), address: input.entrega!.trim(), metadata: {} },
+    { role: "carrier", sequence: 1, legal_name: input.transportista!.trim(), metadata: { vehicleRegistration: input.matricula?.trim() || null, trailerRegistration: input.remolque?.trim() || null } },
+    ...successiveCarriers.map(carrier => ({ role: "successive_carrier", sequence: carrier.sequence, legal_name: carrier.name, tax_id: carrier.taxId || null, address: carrier.address || null, country_code: carrier.country || null, metadata: {} })),
+  ];
+
+  const goodsRows = goodsLines.map(line => ({ sequence: line.sequence, marks_numbers: line.marks || null, packages: line.packages == null ? null : Math.max(0, Math.trunc(line.packages)), packaging_description: line.packaging || null, goods_description: line.description, statistical_number: line.statisticalNumber || null, gross_weight: line.weight, volume: line.volume, adr_declared: Boolean(line.adr.declared), un_number: line.adr.unNumber || null, adr_class: line.adr.class || null, labels: line.adr.labels || null, packing_group: line.adr.packingGroup || null, tunnel_code: line.adr.tunnelCode || null, adr_description: line.adr.description || null, metadata: {} }));
+
+  const attachmentRows = attachments.map(item => ({ sequence: item.sequence, document_type: item.type, title: item.title, external_reference: item.reference || null, metadata: {} }));
+
+  const clauses = [
+    senderInstructions && { clause_type: "sender_instruction", sequence: 1, text_value: senderInstructions, source: "web", metadata: {} },
+    carrierReservations && { clause_type: "carrier_reservation", sequence: 1, text_value: carrierReservations, source: "web", metadata: {} },
+    particularTerms && { clause_type: "particular_term", sequence: 1, text_value: particularTerms, source: "web", metadata: {} },
+  ].filter(Boolean);
+  const expeditionRows = expeditionRecords.map((expedition, index) => ({ expedition_id: expedition.id, sequence: index + 1, metadata: { code: expedition.code } }));
+
+  const transportStopRows: Omit<TransportStopInsert, "cmr_id">[] = tripRecord
+    ? canonicalTransportStops.map((stop, index) => ({
+        tenant_id: auth.tenantId,
+        trip_stop_id: stop.id,
+        sequence: index + 1,
+        stop_type: stop.stop_type === "PICKUP" ? "Recogida" : "Entrega",
+        company: stop.company_name,
+        address: stop.full_address,
+        window_start: stop.window_start,
+        window_end: stop.window_end,
+        contact_name: stop.contact_name,
+        contact_phone: stop.contact_phone,
+        operational_reference: stop.operational_reference,
+      }))
+    : [
+        { tenant_id: auth.tenantId, trip_stop_id: null, sequence: 1, stop_type: "Recogida", company: input.expedidor ?? null, address: stopDetails[0].fullAddress || input.carga || null, window_start: stopDetails[0].windowStart || null, window_end: stopDetails[0].windowEnd || null, contact_name: stopDetails[0].contactName || null, contact_phone: stopDetails[0].contactPhone || null, operational_reference: stopDetails[0].reference || null },
+        { tenant_id: auth.tenantId, trip_stop_id: null, sequence: 2, stop_type: "Entrega", company: input.destinatario ?? null, address: stopDetails[1].fullAddress || input.entrega || null, window_start: stopDetails[1].windowStart || null, window_end: stopDetails[1].windowEnd || null, contact_name: stopDetails[1].contactName || null, contact_phone: stopDetails[1].contactPhone || null, operational_reference: stopDetails[1].reference || null },
+      ];
+
+  const eventPayload = {
+      source: input.source || "expedicion",
+      actor: "FORNEXA Web",
+      schemaVersion: 3,
+      goodsLines: goodsLines.length,
+      attachments: attachments.length,
+      successiveCarriers: successiveCarriers.length,
+      expeditions: expeditionRecords.length,
+      transportStops: transportStopRows.length,
+      canonical: true,
+      canonicalExpeditionId: primaryExpedition?.id ?? null,
+      canonicalTripId: tripRecord?.id ?? null,
+  };
+
   let cmrNumber = "";
   for (let attempt = 0; attempt < 10; attempt += 1) {
     try { cmrNumber = await nextPersistedCmrNumber(supabase); }
     catch (error) { return failure(error); }
-    const { data, error } = await supabase.from("cmr_documents").insert({ ...documentPayload, cmr_number: cmrNumber }).select("id,status,issued_at").single();
-    if (!error && data) { document = data; break; }
-    if (!isCmrNumberCollision(error)) return failure(error);
+    // Only the RPC's explicitly identified parent-number collision is retryable.
+    // Unknown transport/response failures may have committed; never delete or retry them.
+    try {
+      const { data, error } = await supabase.rpc("fornexa_issue_cmr_atomic", {
+        p_tenant_id: auth.tenantId, p_actor_id: auth.userId,
+        p_document: { ...documentPayload, cmr_number: cmrNumber },
+        p_parties: partyRows, p_goods: goodsRows, p_attachments: attachmentRows,
+        p_clauses: clauses, p_expeditions: expeditionRows, p_stops: transportStopRows,
+        p_event: { ...eventPayload, cmrNumber },
+      }).single();
+      if (isCmrNumberCollision(error)) continue;
+      if (error?.code === "P0001" && error.message === "CMR_SCOPE_CHANGED") {
+        return NextResponse.json({ error: "Los datos operativos o permisos han cambiado. Revisa la información antes de emitir." }, { status: 409 });
+      }
+      if (error?.code === "P0001" && error.message === "CMR_TRANSACTION_REJECTED") {
+        return failure(error);
+      }
+      const document = data as { id: string; status: string; issued_at: string; stops: unknown[] } | null;
+      if (error || !document?.id || document.status !== "Emitido" || !document.issued_at || !Array.isArray(document.stops) || document.stops.length !== transportStopRows.length) {
+        return uncertainIssuance(error);
+      }
+      const stops = document.stops;
+      const origin = request.nextUrl.origin;
+      return NextResponse.json({ id: document.id, cmrNumber, cmrKey, status: document.status, issuedAt: document.issued_at, stops, expeditionIds: expeditionRecords.map(item => item.id), tripId: tripRecord?.id ?? null, detailUrl: `/dashboard/epod-cmr/${encodeURIComponent(cmrNumber)}`, qrUrl: `/api/cmr/${encodeURIComponent(cmrNumber)}/qr?key=${encodeURIComponent(cmrKey)}`, qrPayload: `${origin}/api/mobile/cmr/${encodeURIComponent(cmrKey)}` }, { status: 201, headers: { "Cache-Control": "no-store" } });
+    } catch (error) {
+      return uncertainIssuance(error);
+    }
   }
-  if (!document || !cmrNumber) return failure(new Error("No se pudo reservar un número CMR único."));
+  return failure(new Error("No se pudo reservar un número CMR único."));
+}
 
-  try {
-    const partyRows = [
-      { cmr_id: document.id, role: "sender", sequence: 1, customer_id: input.customerIds?.[0] || null, legal_name: input.expedidor!.trim(), address: input.carga!.trim(), metadata: {} },
-      { cmr_id: document.id, role: "consignee", sequence: 1, legal_name: input.destinatario!.trim(), address: input.entrega!.trim(), metadata: {} },
-      { cmr_id: document.id, role: "carrier", sequence: 1, legal_name: input.transportista!.trim(), metadata: { vehicleRegistration: input.matricula?.trim() || null, trailerRegistration: input.remolque?.trim() || null } },
-      ...successiveCarriers.map(carrier => ({ cmr_id: document!.id, role: "successive_carrier", sequence: carrier.sequence, legal_name: carrier.name, tax_id: carrier.taxId || null, address: carrier.address || null, country_code: carrier.country || null, metadata: {} })),
-    ];
-    const { error: partiesError } = await supabase.from("cmr_parties").insert(partyRows);
-    if (partiesError) throw partiesError;
-
-    if (goodsLines.length) {
-      const { error } = await supabase.from("cmr_goods_lines").insert(goodsLines.map(line => ({ cmr_id: document!.id, sequence: line.sequence, marks_numbers: line.marks || null, packages: line.packages == null ? null : Math.max(0, Math.trunc(line.packages)), packaging_description: line.packaging || null, goods_description: line.description, statistical_number: line.statisticalNumber || null, gross_weight: line.weight, volume: line.volume, adr_declared: Boolean(line.adr.declared), un_number: line.adr.unNumber || null, adr_class: line.adr.class || null, labels: line.adr.labels || null, packing_group: line.adr.packingGroup || null, tunnel_code: line.adr.tunnelCode || null, adr_description: line.adr.description || null, metadata: {} })));
-      if (error) throw error;
-    }
-
-    if (attachments.length) {
-      const { error } = await supabase.from("cmr_attachments").insert(attachments.map(item => ({ cmr_id: document!.id, sequence: item.sequence, document_type: item.type, title: item.title, external_reference: item.reference || null, metadata: {} })));
-      if (error) throw error;
-    }
-
-    const clauses = [
-      senderInstructions && { cmr_id: document.id, clause_type: "sender_instruction", sequence: 1, text_value: senderInstructions, source: "web", metadata: {} },
-      carrierReservations && { cmr_id: document.id, clause_type: "carrier_reservation", sequence: 1, text_value: carrierReservations, source: "web", metadata: {} },
-      particularTerms && { cmr_id: document.id, clause_type: "particular_term", sequence: 1, text_value: particularTerms, source: "web", metadata: {} },
-    ].filter(Boolean);
-    if (clauses.length) {
-      const { error } = await supabase.from("cmr_clauses").insert(clauses);
-      if (error) throw error;
-    }
-
-    if (expeditionRecords.length) {
-      const { error } = await supabase.from("cmr_expeditions").insert(expeditionRecords.map((expedition, index) => ({ cmr_id: document!.id, expedition_id: expedition.id, sequence: index + 1, metadata: { code: expedition.code } })));
-      if (error) throw error;
-    }
-
-    const transportStopRows: TransportStopInsert[] = tripRecord
-      ? canonicalTransportStops.map((stop, index) => ({
-          tenant_id: auth.tenantId,
-          cmr_id: document!.id,
-          trip_stop_id: stop.id,
-          sequence: index + 1,
-          stop_type: stop.stop_type === "PICKUP" ? "Recogida" : "Entrega",
-          company: stop.company_name,
-          address: stop.full_address,
-          window_start: stop.window_start,
-          window_end: stop.window_end,
-          contact_name: stop.contact_name,
-          contact_phone: stop.contact_phone,
-          operational_reference: stop.operational_reference,
-        }))
-      : [
-          { tenant_id: auth.tenantId, cmr_id: document.id, trip_stop_id: null, sequence: 1, stop_type: "Recogida", company: input.expedidor ?? null, address: stopDetails[0].fullAddress || input.carga || null, window_start: stopDetails[0].windowStart || null, window_end: stopDetails[0].windowEnd || null, contact_name: stopDetails[0].contactName || null, contact_phone: stopDetails[0].contactPhone || null, operational_reference: stopDetails[0].reference || null },
-          { tenant_id: auth.tenantId, cmr_id: document.id, trip_stop_id: null, sequence: 2, stop_type: "Entrega", company: input.destinatario ?? null, address: stopDetails[1].fullAddress || input.entrega || null, window_start: stopDetails[1].windowStart || null, window_end: stopDetails[1].windowEnd || null, contact_name: stopDetails[1].contactName || null, contact_phone: stopDetails[1].contactPhone || null, operational_reference: stopDetails[1].reference || null },
-        ];
-
-    const { data: stops, error: stopsError } = await supabase.from("transport_stops").insert(transportStopRows).select("*").order("sequence");
-    if (stopsError) throw stopsError;
-
-    const { error: eventError } = await supabase.from("transport_events").insert({
-      tenant_id: auth.tenantId,
-      actor_user_id: auth.userId,
-      cmr_id: document.id,
-      event_type: "cmr_issued",
-      payload: {
-        cmrNumber,
-        source: input.source || "expedicion",
-        actor: "FORNEXA Web",
-        schemaVersion: 3,
-        goodsLines: goodsLines.length,
-        attachments: attachments.length,
-        successiveCarriers: successiveCarriers.length,
-        expeditions: expeditionRecords.length,
-        transportStops: transportStopRows.length,
-        canonical: true,
-        canonicalExpeditionId: primaryExpedition?.id ?? null,
-        canonicalTripId: tripRecord?.id ?? null,
-      },
-    });
-    if (eventError) throw eventError;
-
-    const origin = request.nextUrl.origin;
-    return NextResponse.json({ id: document.id, cmrNumber, cmrKey, status: document.status, issuedAt: document.issued_at, stops, expeditionIds: expeditionRecords.map(item => item.id), tripId: tripRecord?.id ?? null, detailUrl: `/dashboard/epod-cmr/${encodeURIComponent(cmrNumber)}`, qrUrl: `/api/cmr/${encodeURIComponent(cmrNumber)}/qr?key=${encodeURIComponent(cmrKey)}`, qrPayload: `${origin}/api/mobile/cmr/${encodeURIComponent(cmrKey)}` }, { status: 201, headers: { "Cache-Control": "no-store" } });
-  } catch (error) {
-    await supabase.from("cmr_documents").delete().eq("id", document.id).eq("tenant_id", auth.tenantId);
-    return failure(error);
-  }
+function uncertainIssuance(error: unknown) {
+  console.error("CMR: resultado de emisión no confirmado", error ? "RPC error" : "RPC response missing");
+  return NextResponse.json({ error: "No se pudo confirmar la emisión del CMR. Revisa el listado antes de volver a emitir.", issuanceUncertain: true }, { status: 503, headers: { "Cache-Control": "no-store" } });
 }
 
 async function nextPersistedCmrNumber(supabase: ReturnType<typeof createSupabaseAdmin>) {
@@ -336,7 +329,7 @@ async function nextPersistedCmrNumber(supabase: ReturnType<typeof createSupabase
 
 function isCmrNumberCollision(error: unknown) {
   const value = error as { code?: string; details?: string; message?: string } | null;
-  return value?.code === "23505" && `${value.details ?? ""} ${value.message ?? ""}`.includes("cmr_number");
+  return value?.code === "P0001" && value.message === "CMR_NUMBER_COLLISION";
 }
 
 function normalizeExpeditionRefs(input: CmrInput) {

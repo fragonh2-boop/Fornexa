@@ -47,7 +47,22 @@ test("verified transport event producers remain server-side service-role routes"
   for (const path of transportEventProducers) {
     const source = readRepoFile(path);
     assert.match(source, /createSupabaseAdmin/);
-    assert.match(source, /from\(["']transport_events["']\)/);
+    if (path === "app/api/cmr/route.ts") {
+      const rpcSql = readRepoFile("supabase/migrations/20261231072000_cmr_atomic_issuance.sql");
+      assert.match(source, /const supabase = createSupabaseAdmin\(\);[\s\S]*await supabase\.rpc\("fornexa_issue_cmr_atomic",\s*\{/);
+      assert.match(source, /await getAuthenticatedContext\(\)/);
+      assert.match(source, /p_event:\s*\{\s*\.\.\.eventPayload,\s*cmrNumber\s*\}/);
+      assert.doesNotMatch(source, /from\(["'](?:transport_events|cmr_documents)["']\)[\s\S]{0,80}\.delete\(/);
+      assert.match(rpcSql, /^begin;[\s\S]*create or replace function public\.fornexa_issue_cmr_atomic\([\s\S]*language plpgsql\s+security invoker\s+set search_path = ''\s+as \$\$[\s\S]*\$\$;[\s\S]*commit;\s*$/i);
+      const functionBody = rpcSql.match(/as \$\$([\s\S]*?)\$\$;/i)?.[1];
+      assert.ok(functionBody);
+      assert.match(functionBody, /insert into public\.transport_events\s*\(tenant_id,actor_user_id,cmr_id,event_type,payload\)\s*values\s*\(p_tenant_id,p_actor_id,v_document_id,'cmr_issued',p_event\);/i);
+      assert.match(rpcSql, /revoke all on function public\.fornexa_issue_cmr_atomic\(uuid,uuid,jsonb,jsonb,jsonb,jsonb,jsonb,jsonb,jsonb,jsonb\) from public, anon, authenticated;/i);
+      assert.match(rpcSql, /grant execute on function public\.fornexa_issue_cmr_atomic\(uuid,uuid,jsonb,jsonb,jsonb,jsonb,jsonb,jsonb,jsonb,jsonb\) to service_role;/i);
+      assert.doesNotMatch(functionBody, /delete\s+from\s+public\.(?:transport_events|cmr_documents)\b/i);
+    } else {
+      assert.match(source, /from\(["']transport_events["']\)/);
+    }
     assert.match(migration, new RegExp(path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
   }
 });
