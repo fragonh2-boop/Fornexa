@@ -23,7 +23,7 @@ const mapping = section(page, "const STATUS_LABELS:", "export default async func
 const initializer = section(editor, "  const [requestedDate, setRequestedDate]", "  const [attachments, setAttachments]");
 const handler = section(editor, "  async function handleSave(", "  const originText");
 const helpers = section(api, "function text(value:", "export async function GET");
-const patch = section(api, "  if (body.requestedDate !== undefined)", "  let updateQuery");
+const patch = section(api, "  if (body.requestedDate !== undefined)", "  // The SQL function");
 const post = api.split("\n").find(line => line.includes("requested_pickup_start: dateOrNull(body.requestedDate)"));
 assert.ok(post);
 function postDate(date: string) {

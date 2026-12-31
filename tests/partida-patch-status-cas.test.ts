@@ -12,13 +12,13 @@ const handler = stripTypeScriptTypes(helpers + source.slice(source.indexOf("expo
 type Service = { id: string; code: string; name: string };
 type Options = {
   initial?: string | null; concurrent?: string; authenticated?: boolean; updateError?: boolean;
-  serviceRows?: Service[]; serviceNameRows?: Service[]; serviceError?: "code" | "name"; initialService?: Service;
+  serviceRows?: Service[]; serviceNameRows?: Service[]; serviceError?: "code" | "name"; initialService?: Service; auditError?: boolean; rejectRpc?: boolean; malformedRpc?: unknown;
 };
 function fixture(opts: Options = {}) {
   const calls: Array<{ table: string; op: string; filters: Record<string, unknown>; patch?: Record<string, unknown> }> = [];
   let saved: Record<string, unknown> = {
     id: "uuid", code: "ORDER", tenant_id: "tenant", business_id: "business", status: opts.initial === undefined ? "READY" : opts.initial,
-    reference: "base", customer_reference: "base", packages: 1, metadata: { retained: true }, created_at: "2026-12-01T10:00:00Z",
+    reference: "base", customer_reference: "base", packages: 1, metadata: { retained: true }, created_at: "2026-12-01T10:00:00Z", requested_pickup_start: "2026-12-30T14:37:00+00:00",
   };
   if (opts.initialService) {
     saved.service_id = opts.initialService.id;
@@ -46,28 +46,12 @@ function fixture(opts: Options = {}) {
           calls.push({ table, op, filters: { ...filters }, patch });
           if (table === "orders" && op === "select") {
             result = { data: { ...saved }, error: null };
-          } else if (table === "orders" && op === "update") {
-            // Model a separate transaction committing between the read and guarded update.
-            if (opts.concurrent) saved = { ...saved, status: opts.concurrent };
-            const matched = Object.entries(filters).every(([key, value]) => saved[key] === value);
-            if (opts.updateError) result = { data: null, error: { message: "Synthetic failure" } };
-            else if (!matched) result = { data: null, error: null };
-            else {
-              updates++;
-              saved = { ...saved, ...patch };
-              const serviceRows = [...(opts.serviceRows ?? []), ...(opts.serviceNameRows ?? [])];
-              const matchedService = serviceRows.find(row => row.id === saved.service_id);
-              if (matchedService) saved.service = matchedService;
-              result = { data: { ...saved }, error: null };
-            }
           } else if (table === "service_catalog" && op === "select") {
             const byName = Object.hasOwn(filters, "name");
             const serviceRows = byName ? opts.serviceNameRows ?? [] : opts.serviceRows ?? [{ id: "service-uuid", code: "GROUPAGE", name: "Grupaje" }];
             result = opts.serviceError === (byName ? "name" : "code")
               ? { data: null, error: { message: "Synthetic catalog failure" } }
               : { data: serviceRows, error: null };
-          } else if (table === "audit_events" && op === "insert") {
-            auditEvents++; result = { data: null, error: null };
           } else {
             throw new Error("Unexpected synthetic operation");
           }
@@ -78,7 +62,31 @@ function fixture(opts: Options = {}) {
     return q;
   }
   const getAuthenticatedContext = async () => opts.authenticated === false ? null : { tenantId: "tenant", userId: "actor" };
-  const createSupabaseAdmin = () => ({ from: query });
+  // Contract model only: PG rollback is verified separately by the disposable SQL fixture.
+  async function rpc(name: string, args: Record<string, any>) {
+    assert.equal(name, "fornexa_patch_order_with_audit");
+    assert.equal(args.p_actor, "actor");
+    const patch = args.p_values;
+    const filters = { id: args.p_id, tenant_id: args.p_tenant, ...(Object.hasOwn(patch, "status") ? { status: args.p_expected_status } : {}) };
+    calls.push({ table: "orders", op: "update", filters, patch });
+    if (opts.concurrent) saved = { ...saved, status: opts.concurrent };
+    if (opts.rejectRpc) throw new Error("Synthetic transport failure");
+    if (Object.hasOwn(opts, "malformedRpc")) return { data: opts.malformedRpc, error: null };
+    if (opts.updateError) return { data: null, error: { message: "Synthetic write failure" } };
+    if (!Object.entries(filters).every(([key, value]) => saved[key] === value)) return { data: null, error: null };
+    if (opts.auditError) return { data: null, error: { message: "Synthetic audit failure rolled back by RPC" } };
+    const before = { ...saved };
+    saved = { ...saved, ...patch };
+    const serviceRows = [...(opts.serviceRows ?? []), ...(opts.serviceNameRows ?? [])];
+    const matchedService = serviceRows.find(row => row.id === saved.service_id);
+    if (matchedService) saved.service = matchedService;
+    updates++;
+    auditEvents++;
+    const action = before.status === saved.status ? "UPDATE" : saved.status === "READY" ? "RELAUNCH" : "STATUS_CHANGE";
+    calls.push({ table: "audit_events", op: "insert", filters: {}, patch: { action, before_data: before, after_data: saved, changed_fields: Object.keys(patch) } });
+    return { data: { ...saved }, error: null };
+  }
+  const createSupabaseAdmin = () => ({ from: query, rpc });
   const NextResponse = { json: (body: unknown, options: { status?: number }) => ({ body, status: options.status ?? 200 }) };
   const make = new Function(
     "getAuthenticatedContext", "createSupabaseAdmin", "NextResponse", "STATUS_FROM_LABEL", "STATUS_LABELS", "ALLOWED_ORDER_TRANSITIONS",
@@ -223,5 +231,44 @@ test("PATCH no matching service, omitted or blank service preserve existing poli
     assert.equal((await f.run(body)).status, 200);
     assert.equal(f.saved().service_id, previousService.id);
     assert.equal(f.calls.filter(call => call.table === "service_catalog").length, 0);
+  }
+});
+
+test("PATCH audit error must return failure, not report a saved order or retry", async () => {
+  const f = fixture({ auditError: true });
+  const result = await f.run({ reference: "edit", requestedDate: "2026-12-31", selectedServices: ["A"] });
+  assert.equal(result.status, 500);
+  assert.match(result.body.error, /auditoría/);
+  assert.equal(f.saved().customer_reference, "base");
+  assert.equal(f.saved().requested_pickup_start, "2026-12-30T14:37:00+00:00");
+  assert.equal(f.updates(), 0);
+  assert.equal(f.audits(), 0);
+  assert.equal(f.calls.filter(x => x.op === "update").length, 1);
+});
+test("PATCH ambiguous transport failure does not retry or claim successful save", async () => {
+  const f = fixture({ rejectRpc: true });
+  assert.equal((await f.run({ reference: "edit" })).status, 500);
+  assert.equal(f.calls.filter(x => x.op === "update").length, 1);
+});
+test("PATCH requested pickup and metadata retained or deliberately cleared", async () => {
+  const f = fixture();
+  assert.equal((await f.run({ reference: "edit" })).status, 200);
+  assert.equal(f.saved().requested_pickup_start, "2026-12-30T14:37:00+00:00");
+  assert.equal((await f.run({ requestedDate: "", selectedServices: ["A"] })).status, 200);
+  assert.equal(f.saved().requested_pickup_start, null);
+  const event = f.calls.filter(x => x.table === "audit_events").at(-1)?.patch;
+  assert.ok(event);
+  assert.equal((event!.before_data as any).requested_pickup_start, "2026-12-30T14:37:00+00:00");
+  assert.equal((event!.after_data as any).requested_pickup_start, null);
+  assert.deepEqual((event!.after_data as any).metadata, { retained: true, selected_services: ["A"] });
+});
+
+test("PATCH never reports successful save on malformed RPC response", async () => {
+  for (const malformedRpc of [undefined, [], {}, { id: "foreign", code: "ORDER", status: "READY", updated_at: "2026-12-30" }, { id: "uuid", code: "ORDER", status: "not_known", updated_at: "2026-12-30" }, { id: "uuid", code: "ORDER", status: "READY" }]) {
+    const f = fixture({ malformedRpc });
+    const result = await f.run({ reference: "edit" });
+    assert.equal(result.status, 500);
+    assert.match(result.body.error, /confirmar/);
+    assert.equal(f.calls.filter(x => x.op === "update").length, 1);
   }
 });
