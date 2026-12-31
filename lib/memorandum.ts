@@ -24,6 +24,13 @@ export const memorandumCommitCoverage = 691;
 export const memorandumPending: MemorandumPending[] = [
   {
     area: "Funcional",
+    title: "Órdenes — contraste y ancho de nuevas direcciones",
+    summary: "Candidatura limitada a contraste de campos activos y ayudas, y apilado de la fila de nueva dirección cuando el ancho del contenedor principal es insuficiente. Conserva el diseño A2 validado, la estructura de recogida/entrega, los campos y su orden; sin cambios de lógica, datos ni permisos. Pendiente de CI y prueba visual.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
+    area: "Funcional",
     title: "Partidas — búsqueda de direcciones asignadas",
     summary: "Filtrado local de la mesa A2 para buscar los puntos de recogida y entrega ya asignados al cliente por código, nombre, calle, código postal, ciudad o país, sin alterar la selección ni añadir direcciones ajenas. Conserva la opción de nueva dirección y evita que Enter en el buscador envíe el formulario. Sin cambios de API, payload, ADR, datos ni reglas; pendiente de CI y validación visual autenticada.",
     priority: "Ahora",
