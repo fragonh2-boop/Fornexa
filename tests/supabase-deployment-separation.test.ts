@@ -19,9 +19,59 @@ import {
 const sha256 = (filePath: string) =>
   createHash("sha256").update(readFileSync(filePath)).digest("hex");
 
-test("active deployment chain preserves 44 historical versions, Tickets #165, and single atomic WMS E2 cut in unified natural/CLI order", () => {
+test("active deployment chain preserves history, atomic WMS E2, and both DB-first CMR and Partidas migrations in unified natural/CLI order", () => {
   const ordered = collectOrderedMigrations(MIGRATIONS_DIR);
-  assert.equal(ordered.length, 46, "Expected 44 historical + Tickets #165 + single atomic WMS E2 migration");
+  assert.equal(ordered.length, 48, "Expected 44 historical + Tickets #165 + atomic WMS E2 + CMR and Partidas RPC migrations");
+  assert.deepEqual(ordered.map(m => m.file), [
+    "20260807_customs_core.sql",
+    "20260808_mobile_cmr.sql",
+    "20260812_fornexa_operational_core.sql",
+    "20260817142306_expedition_order_link.sql",
+    "20260817142325_cmr_canonical_model.sql",
+    "20260817142337_cmr_expeditions_bridge.sql",
+    "20260817143337_expeditions_order_id_unique.sql",
+    "20260817212235_cmr_canonical_model_rls_and_hardening.sql",
+    "20260818145812_restore_order_expedition_1to1.sql",
+    "20260819092059_harden_tenant_access_function.sql",
+    "20260819092309_restrict_tenant_members_writes.sql",
+    "20260819122543_add_cmr_access_key_lifecycle.sql",
+    "20260819122954_review_access_token_registry.sql",
+    "20260819123105_harden_review_token_rpc.sql",
+    "20260819125158_cmr_view_sessions.sql",
+    "20260819160358_mobile_trip_access.sql",
+    "20260821181033_enable_private_review_access_tokens_rls.sql",
+    "20260822231141_adr_classification_foundation.sql",
+    "20260822231258_adr_foundation_indexes.sql",
+    "20260823140914_shared_party_addresses.sql",
+    "20260823140952_shared_party_address_indexes.sql",
+    "20260824223616_remove_legacy_route_service.sql",
+    "20260825125419_address_subdivision_key.sql",
+    "20260825142459_allow_party_review_status.sql",
+    "20260825184549_customer_master_foundation.sql",
+    "20260827144018_tariff_engine_foundation.sql",
+    "20260901173359_platform_telemetry.sql",
+    "20260903002354_t1_append_only_events.sql",
+    "20260903051911_deca_regulatory_document_foundation.sql",
+    "20260905051522_deca_regulatory_storage.sql",
+    "20260907153004_deca_public_url_lifecycle.sql",
+    "20260907182639_deca_native_atomic_issuance.sql",
+    "20260910094055_canonical_fiscal_address.sql",
+    "20261002224934_master_data_foundation.sql",
+    "20261002225056_harden_movement_duration_execute.sql",
+    "20261007170430_products_tenant_scoped_references.sql",
+    "20261009061517_traceability_lookup_indexes.sql",
+    "20261014090324_muelles_v1_core.sql",
+    "20261014094551_muelles_v1_portal.sql",
+    "20261014103035_muelles_calendar_normalization.sql",
+    "20261017110000_wms_e1_core.sql",
+    "20261019120000_wms_c3_server_load_controls.sql",
+    "20261125124739_user_tickets.sql",
+    "20261126100427_user_ticket_attachments.sql",
+    "20261201090000_user_tickets_auto_close.sql",
+    "20261208120000_wms_e2_replenishment_atomic.sql",
+    "20261231072000_cmr_atomic_issuance.sql",
+    "20261231080000_order_patch_atomic_audit.sql",
+  ]);
 
   assert.equal(ordered[0].file, "20260807_customs_core.sql");
   assert.equal(ordered[2].file, "20260812_fornexa_operational_core.sql");
@@ -36,6 +86,8 @@ test("active deployment chain preserves 44 historical versions, Tickets #165, an
   assert.equal(ordered[44].file, "20261201090000_user_tickets_auto_close.sql");
   assert.deepEqual(ordered.slice(45).map(m => m.file), [
     "20261208120000_wms_e2_replenishment_atomic.sql",
+    "20261231072000_cmr_atomic_issuance.sql",
+    "20261231080000_order_patch_atomic_audit.sql",
   ]);
 });
 
