@@ -24,6 +24,13 @@ export const memorandumCommitCoverage = 691;
 export const memorandumPending: MemorandumPending[] = [
   {
     area: "Funcional",
+    title: "Órdenes — contraste y ancho de nuevas direcciones",
+    summary: "Candidatura limitada a contraste de campos activos y ayudas, y apilado de la fila de nueva dirección cuando el ancho del contenedor principal es insuficiente. Conserva el diseño A2 validado, la estructura de recogida/entrega, los campos y su orden; sin cambios de lógica, datos ni permisos. Pendiente de CI y prueba visual.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
+    area: "Funcional",
     title: "Órdenes — nueva mesa operativa continua de alta",
     summary: "Candidatura de Nueva orden con superficie única, cabecera operativa, secciones numeradas y recogida/entrega agrupadas. Conserva campos, F2/F4/nueva, validaciones, permisos y payload; resumen físico y referencias temporales sin afirmar costes ni adjuntos persistidos. Listado y detalle sin cambios. Pendiente de CI y aceptación visual adaptativa.",
     priority: "Ahora",
