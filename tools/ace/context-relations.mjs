@@ -1,3 +1,4 @@
+import { buildRpcSqlWitnessLedger } from './context-rpc-sql-witness.mjs';
 import { identifyPwa } from './context-pwa-probe.mjs';
 import { addRegulatoryDownload } from './context-storage-helper-probe.mjs';
 import { columnDeclarationCandidates, describeForeignKeyEndpoint, explicitColumnShapeEvidence, lineageFromTree, selfTestSqlLineage } from './context-sql-lineage-probe.mjs';
@@ -2872,6 +2873,7 @@ function extractTsFileFacts(filePath, source, tsPathsSet) {
   const wrapperCalls = [];
   const externalContracts = [];
   const dataOps = [];
+  const rpcSqlCallerFacts=[];
   const columnObservations=[],columnParameterCandidates=[],columnParameterCalls=[],columnObjectProviders=[],finiteTableOps=[];
   const bucketImports = [];
   const telemetryRpcCalls = [];
@@ -2924,6 +2926,19 @@ function extractTsFileFacts(filePath, source, tsPathsSet) {
       path==='lib/supabase/server.ts'&&factory.importedName==='createServerSupabaseClient'&&awaited?'ssr':null;
     if(!clientKind)return null;
     return {clientKind,factoryPath:path,clientBindingLine:client.line,factoryImportLine:factory.line};
+  }
+  function collectRpcSqlCaller(node,owner){
+    if(graphInfo.parseDiagnostics!==0||!/^app\/api\/.+\/route\.ts$/.test(filePath)||filePath.includes('/demo/')||
+      node.questionDotToken||!ts.isPropertyAccessExpression(node.expression)||node.expression.questionDotToken||
+      node.expression.name.text!=='rpc'||node.arguments.length!==2)return;
+    const origin=directClientOrigin(node.expression.expression);
+    if(origin?.clientKind!=='admin')return;
+    const [name,params]=node.arguments;
+    if(!(ts.isStringLiteral(name)||ts.isNoSubstitutionTemplateLiteral(name))||!columnIdentifier(name.text)||
+      !ts.isObjectLiteralExpression(params))return;
+    const namedKeys=literalMutationColumns(params);
+    if(!namedKeys)return;
+    rpcSqlCallerFacts.push({...origin,rpc:name.text,namedKeys,owner,line:lineAt(ast,node.expression.name)});
   }
   function topLevelNamedFunction(node){
     if(!node||!ts.isFunctionDeclaration(node)||node.parent!==ast||!node.body||!node.name)return null;
@@ -3912,6 +3927,7 @@ function extractTsFileFacts(filePath, source, tsPathsSet) {
 
       const columnObservation=extractColumnObservation(node,scopeName||'__module__');
       if(columnObservation)(columnObservation.parameter?columnParameterCandidates:columnObservations).push(columnObservation);
+      collectRpcSqlCaller(node,scopeName||'__module__');
       collectColumnParameterCalls(node);
       collectLiteralColumnTupleMap(node,scopeName);
       collectFiniteTableMap(node,scopeName);
@@ -4174,6 +4190,7 @@ function extractTsFileFacts(filePath, source, tsPathsSet) {
     qrEmitterExports,
     dataOps,
     columnObservations,
+    rpcSqlCallerFacts,
     finiteTableOps,
     columnParameterCandidates,
     columnParameterCalls,
@@ -8250,6 +8267,7 @@ export function buildCatalogFromTree({ sha, treeSha = null, rawLsTree = null, tr
     foreignKeyGraph,
     columnUseLedger,
     columnLinkLedger,
+    rpcSqlWitnessLedger:buildRpcSqlWitnessLedger({treeMap,readBlob,sqlLineage,analyses:effective,factoryEvidenceByKind}),
     coverage,
     warnings: effectiveWarnings,
     skipped,
@@ -8287,6 +8305,33 @@ function buildSyntheticCatalog(files) {
 
 function runSelfTests() {
   selfTestSqlLineage(assert);
+  {
+    const route='app/api/example/route.ts',fac='lib/supabase-admin.ts',migration='supabase/migrations/20260102000000_rpc.sql';
+    const setup='import { createSupabaseAdmin } from "@/lib/supabase-admin";\nconst db=createSupabaseAdmin();\n';
+    const factory='import { createClient } from "@supabase/supabase-js"; export function createSupabaseAdmin(){return createClient(url,key,{auth:{}});}';
+    const sql="begin; create or replace function public.issue(p_id uuid) returns jsonb language plpgsql security invoker set search_path = '' as $$ begin insert into public.jobs(id) values(p_id); return '{}'::jsonb; end; $$; revoke all on function public.issue(uuid) from public, anon, authenticated; grant execute on function public.issue(uuid) to service_role; commit;";
+    const files={[route]:setup+'db.rpc("issue",{p_id:secret});',[fac]:factory,'supabase/migrations/20260101000000_base.sql':'CREATE TABLE public.jobs (id uuid);',[migration]:sql};
+    const ledger=x=>buildSyntheticCatalog({...files,...x}).rpcSqlWitnessLedger;
+    const good=ledger({});
+    assert.equal(good.witnessCount,1);assert.equal(good.linkedShapeCount,1);
+    assert.equal(good.links[0].operation,'insert-target');assert.equal(good.links[0].column,'id');
+    assert.equal(JSON.stringify(good).includes('secret'),false);
+    for(const text of ['db.rpc(name,{p_id:secret});','db.rpc("issue",{...payload});','db.rpc("issue",{[key]:x});','db.rpc("issue",{p_id:x,p_id:y});','db.rpc?.("issue",{p_id:x});','function test(db){ db.rpc("issue",{p_id:x}); }','db.rpc=other; db.rpc("issue",{p_id:x});'])
+      assert.equal(ledger({[route]:setup+text}).witnessCount,0,text);
+    assert.equal(ledger({[route]:setup+'db.rpc("issue",{other:x});'}).witnessCount,0);
+    assert.equal(ledger({[fac]:factory.replace('@supabase/supabase-js','./fake')}).witnessCount,0);
+    for(const mutant of [sql.replace('security invoker','security definer'),sql.replace('to service_role','to authenticated'),sql.replace('insert into public.jobs','execute query; insert into public.jobs'),sql.replace('public.issue','other.issue'),sql.replace('insert into public.jobs(id) values(p_id);','-- insert into public.jobs(id) values(p_id);\n')])
+      assert.equal(ledger({[migration]:mutant}).witnessCount,0,mutant);
+    assert.equal(ledger({'supabase/migrations/20260103000000_dup.sql':sql}).witnessCount,0);
+    assert.equal(ledger({'supabase/migrations/20260102000000_duplicate_version.sql':'SELECT 1;'}).witnessCount,0);
+    assert.equal(ledger({'supabase/migrations/20260101000000_base.sql':'CREATE TABLE public.jobs (different uuid);'}).linkedShapeCount,0);
+    const returning=sql.replace('insert into public.jobs(id) values(p_id);','insert into public.jobs(id) values(p_id) returning jobs.id into k; k := p_id;');
+    assert.equal(ledger({[migration]:returning}).links.filter(r=>r.operation==='returning-forwarded').length,0);
+    const aggregate=sql.replace('insert into public.jobs(id) values(p_id);','select jsonb_agg(to_jsonb(k) order by k.id) into a from public.jobs k where k.id=p_id;');
+    assert.equal(ledger({[migration]:aggregate}).links.filter(r=>r.operation==='aggregate-order').length,1);
+    assert.equal(ledger({[migration]:aggregate.replace('order by k.id','order by q.id')}).links.filter(r=>r.operation==='aggregate-order').length,0);
+    assert.equal(ledger({[migration]:sql.replace('returns jsonb','returns setof public.jobs')}).witnessCount,0);
+  }
   // Guarded shared-component navigation: actual TypeScript AST/binding and
   // exact route resolution. A source-level edge is not caller reachability.
   {
