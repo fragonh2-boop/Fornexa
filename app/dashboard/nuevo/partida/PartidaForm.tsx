@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { defaultAdrDeclaration, evaluateAdrWarnings, shouldBlockForPolicy, type AdrDeclaration, type AdrFrequency, type AdrPolicy, type HazardStatus } from "@/lib/adr";
 import { EMPTY_AD_HOC_ADDRESS, NEW_ADDRESS_OPTION, normalizeAdHocAddress, type AdHocAddressDraft } from "@/lib/ad-hoc-address";
 import { getComboConfig, COMBO_UPDATED_EVENT } from "@/lib/combo-config";
+import { filterPartidaAddressOptions } from "@/lib/partida-address-search";
 import styles from "./partida-form.module.css";
 
 export type CustomerOption = { code: string; name: string; adrControl: boolean; adrFrequency: AdrFrequency; adrPolicy: AdrPolicy; preferredClasses: string[] };
@@ -102,6 +103,8 @@ export default function PartidaForm({ customers, addresses, services, readOnly =
   const [requestedDate, setRequestedDate] = useState("");
   const [pickupAddressId, setPickupAddressId] = useState("");
   const [deliveryAddressId, setDeliveryAddressId] = useState("");
+  const [pickupAddressQuery, setPickupAddressQuery] = useState("");
+  const [deliveryAddressQuery, setDeliveryAddressQuery] = useState("");
   const [pickupDraft, setPickupDraft] = useState<AdHocAddressDraft>(EMPTY_AD_HOC_ADDRESS);
   const [deliveryDraft, setDeliveryDraft] = useState<AdHocAddressDraft>(EMPTY_AD_HOC_ADDRESS);
   const [packages, setPackages] = useState("");
@@ -148,6 +151,8 @@ export default function PartidaForm({ customers, addresses, services, readOnly =
   const delivery = useMemo(() => deliveryIsNew ? draftAsOption(deliveryDraft, customerCode) : addresses.find(item => item.id === deliveryAddressId), [addresses, deliveryAddressId, deliveryIsNew, deliveryDraft, customerCode]);
   const pickupOptions = useMemo(() => addresses.filter(item => item.assignments.some(assignment => assignment.customerCode === customerCode && assignment.useForPickup)), [addresses, customerCode]);
   const deliveryOptions = useMemo(() => addresses.filter(item => item.assignments.some(assignment => assignment.customerCode === customerCode && assignment.useForDelivery)), [addresses, customerCode]);
+  const filteredPickup = useMemo(() => filterPartidaAddressOptions(pickupOptions, pickupAddressQuery, pickupAddressId), [pickupOptions, pickupAddressQuery, pickupAddressId]);
+  const filteredDelivery = useMemo(() => filterPartidaAddressOptions(deliveryOptions, deliveryAddressQuery, deliveryAddressId), [deliveryOptions, deliveryAddressQuery, deliveryAddressId]);
   const adrWarnings = useMemo(() => evaluateAdrWarnings(adrDeclaration, customer?.adrFrequency ?? "NEVER", lines.map(line => ({
     sku: line.sku, description: line.description, hazardStatus: line.hazardStatus, hazmatEntryId: line.hazmatEntry?.id,
     technicalName: line.technicalName, netQuantity: Number(normalizeDecimal(line.netQuantity)) || null,
@@ -158,6 +163,7 @@ export default function PartidaForm({ customers, addresses, services, readOnly =
   useEffect(() => {
     setPickupAddressId(""); setPickupDraft(EMPTY_AD_HOC_ADDRESS); setDeliveryDraft(EMPTY_AD_HOC_ADDRESS);
     setDeliveryAddressId("");
+    setPickupAddressQuery(""); setDeliveryAddressQuery("");
     setAdrDeclaration(customer ? defaultAdrDeclaration(customer.adrFrequency) : "UNANSWERED");
   }, [customer]);
   useEffect(() => {
@@ -275,6 +281,7 @@ export default function PartidaForm({ customers, addresses, services, readOnly =
     articleRequests.current.clear(); currentCustomerCode.current = "";
     setCustomerCode(""); setReference(""); setServiceCode(""); setRequestedDate(""); setPickupAddressId(""); setDeliveryAddressId(""); setPickupDraft(EMPTY_AD_HOC_ADDRESS); setDeliveryDraft(EMPTY_AD_HOC_ADDRESS);
     setPackages(""); setWeight(""); setVolume(""); setLinearMeters(""); setGoodsDescription("");
+    setPickupAddressQuery(""); setDeliveryAddressQuery("");
     setAdrDeclaration("UNANSWERED"); setLines([newLine()]); setLastFingerprint("");
     setFileReferences([]);
     window.setTimeout(() => formRef.current?.querySelector<HTMLInputElement>('input[name="customerCode"]')?.focus(), 0);
@@ -364,11 +371,13 @@ export default function PartidaForm({ customers, addresses, services, readOnly =
 
     <section className={styles.card}><div className={styles.cardHeader}><div><p>02 · RUTA</p><h2>Recogida y entrega</h2></div></div><div className={`${styles.grid} ${styles.routeGrid}`}>
       <div className={styles.routeBlock}><strong>RECOGIDA · Origen físico</strong>
-      <label>Punto de recogida<select value={pickupAddressId} required disabled={!customer} className={!pickupAddressId ? styles.placeholderControl : ""} onChange={event => setPickupAddressId(event.target.value)}><option value="" disabled>Seleccionar</option>{pickupOptions.map(item => <option key={item.id} value={item.id}>{item.code} · {item.name} · {item.city}</option>)}<option value={NEW_ADDRESS_OPTION}>+ Nueva dirección de recogida</option></select></label>
+      <label>Buscar punto de recogida<input type="search" value={pickupAddressQuery} disabled={!customer} placeholder="Código, nombre, calle, CP, ciudad o país" onChange={event => setPickupAddressQuery(event.target.value)} onKeyDown={event => { if (event.key === "Enter") event.preventDefault(); }} aria-describedby="partida-pickup-matches" /><span id="partida-pickup-matches" className={styles.fieldHelpPlaceholder} role="status">{customer ? `${filteredPickup.matchingCount} coincidencia(s) de ${pickupOptions.length} asignadas${filteredPickup.retainedSelection ? " · selección actual conservada" : ""}` : "Selecciona primero el cliente"}</span></label>
+      <label>Punto de recogida<select value={pickupAddressId} required disabled={!customer} className={!pickupAddressId ? styles.placeholderControl : ""} onChange={event => setPickupAddressId(event.target.value)}><option value="" disabled>Seleccionar</option>{filteredPickup.options.map(item => <option key={item.id} value={item.id}>{item.code} · {item.name} · {item.postalCode} {item.city} · {item.countryCode}</option>)}<option value={NEW_ADDRESS_OPTION}>+ Nueva dirección de recogida</option></select></label>
       {pickupIsNew ? <AdHocAddressFields use="pickup" draft={pickupDraft} customerName={customer?.name ?? ""} onChange={patch => setPickupDraft(current => ({ ...current, ...patch }))} /> : <label>Dirección recogida<input value={pickup ? `${pickup.address} · ${pickup.postalCode} ${pickup.city} · ${pickup.countryCode}` : ""} readOnly /></label>}
       </div>
       <div className={styles.routeBlock}><strong>ENTREGA · Destino físico</strong>
-      <label>Punto de entrega<select value={deliveryAddressId} required disabled={!customer} className={!deliveryAddressId ? styles.placeholderControl : ""} onChange={event => setDeliveryAddressId(event.target.value)}><option value="" disabled>Seleccionar</option>{deliveryOptions.map(item => <option key={item.id} value={item.id}>{item.code} · {item.name} · {item.city}</option>)}<option value={NEW_ADDRESS_OPTION}>+ Nueva dirección de entrega</option></select></label>
+      <label>Buscar punto de entrega<input type="search" value={deliveryAddressQuery} disabled={!customer} placeholder="Código, nombre, calle, CP, ciudad o país" onChange={event => setDeliveryAddressQuery(event.target.value)} onKeyDown={event => { if (event.key === "Enter") event.preventDefault(); }} aria-describedby="partida-delivery-matches" /><span id="partida-delivery-matches" className={styles.fieldHelpPlaceholder} role="status">{customer ? `${filteredDelivery.matchingCount} coincidencia(s) de ${deliveryOptions.length} asignadas${filteredDelivery.retainedSelection ? " · selección actual conservada" : ""}` : "Selecciona primero el cliente"}</span></label>
+      <label>Punto de entrega<select value={deliveryAddressId} required disabled={!customer} className={!deliveryAddressId ? styles.placeholderControl : ""} onChange={event => setDeliveryAddressId(event.target.value)}><option value="" disabled>Seleccionar</option>{filteredDelivery.options.map(item => <option key={item.id} value={item.id}>{item.code} · {item.name} · {item.postalCode} {item.city} · {item.countryCode}</option>)}<option value={NEW_ADDRESS_OPTION}>+ Nueva dirección de entrega</option></select></label>
       {deliveryIsNew ? <AdHocAddressFields use="delivery" draft={deliveryDraft} customerName={customer?.name ?? ""} onChange={patch => setDeliveryDraft(current => ({ ...current, ...patch }))} /> : <label>Dirección entrega<input value={delivery ? `${delivery.address} · ${delivery.postalCode} ${delivery.city} · ${delivery.countryCode}` : ""} readOnly /></label>}
       </div>
       {customer && (!pickupOptions.length || !deliveryOptions.length) && <Link className={styles.routeHelp} href={`${basePath}/registros/clientes/${encodeURIComponent(customer.code)}#direcciones`}>Este cliente aún no tiene direcciones operativas en el maestro. Puedes escribir una nueva con «+ Nueva dirección» o ir al maestro de direcciones</Link>}

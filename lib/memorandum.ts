@@ -31,6 +31,13 @@ export const memorandumPending: MemorandumPending[] = [
   },
   {
     area: "Funcional",
+    title: "Partidas — búsqueda de direcciones asignadas",
+    summary: "Filtrado local de la mesa A2 para buscar los puntos de recogida y entrega ya asignados al cliente por código, nombre, calle, código postal, ciudad o país, sin alterar la selección ni añadir direcciones ajenas. Conserva la opción de nueva dirección y evita que Enter en el buscador envíe el formulario. Sin cambios de API, payload, ADR, datos ni reglas; pendiente de CI y validación visual autenticada.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
+    area: "Funcional",
     title: "Órdenes — nueva mesa operativa continua de alta",
     summary: "Candidatura de Nueva orden con superficie única, cabecera operativa, secciones numeradas y recogida/entrega agrupadas. Conserva campos, F2/F4/nueva, validaciones, permisos y payload; resumen físico y referencias temporales sin afirmar costes ni adjuntos persistidos. Listado y detalle sin cambios. Pendiente de CI y aceptación visual adaptativa.",
     priority: "Ahora",
