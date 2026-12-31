@@ -1322,6 +1322,15 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
     'check-inventory-loss','check-inventory-addition','check-inventory-order-change','check-predicate-column-loss','check-predicate-column-addition'];
   const sqlEvidenceGroupCounts=(all,selected=[])=>Object.fromEntries(sqlEvidenceKinds.map(k=>[k,
     all.filter(e=>e.kind===k).length-selected.filter(e=>e.kind===k).length]));
+  // Independent head-only RPC SQL syntax evidence; never offsets direct-client column loss.
+  const rpcSqlLedger=catalog.rpcSqlWitnessLedger;
+  const rpcSqlRows=rpcSqlLedger?.scope==='explicit-rpc-sql-witnesses-only'&&Array.isArray(rpcSqlLedger.links)
+    ?rpcSqlLedger.links.filter(r=>(diffByPath.has(r.caller.path)||diffByPath.has(r.definition.path))
+      &&(!targetModule||(byPath.get(r.caller.path)||[]).some(e=>isInModuleScope(e,targetModule)))):[];
+  const rpcSqlSelected=[],rpcSqlSelectedUnresolved=[];
+  const rpcSqlUnresolved=Array.isArray(rpcSqlLedger?.unresolved)?rpcSqlLedger.unresolved.filter(r=>diffByPath.has(r.caller.path)
+    &&(!targetModule||(byPath.get(r.caller.path)||[]).some(e=>isInModuleScope(e,targetModule)))):[];
+  const rpcSqlRelevant=rpcSqlRows.length>0||rpcSqlUnresolved.length>0;
   const columnEvidence=relevantColumnEvidence(catalog,diffByPath,targetModule),selectedColumnRows=[];
   const columnComparison=contractComparison?.columnComparison??null;
   const columnComparisonRows=columnComparison?.status==='comparable'?columnComparison.contracts:[];
@@ -1415,6 +1424,14 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
         unresolvedCount:columnEvidence.unresolvedCount,diagnosticCount:columnEvidence.diagnosticCount,
         omittedReferenceCount:columnEvidence.referenceCount-selectedColumnRows.reduce((n,r)=>n+r.columns.length,0),evidence:selectedColumnRows,
       }}:{}),
+      ...(rpcSqlRelevant?{rpcSqlWitnessEvidence:{
+        scope:'explicit-rpc-sql-witnesses-only',coverageComplete:false,databaseState:'not-verified',
+        migrationOrderComparable:rpcSqlLedger.migrationOrderComparable,
+        witnessCount:rpcSqlRows.length,linkedShapeCount:rpcSqlRows.filter(r=>r.status==='unique-static-ddl-shape').length,
+        unresolvedCallerCount:rpcSqlUnresolved.length,omittedUnresolvedCallerCount:rpcSqlUnresolved.length-rpcSqlSelectedUnresolved.length,unresolved:rpcSqlSelectedUnresolved,
+        omittedEvidenceCount:rpcSqlRows.length-rpcSqlSelected.length,evidence:rpcSqlSelected,
+        transitionComparison:'not-implemented',
+      }}:{}),
       ...(columnComparison?{columnComparison:{
         status:columnComparison.status,reason:columnComparison.reason,changedGroups:columnComparisonRows.length,
         lostReferences:columnComparisonRows.reduce((n,r)=>n+r.lostReferences,0),lostMigration:columnComparisonRows.reduce((n,r)=>n+r.lostMigration,0),
@@ -1487,7 +1504,7 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
       items,
       relations: rels,
       omitted: omittedList,
-      degraded: Boolean(rlsComparison&&(rlsComparison.status!=='comparable'||rlsComparison.finite?.status==='incomparable'||rlsComparison.privileges?.status==='incomparable'||rlsComparison.privileges?.conditional?.status==='incomparable'||rlsRows.length>selectedRlsRows.length)) || Boolean(accessGuardComparison&&(accessGuardComparison.status!=='comparable'||accessGuardRows.length>selectedAccessGuardRows.length)) || Boolean(bootstrapComparison&&(bootstrapComparison.status!=='comparable'||bootstrapRows.length>selectedBootstrapRows.length)) || Boolean(columnEvidence&&(columnEvidence.status!=='static-candidates-only'||columnEvidence.referenceCount>selectedColumnRows.reduce((n,r)=>n+r.columns.length,0))) || Boolean(columnComparison&&(columnComparison.status!=='comparable'||columnComparison.shapeComparisonStatus==='incomparable'||columnComparisonRows.length>selectedColumnComparisonRows.length)) || Boolean(sqlDeclarationComparison&&(sqlDeclarationComparison.status!=='comparable'||(checkComparison&&checkComparison.status!=='comparable')||(checkInventoryComparison&&checkInventoryComparison.status!=='comparable')||(predicateColumnComparison&&predicateColumnComparison.status!=='comparable')||sqlDeclEvidenceRows.length>selectedSqlDeclRows.length)) || Boolean(harnessComparison&&(harnessComparison.status!=='comparable'||harnessRows.length>selectedHarnessRows.length)) || Boolean(httpComparison&&(httpComparison.status==='incomparable'||httpRows.length>selectedHttpRows.length||httpUnprovenRows.length>selectedHttpUnprovenRows.length||httpModuleRows.length>selectedHttpModuleRows.length)) || Boolean(dataComparison&&(dataComparison.status!=='comparable'||dataComparison.sqlStatus==='incomparable'||dataRows.length>selectedDataRows.length)) || Boolean(lineage&&(lineage.status!=='explicit-order-only'||lineage.deletedMigrationCountRequiringBase>0||lineage.unmatchedRpcNameCount>0||lineage.rows.length>selectedLineageRows.length)) || contractComparison?.status === 'incomparable' || lossRows.length > selectedLossRows.length || omittedList.length > 0 || (status === 'candidate-only' && rels.length < allRelevantRels.filter(r => {
+      degraded: Boolean(rpcSqlRelevant&&(rpcSqlRows.length>rpcSqlSelected.length||rpcSqlUnresolved.length>0||!rpcSqlLedger.migrationOrderComparable||rpcSqlRows.some(r=>r.status!=='unique-static-ddl-shape'))) || Boolean(rlsComparison&&(rlsComparison.status!=='comparable'||rlsComparison.finite?.status==='incomparable'||rlsComparison.privileges?.status==='incomparable'||rlsComparison.privileges?.conditional?.status==='incomparable'||rlsRows.length>selectedRlsRows.length)) || Boolean(accessGuardComparison&&(accessGuardComparison.status!=='comparable'||accessGuardRows.length>selectedAccessGuardRows.length)) || Boolean(bootstrapComparison&&(bootstrapComparison.status!=='comparable'||bootstrapRows.length>selectedBootstrapRows.length)) || Boolean(columnEvidence&&(columnEvidence.status!=='static-candidates-only'||columnEvidence.referenceCount>selectedColumnRows.reduce((n,r)=>n+r.columns.length,0))) || Boolean(columnComparison&&(columnComparison.status!=='comparable'||columnComparison.shapeComparisonStatus==='incomparable'||columnComparisonRows.length>selectedColumnComparisonRows.length)) || Boolean(sqlDeclarationComparison&&(sqlDeclarationComparison.status!=='comparable'||(checkComparison&&checkComparison.status!=='comparable')||(checkInventoryComparison&&checkInventoryComparison.status!=='comparable')||(predicateColumnComparison&&predicateColumnComparison.status!=='comparable')||sqlDeclEvidenceRows.length>selectedSqlDeclRows.length)) || Boolean(harnessComparison&&(harnessComparison.status!=='comparable'||harnessRows.length>selectedHarnessRows.length)) || Boolean(httpComparison&&(httpComparison.status==='incomparable'||httpRows.length>selectedHttpRows.length||httpUnprovenRows.length>selectedHttpUnprovenRows.length||httpModuleRows.length>selectedHttpModuleRows.length)) || Boolean(dataComparison&&(dataComparison.status!=='comparable'||dataComparison.sqlStatus==='incomparable'||dataRows.length>selectedDataRows.length)) || Boolean(lineage&&(lineage.status!=='explicit-order-only'||lineage.deletedMigrationCountRequiringBase>0||lineage.unmatchedRpcNameCount>0||lineage.rows.length>selectedLineageRows.length)) || contractComparison?.status === 'incomparable' || lossRows.length > selectedLossRows.length || omittedList.length > 0 || (status === 'candidate-only' && rels.length < allRelevantRels.filter(r => {
         const ids = new Set(items.map(i => i.id));
         return ids.has(r.from) && ids.has(r.to);
       }).length),
@@ -1603,6 +1620,17 @@ export function planChange({ baseSha, headSha, diffEntries, catalog, budget, mod
     selectedLineageRows.push(row);
     const probe = buildManifest(tier1Items, baseMandatory.relations, optionalRecords.map(r => r.entry.id), 'candidate-only');
     if (probe.bytes > budget) selectedLineageRows.pop();
+  }
+  // Independent SQL syntax evidence never replaces existing loss rows.
+  for(const row of rpcSqlRows){
+    rpcSqlSelected.push(row);
+    const probe=buildManifest(tier1Items,baseMandatory.relations,optionalRecords.map(r=>r.entry.id),'candidate-only');
+    if(probe.bytes>budget)rpcSqlSelected.pop();
+  }
+  for(const row of rpcSqlUnresolved){
+    rpcSqlSelectedUnresolved.push(row);
+    const probe=buildManifest(tier1Items,baseMandatory.relations,optionalRecords.map(r=>r.entry.id),'candidate-only');
+    if(probe.bytes>budget)rpcSqlSelectedUnresolved.pop();
   }
   const chosenItems = [...tier1Items];
   const chosenIds = new Set(tier1IdSet);
@@ -1882,6 +1910,16 @@ function selfTest() {
     wms: { schemaPhase: 'pre-wms', runtimeGates: [] },
     summary: {},
   };
+  {
+    const path='app/api/example/route.ts',links=Array.from({length:20},(_,i)=>({caller:{path},definition:{path:'supabase/migrations/rpc.sql'},status:'unique-static-ddl-shape',column:'col_'+i,evidence:{detail:'X'.repeat(100)}}));
+    const fixture={...validShell,rpcSqlWitnessLedger:{scope:'explicit-rpc-sql-witnesses-only',migrationOrderComparable:true,links,unresolved:[{caller:{path},reason:'unknown-signature'}]}};
+    const run=budget=>planChange({baseSha,headSha,catalog:fixture,diffEntries:[{path,status:'M'}],budget});
+    const full=run(65536);assert.equal(full.manifest.rpcSqlWitnessEvidence.witnessCount,20);assert.equal(full.manifest.rpcSqlWitnessEvidence.omittedEvidenceCount,0);assert.equal(full.manifest.rpcSqlWitnessEvidence.omittedUnresolvedCallerCount,0);assert.equal(full.manifest.rpcSqlWitnessEvidence.unresolved[0].reason,'unknown-signature');
+    const floor=run(1024);
+    const tight=run(floor.exitCode===2?floor.manifest.minimumBytes:1024);
+    assert.equal(tight.manifest.rpcSqlWitnessEvidence.witnessCount,20);assert.ok(tight.manifest.rpcSqlWitnessEvidence.omittedEvidenceCount>0);assert.ok(tight.manifest.degraded);
+    assert.equal(tight.manifest.rpcSqlWitnessEvidence.transitionComparison,'not-implemented');assert.equal(tight.manifest.rpcSqlWitnessEvidence.unresolvedCallerCount,1);assert.equal(tight.manifest.rpcSqlWitnessEvidence.omittedUnresolvedCallerCount,1);
+  }
   {
     const cc={status:'comparable',contracts:[],sqlDeclarationComparison:{status:'comparable',reason:null,declarations:[],graphLinks:[],checks:checkDropTest}};
     const run=budget=>planChange({baseSha,headSha,catalog:validShell,diffEntries:[],budget,contractComparison:cc});
