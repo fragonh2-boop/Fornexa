@@ -48,5 +48,5 @@ test("ambiguous response never retries, returns no key and shows uncertainty",as
  }
 });
 test("unauthenticated or foreign origin cannot call mutation",async()=>{
- for(const args of [[false,"https://example.test"],[true,"https://other.test"]] as const){const r=await invoke([],complete,...args);assert.equal(r.count,0);assert.ok([401,403].includes(r.response.status));assert.equal(r.reads.length,0)}
+ for(const [authenticated,origin] of [[false,"https://example.test"],[true,"https://other.test"]] as const){const r=await invoke([],complete,authenticated,origin);assert.equal(r.count,0);assert.ok([401,403].includes(r.response.status));assert.equal(r.reads.length,0)}
 });
