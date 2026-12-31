@@ -156,7 +156,8 @@ test("orders PATCH enforces lifecycle transitions, atomic CAS and parameterized 
   assert.match(routeSource, /allowedNext\.includes\(mappedStatus\)/);
   assert.match(routeSource, /from "@\/lib\/order-status"/);
   // Compare-and-swap atomic transition against TOCTOU race conditions
-  assert.match(routeSource, /updateQuery\.eq\("status", existingOrder\.status\)/);
+  assert.match(routeSource, /p_expected_status:\s*existingOrder\.status/);
+  assert.match(routeSource, /\.rpc\("fornexa_patch_order_with_audit"/);
   assert.match(routeSource, /status: 409/);
   // Parameter decoding with safe URI protection
   assert.match(routeSource, /decodeURIComponent\(String\(body\.code\)\)/);

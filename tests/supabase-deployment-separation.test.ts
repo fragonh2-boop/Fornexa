@@ -19,9 +19,9 @@ import {
 const sha256 = (filePath: string) =>
   createHash("sha256").update(readFileSync(filePath)).digest("hex");
 
-test("active deployment chain preserves 44 historical versions, Tickets #165, and single atomic WMS E2 cut in unified natural/CLI order", () => {
+test("active deployment chain preserves 44 historical versions, Tickets #165, atomic WMS E2 and atomic Partidas PATCH in unified natural/CLI order", () => {
   const ordered = collectOrderedMigrations(MIGRATIONS_DIR);
-  assert.equal(ordered.length, 46, "Expected 44 historical + Tickets #165 + single atomic WMS E2 migration");
+  assert.equal(ordered.length, 47, "Expected 44 historical + Tickets #165 + atomic WMS E2 + atomic Partidas PATCH migrations");
 
   assert.equal(ordered[0].file, "20260807_customs_core.sql");
   assert.equal(ordered[2].file, "20260812_fornexa_operational_core.sql");
@@ -36,6 +36,7 @@ test("active deployment chain preserves 44 historical versions, Tickets #165, an
   assert.equal(ordered[44].file, "20261201090000_user_tickets_auto_close.sql");
   assert.deepEqual(ordered.slice(45).map(m => m.file), [
     "20261208120000_wms_e2_replenishment_atomic.sql",
+    "20261231080000_order_patch_atomic_audit.sql",
   ]);
 });
 

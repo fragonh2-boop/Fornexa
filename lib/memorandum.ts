@@ -23,6 +23,13 @@ export const memorandumCommitCoverage = 691;
 
 export const memorandumPending: MemorandumPending[] = [
   {
+    area: "Técnico",
+    title: "Partidas — guardado y auditoría atómicos",
+    summary: "Candidatura limitada al PATCH de Partidas: una función transaccional conserva el CAS de estado y registra los datos antes y después, incluida la fecha solicitada, o revierte la escritura si falla la auditoría. Pendiente de ensayo PostgreSQL aislado y CI; sin cambios en POST ni en permisos de tablas.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
     area: "Funcional",
     title: "Órdenes — contraste y ancho de nuevas direcciones",
     summary: "Candidatura limitada a contraste de campos activos y ayudas, y apilado de la fila de nueva dirección cuando el ancho del contenedor principal es insuficiente. Conserva el diseño A2 validado, la estructura de recogida/entrega, los campos y su orden; sin cambios de lógica, datos ni permisos. Pendiente de CI y prueba visual.",

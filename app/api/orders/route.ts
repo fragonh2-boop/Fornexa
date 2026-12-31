@@ -685,80 +685,42 @@ export async function PATCH(request: Request) {
     updatePayload.requested_pickup_start = rawDate ? dateOrNull(rawDate) : null;
   }
 
-  let updateQuery = supabase
-    .from("orders")
-    .update(updatePayload)
-    .eq("id", existingOrder.id)
-    .eq("tenant_id", tenantId);
-
-  // Compare-and-swap para toda escritura explícita de estado, incluso si al leer era el mismo.
-  // Otra operación puede haber cambiado el estado entre esa lectura y el UPDATE.
-  if (updatePayload.status !== undefined) {
-    updateQuery = updateQuery.eq("status", existingOrder.status);
+  // The SQL function locks the row, preserves the existing explicit status CAS,
+  // and writes its audit record in the same transaction. No direct PATCH update.
+  let updatedOrder;
+  try {
+    const { data, error: updateError } = await supabase.rpc("fornexa_patch_order_with_audit", {
+      p_tenant: tenantId,
+      p_actor: userId,
+      p_id: existingOrder.id,
+      p_expected_status: existingOrder.status,
+      p_values: updatePayload,
+      p_user_agent: request.headers.get("user-agent"),
+      p_ip: request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || null,
+    });
+    if (updateError) {
+      console.error("Orders API PATCH atomic write error", updateError);
+      return NextResponse.json({ error: "No se pudo confirmar la actualización y su auditoría." }, { status: 500 });
+    }
+    updatedOrder = data;
+  } catch (updateError) {
+    // A transport failure may be ambiguous: do not retry or claim rollback.
+    console.error("Orders API PATCH atomic write error", updateError);
+    return NextResponse.json({ error: "No se pudo confirmar la actualización y su auditoría." }, { status: 500 });
   }
 
-  const { data: updatedOrder, error: updateError } = await updateQuery
-    .select(`
-      id,
-      code,
-      customer_reference,
-      packages,
-      gross_weight,
-      volume,
-      linear_meters,
-      goods_description,
-      adr,
-      status,
-      created_at,
-      updated_at,
-      service:service_catalog!orders_service_id_fkey(code, name)
-    `)
-    .maybeSingle();
-
-  if (updateError) {
-    console.error("Orders API PATCH update error", updateError);
-    return NextResponse.json({ error: "No se pudo actualizar la orden." }, { status: 500 });
-  }
-
-  if (!updatedOrder) {
+  if (updatedOrder === null) {
     return NextResponse.json({
       error: "Conflicto de concurrencia: el estado de la orden cambió concurrentemente durante la operación.",
     }, { status: 409 });
   }
 
-  const isStatusChange = updatePayload.status !== undefined && updatePayload.status !== existingOrder.status;
-  const isRelaunch = isStatusChange && updatePayload.status === "READY";
-  const auditAction = isRelaunch ? "RELAUNCH" : (isStatusChange ? "STATUS_CHANGE" : "UPDATE");
-
-  try {
-    await supabase.from("audit_events").insert({
-      tenant_id: tenantId,
-      entity_type: "ORDER",
-      entity_id: existingOrder.id,
-      business_id: existingOrder.business_id,
-      action: auditAction,
-      actor_user_id: userId,
-      source_channel: "FORNEXA_WEB",
-      user_agent: request.headers.get("user-agent"),
-      ip_address: request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || null,
-      changed_fields: Object.keys(updatePayload),
-      before_data: {
-        id: existingOrder.id,
-        code: existingOrder.code,
-        status: existingOrder.status,
-        customer_reference: existingOrder.customer_reference,
-        service_id: existingOrder.service_id,
-        packages: existingOrder.packages,
-        gross_weight: existingOrder.gross_weight,
-        volume: existingOrder.volume,
-        linear_meters: existingOrder.linear_meters,
-        goods_description: existingOrder.goods_description,
-        metadata: existingOrder.metadata,
-      },
-      after_data: updatedOrder,
-    });
-  } catch (auditErr) {
-    console.warn("Orders API PATCH audit event warning", auditErr);
+  // A malformed/ambiguous RPC response is not a confirmed save.
+  if (!updatedOrder || typeof updatedOrder !== "object" || Array.isArray(updatedOrder)
+    || updatedOrder.id !== existingOrder.id || updatedOrder.code !== existingOrder.code
+    || typeof updatedOrder.status !== "string" || !Object.hasOwn(STATUS_LABELS, updatedOrder.status)
+    || typeof updatedOrder.updated_at !== "string" || !updatedOrder.updated_at) {
+    return NextResponse.json({ error: "No se pudo confirmar la actualización y su auditoría." }, { status: 500 });
   }
 
   return NextResponse.json({
