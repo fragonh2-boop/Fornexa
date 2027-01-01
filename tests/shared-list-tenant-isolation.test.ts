@@ -7,7 +7,9 @@ const read = (path: string) => readFileSync(new URL(`../${path}`, import.meta.ur
 for (const surface of ["clientes", "aduanas", "epod-cmr"]) {
   test(`shared ${surface} loader resolves authenticated tenant before service-role reads`, () => {
     const source = read(`app/dashboard/${surface}/page.tsx`);
-    const guard = source.indexOf("if (!auth) return [];");
+    const guard = source.indexOf(surface === "epod-cmr"
+      ? 'if (!auth) return { rows: [], availability: "context-unconfirmed" };'
+      : "if (!auth) return [];");
     assert.match(source, /const auth = await getAuthenticatedOrReviewContext\(\);/);
     assert.ok(guard >= 0 && guard < source.indexOf("const supabase = createSupabaseAdmin()"));
     assert.match(source, /\.eq\("tenant_id", auth\.tenantId\)/);

@@ -1,24 +1,6 @@
-"use client";
-
 import Link from "next/link";
-import { FormEvent, useState } from "react";
 
 export default function TrackingPage() {
-  const [code, setCode] = useState("");
-  const [message, setMessage] = useState("");
-
-  function handleSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const cleanCode = code.trim();
-
-    if (cleanCode.length < 6) {
-      setMessage("Introduce un código de seguimiento válido.");
-      return;
-    }
-
-    setMessage(`Consulta preparada para ${cleanCode}. La conexión con expediciones reales se activará en la siguiente fase.`);
-  }
-
   return (
     <main className="tracking-page">
       <header className="tracking-header">
@@ -28,28 +10,22 @@ export default function TrackingPage() {
 
       <section className="tracking-hero">
         <div>
-          <span className="card-kicker">PUBLIC TRACKING</span>
-          <h1>Consulta tu expedición sin iniciar sesión.</h1>
-          <p>Accede desde la URL recibida, introduce el código de seguimiento o escanea el QR asociado a la expedición.</p>
+          <span className="card-kicker">SEGUIMIENTO PÚBLICO · NO DISPONIBLE</span>
+          <h1>El seguimiento público aún no está disponible.</h1>
+          <p>Esta funcionalidad está en preparación. Aún no se pueden consultar expediciones mediante códigos, enlaces ni QR desde esta página.</p>
         </div>
 
-        <form className="tracking-card" onSubmit={handleSubmit}>
-          <label className="auth-field">
-            Código de seguimiento
-            <input value={code} onChange={(event) => setCode(event.target.value)} placeholder="Ej. FX-260071" autoFocus />
-          </label>
-          <button className="auth-submit" type="submit">Consultar estado</button>
-          <div className="tracking-methods">
-            <span>URL segura</span><span>Código QR</span><span>Código manual</span>
-          </div>
-          {message && <p className="auth-message" role="status">{message}</p>}
-        </form>
+        <div className="tracking-card">
+          <h2>Consulta no habilitada</h2>
+          <p>Esta pantalla no realiza búsquedas ni muestra el estado real de una expedición.</p>
+          <p>Si ya tienes acceso a Fornexa, utiliza el enlace «Mi sesión».</p>
+        </div>
       </section>
 
       <section className="tracking-preview">
         <div className="section-heading">
           <p className="eyebrow">Información pública prevista</p>
-          <h2>Estado claro, sin exponer datos sensibles</h2>
+          <h2>Información prevista, todavía no disponible</h2>
         </div>
         <div className="metrics">
           <article><span>01</span><p>Estado actual y última actualización</p></article>

@@ -13,11 +13,15 @@ const columns: GridColumn[] = [
   { key: "reservas", label: "Reservas" },
   { key: "estado", label: "Estado" },
 ];
-export default function CmrListView({ rows, basePath = "/dashboard" }: {
+export type CmrListAvailability = "available" | "context-unconfirmed" | "unavailable";
+
+export default function CmrListView({ rows, basePath = "/dashboard", availability = "available" }: {
   rows: GridRow[];
   basePath?: "/dashboard" | "/demo";
+  availability?: CmrListAvailability;
 }) {
   const demo = basePath === "/demo";
+  const available = availability === "available";
   const metrics = {
     activos: rows.filter(row => !["Cerrado", "Entregado"].includes(String(row.estado))).length,
     pendientes: rows.filter(row => String(row.firmas) !== "3/3").length,
@@ -31,9 +35,9 @@ export default function CmrListView({ rows, basePath = "/dashboard" }: {
       </ScreenHeader>
 
       <MetricGrid items={[
-        { label: "Documentos activos", value: metrics.activos },
-        { label: "Pendientes de firma", value: metrics.pendientes },
-        { label: "Con reservas", value: metrics.reservas },
+        { label: "Documentos activos", value: available ? metrics.activos : "—" },
+        { label: "Pendientes de firma", value: available ? metrics.pendientes : "—" },
+        { label: "Con reservas", value: available ? metrics.reservas : "—" },
       ]} />
 
       <section className={styles.panel}>
@@ -41,15 +45,15 @@ export default function CmrListView({ rows, basePath = "/dashboard" }: {
           <div><span>CMR LIVE</span><h2>Documentos recientes</h2></div>
           <p>{demo ? "Ejemplos ficticios de documentación CMR. No se emiten documentos reales." : "Datos reales del modelo CMR en Supabase."}</p>
         </div>
-        <DataGrid
+        {!available ? <p role="alert"><strong>{availability === "context-unconfirmed" ? "No se ha podido confirmar tu sesión o acceso al listado de CMR." : "No se ha podido consultar el listado de CMR."}</strong> Los indicadores no están disponibles. Recarga la página; si persiste, verifica la emisión con el responsable antes de volver a emitir.</p> : <DataGrid
           storageKey={demo ? "demo-cmr-documents" : "cmr-documents"}
           persistPreferences={!demo}
           columns={columns}
           rows={rows}
           rowHrefs={rows.map(row => `${basePath}/epod-cmr/${row.cmr}`)}
           searchPlaceholder="Buscar por CMR, expedición, viaje, ruta o estado"
-          emptyMessage="No hay documentos CMR que coincidan con los filtros."
-        />
+          emptyMessage="No hay documentos CMR disponibles en este listado."
+        />}
       </section>
     </section>
   </main>;
