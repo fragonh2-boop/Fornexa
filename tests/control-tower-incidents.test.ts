@@ -19,7 +19,7 @@ const APPT = "00000000-0000-4000-8000-000000000003";
 const stop = { id: STOP, tenant_id: TENANT, trip_id: TRIP, sequence: 1, status: "INCIDENT" };
 const trip = { id: TRIP, tenant_id: TENANT, code: "VJ 1" };
 const appointment = { id: APPT, tenant_id: TENANT, code: "APT-1", status: "NO_SHOW",
-  planned_start: "2026-03-29T00:30:00Z", planned_end: "2026-03-29T02:00:00Z" };
+  planned_start: "2026-03-29T00:30:00Z", planned_end: "2026-03-29T02:00:00Z", priority: "HIGH" };
 const clock = new Date("2026-03-29T12:00:00Z");
 type Fixture = { data?: unknown[] | null; error?: unknown; throw?: boolean };
 type Call = { table: string; args: unknown[][] };
@@ -56,7 +56,7 @@ test("Normal session: exact tenant and explicit statuses, Madrid DST window, saf
   const r = await h.run();
   assert.equal(r.dockDate, "2026-03-29");
   assert.deepEqual(r.transport, { state: "ok", rows: [{ id: STOP, reference: "VJ 1", detail: "Parada 1", href: "/dashboard/viajes/VJ%201" }] });
-  assert.deepEqual(r.docks, { state: "ok", rows: [{ id: APPT, reference: "APT-1", detail: "2026-03-29 01:30", href: "/dashboard/muelles" }] });
+  assert.deepEqual(r.docks, { state: "ok", rows: [{ id: APPT, reference: "APT-1", detail: "2026-03-29 01:30", href: "/dashboard/muelles", appointmentPriority: "Alta" }] });
   for (const c of h.calls) {
     assert.ok(c.args.some(a => JSON.stringify(a) === JSON.stringify(["eq", "tenant_id", TENANT])));
     assert.ok(c.args.some(a => JSON.stringify(a) === JSON.stringify(["limit", 51])));
@@ -64,6 +64,7 @@ test("Normal session: exact tenant and explicit statuses, Madrid DST window, saf
   assert.ok(h.calls.find(c => c.table === "trip_stops")?.args.some(a => a.join("|") === "eq|status|INCIDENT"));
   const d = h.calls.find(c => c.table === "dock_appointments");
   assert.ok(d?.args.some(a => a.join("|") === "eq|status|NO_SHOW"));
+  assert.ok(d?.args.some(a => a.join("|") === "select|id,tenant_id,code,status,planned_start,planned_end,priority"));
   assert.ok(d?.args.some(a => a.join("|") === "lt|planned_start|2026-03-29T22:00:00.000Z"));
   assert.ok(d?.args.some(a => a.join("|") === "gt|planned_end|2026-03-28T23:00:00.000Z"));
 });
@@ -132,4 +133,18 @@ test("Dashboard production-only panel and separate states, no aggregate/SLA/muta
   assert.match(panel, /source.state === "partial"/);
   assert.match(panel, /source.state === "unavailable"/);
   assert.doesNotMatch(loader, /\.(?:insert|update|delete|rpc|upsert)\(/);
+});
+
+test("recorded dock priority is distinct from severity, unknown stays unavailable per row", async () => {
+  for (const [value,label] of [["LOW","Baja"],["NORMAL","Normal"],["HIGH","Alta"],["URGENT","Urgente"],[null,"No disponible"],[undefined,"No disponible"],["CRITICAL","No disponible"],["__proto__","No disponible"]] as const) {
+    const r=await harness({...nominal(),dock_appointments:{data:[{...appointment,priority:value}]}}).run();
+    assert.equal(r.docks.state,"ok");
+    assert.equal(r.docks.rows[0].appointmentPriority,label);
+    assert.equal(r.transport.rows[0].appointmentPriority,undefined);
+    assert.equal(r.docks.rows[0].href,"/dashboard/muelles");
+  }
+  assert.match(panel,/Prioridad de cita: \{row.appointmentPriority\}/);
+  assert.match(panel,/no es la severidad de la incidencia/);
+  assert.match(panel,/source.state !== "unavailable" && <p[^>]*>Registros mostrados: \{source.rows.length\}/);
+  assert.match(panel,/no calcula SLA ni asigna responsables/);
 });

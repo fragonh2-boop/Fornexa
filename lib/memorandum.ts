@@ -24,6 +24,13 @@ export const memorandumCommitCoverage = 691;
 export const memorandumPending: MemorandumPending[] = [
   {
     area: "Funcional",
+    title: "Control Tower — prioridad de citas y alcance de incidencias",
+    summary: "Candidatura que presenta la prioridad registrada de las citas no presentadas, sin confundirla con severidad de incidencia. Muestra los registros visualizados por fuente y diferencia lectura parcial o indisponible. No calcula SLA ni asigna responsables, ni modifica citas. Pendiente de CI y prueba visual.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
+    area: "Funcional",
     title: "CMR — emisión no confirmada",
     summary: "Candidatura para informar de la incertidumbre de una emisión y bloquear su repetición en la pantalla actual. El listado permite buscar documentos, pero su ausencia no confirma que la operación no se ejecutó. No sustituye una confirmación persistente del servidor; pendiente de CI y aceptación autenticada.",
     priority: "Ahora",
