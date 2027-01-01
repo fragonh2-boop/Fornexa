@@ -24,6 +24,13 @@ export const memorandumCommitCoverage = 691;
 export const memorandumPending: MemorandumPending[] = [
   {
     area: "Técnico",
+    title: "CMR — limitar los datos internos del histórico de lectura",
+    summary: "Candidatura para excluir del histórico los identificadores internos de procesamiento, conservando el resto de los eventos, las firmas canónicas, el orden y las autorizaciones existentes. Sin cambios de almacenamiento, emisión, permisos ni datos; pendiente de CI.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
+    area: "Técnico",
     title: "CMR y Partidas — preparación de la base de datos",
     summary: "Candidatura de migraciones aditivas para preparar por separado la emisión CMR y el guardado con auditoría de Partidas. Mantiene las rutas actuales sin cambios; las nuevas transacciones no se activarán hasta verificar la base de datos y aprobar las correspondientes entregas de aplicación. Pendiente de CI y verificación de despliegue.",
     priority: "Ahora",
