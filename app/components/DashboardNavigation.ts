@@ -74,3 +74,21 @@ export function isPlusShortcut(event: Pick<KeyboardEvent, "code" | "key" | "altK
   if (event.key === "+") return !event.altKey && !event.ctrlKey && !event.metaKey;
   return false;
 }
+
+function normalizeModuleQuery(value: string) {
+  return value.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().trim();
+}
+
+export function dashboardModuleMatches(query: string, basePath: DashboardBasePath, showTickets: boolean) {
+  if (basePath !== "/dashboard" && basePath !== "/demo") return [];
+  const tokens = normalizeModuleQuery(query).split(/\s+/).filter(Boolean);
+  const items = showTickets && basePath === "/dashboard" ? [...dashboardNavigation, ["Soporte", "/tickets"]] : dashboardNavigation;
+  return items.filter(([label, suffix]) => tokens.every(token =>
+    normalizeModuleQuery(label + " " + suffix.replace(/[-/]/g, " ")).includes(token)
+  )).map(([label, suffix]) => ({ label, href: dashboardHref(basePath, suffix) }));
+}
+
+export function isPaletteShortcut(event: Pick<KeyboardEvent, "key" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey" | "repeat" | "isComposing" | "defaultPrevented">) {
+  return !event.defaultPrevented && !event.repeat && !event.isComposing && !event.altKey && !event.shiftKey &&
+    event.ctrlKey !== event.metaKey && event.key.toLowerCase() === "k";
+}

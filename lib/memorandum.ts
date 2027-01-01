@@ -24,6 +24,13 @@ export const memorandumCommitCoverage = 691;
 export const memorandumPending: MemorandumPending[] = [
   {
     area: "Funcional",
+    title: "Navegación rápida por módulos",
+    summary: "Candidatura de buscador del menú compartido mediante botón y atajo Ctrl/Cmd+K. Conserva la jerarquía, los permisos de navegación y el aislamiento de la demo. No busca registros ni ejecuta operaciones. Pendiente de CI y prueba visual y de teclado.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
+    area: "Funcional",
     title: "CMR — emisión no confirmada",
     summary: "Candidatura para informar de la incertidumbre de una emisión y bloquear su repetición en la pantalla actual. El listado permite buscar documentos, pero su ausencia no confirma que la operación no se ejecutó. No sustituye una confirmación persistente del servidor; pendiente de CI y aceptación autenticada.",
     priority: "Ahora",
