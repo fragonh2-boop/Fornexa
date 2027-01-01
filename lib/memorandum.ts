@@ -23,6 +23,13 @@ export const memorandumCommitCoverage = 691;
 
 export const memorandumPending: MemorandumPending[] = [
   {
+    area: "Técnico",
+    title: "CMR y Partidas — preparación de la base de datos",
+    summary: "Candidatura de migraciones aditivas para preparar por separado la emisión CMR y el guardado con auditoría de Partidas. Mantiene las rutas actuales sin cambios; las nuevas transacciones no se activarán hasta verificar la base de datos y aprobar las correspondientes entregas de aplicación. Pendiente de CI y verificación de despliegue.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
     area: "Funcional",
     title: "Órdenes — contraste y ancho de nuevas direcciones",
     summary: "Candidatura limitada a contraste de campos activos y ayudas, y apilado de la fila de nueva dirección cuando el ancho del contenedor principal es insuficiente. Conserva el diseño A2 validado, la estructura de recogida/entrega, los campos y su orden; sin cambios de lógica, datos ni permisos. Pendiente de CI y prueba visual.",
