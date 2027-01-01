@@ -14,10 +14,12 @@ export default function ControlTowerIncidentsPanel({ data }: { data: ControlTowe
         <div><p className={styles.eyebrow}>EXCEPCIONES</p><h2>Incidencias registradas</h2></div>
       </div>
       {!data && <p className={styles.itemState}>No disponible en este modo.</p>}
+      {data && <p>La prioridad de cita no es la severidad de la incidencia. Esta vista no calcula SLA ni asigna responsables.</p>}
       {sources.map(({ title, source, label, action }) => (
         <section key={title}>
           <h3>{title}</h3>
           {source.state === "unavailable" && <p className={styles.itemState}>Datos no disponibles.</p>}
+          {source.state !== "unavailable" && <p className={styles.itemState}>Registros mostrados: {source.rows.length} {source.state === "partial" ? "(lectura parcial)" : "(en esta fuente y alcance)"}</p>}
           {source.state === "partial" && <p className={styles.itemState}>Lectura parcial (hasta 50 registros); puede haber más o registros sin verificar.</p>}
           {source.state === "ok" && source.rows.length === 0 && <p className={styles.itemState}>Sin registros en esta fuente y alcance.</p>}
           {source.rows.length > 0 && (
@@ -25,7 +27,7 @@ export default function ControlTowerIncidentsPanel({ data }: { data: ControlTowe
               <div className={`${styles.rowTrips} ${styles.head}`}><span>Referencia</span><span>Parada / inicio previsto</span><span>Estado registrado</span><span>Consultar</span></div>
               {source.rows.map(row => (
                 <Link href={row.href} key={row.id} className={styles.rowTrips}>
-                  <strong>{row.reference}</strong><span>{row.detail}</span><span>{label}</span><span>{action}</span>
+                  <strong>{row.reference}</strong><span>{row.detail}{row.appointmentPriority !== undefined && <><br /><small>Prioridad de cita: {row.appointmentPriority}</small></>}</span><span>{label}</span><span>{action}</span>
                 </Link>
               ))}
             </div>

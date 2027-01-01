@@ -4,7 +4,8 @@ import { calendarParts, shiftDate, zonedInstant } from "./operational-calendar";
 
 const DISPLAY_LIMIT = 50;
 const TIMEZONE = "Europe/Madrid";
-type Row = { id: string; reference: string; detail: string; href: string };
+type DockPriorityLabel = "Baja" | "Normal" | "Alta" | "Urgente" | "No disponible";
+type Row = { id: string; reference: string; detail: string; href: string; appointmentPriority?: DockPriorityLabel };
 type Source = { state: "ok" | "partial" | "unavailable"; rows: Row[] };
 export type ControlTowerIncidents = { transport: Source; docks: Source; dockDate: string | null };
 const unavailable = (): Source => ({ state: "unavailable", rows: [] });
@@ -53,10 +54,21 @@ async function transportIncidents(tenant: string): Promise<Source> {
   }
 }
 
+// Appointment priority is a recorded booking property, not incident severity or SLA.
+function dockPriorityLabel(value: unknown): DockPriorityLabel {
+  switch (value) {
+    case "LOW": return "Baja";
+    case "NORMAL": return "Normal";
+    case "HIGH": return "Alta";
+    case "URGENT": return "Urgente";
+    default: return "No disponible";
+  }
+}
+
 async function dockIncidents(tenant: string, from: string, until: string): Promise<Source> {
   try {
     const db = createSupabaseAdmin();
-    const result = await db.from("dock_appointments").select("id,tenant_id,code,status,planned_start,planned_end")
+    const result = await db.from("dock_appointments").select("id,tenant_id,code,status,planned_start,planned_end,priority")
       .eq("tenant_id", tenant).eq("status", "NO_SHOW").lt("planned_start", until)
       .gt("planned_end", from).order("planned_start").order("id").limit(DISPLAY_LIMIT + 1);
     if (result.error || !Array.isArray(result.data)) return unavailable();
@@ -73,7 +85,7 @@ async function dockIncidents(tenant: string, from: string, until: string): Promi
       }
       seen.add(row.id);
       const local = calendarParts(new Date(start), TIMEZONE);
-      rows.push({ id: row.id, reference: row.code, detail: local.date + " " + local.time, href: "/dashboard/muelles" });
+      rows.push({ id: row.id, reference: row.code, detail: local.date + " " + local.time, href: "/dashboard/muelles", appointmentPriority: dockPriorityLabel(row.priority) });
     }
     return { state: partial ? "partial" : "ok", rows };
   } catch {
