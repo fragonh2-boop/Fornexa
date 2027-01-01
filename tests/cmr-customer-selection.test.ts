@@ -40,7 +40,7 @@ test("the CMR form exposes a bounded master selection while production remains e
   assert.match(workspace, /selectedCmrCustomerCodes\(codes,availableCustomers\)/);
   assert.match(workspace, /!simulation&&customerLoadError/);
   assert.match(workspace, /hasValidCmrCustomerSelection\(form\.customerIds,availableCustomers\)/);
-  assert.match(workspace, /if\(missing\.length\|\|issuing\|\|issued\)return;/);
+  assert.match(workspace, /if\(missing\.length\|\|issuing\|\|issued\|\|issuingRef\.current\|\|reviewRequiredRef\.current\|\|issuedRef\.current\)return;/);
   assert.doesNotMatch(workspace, /\/api\/customers|createSupabase|auth-context/);
   const demo = source("app/demo/epod-cmr/nuevo/page.tsx");
   assert.match(demo, /<NewCmrWorkspace simulation/);

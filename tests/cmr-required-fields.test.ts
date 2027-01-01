@@ -44,9 +44,9 @@ test("UI and API use the same presence rules before issuance, retaining distinct
   assert.match(ui, /\.\.\.missingCmrRequiredTextFields\(form\),isCmrAdrRegimeMissing\(form\)&&"Régimen ADR"/);
   assert.match(ui, /form\.source==="expedicion"&&!form\.expediciones\.length&&"Expedición"/);
   assert.match(ui, /hasValidCmrCustomerSelection\(form\.customerIds,availableCustomers\)/);
-  assert.match(ui, /disabled=\{missing\.length>0\|\|issuing\}/);
+  assert.match(ui, /disabled=\{missing\.length>0\|\|issuing\|\|reviewRequired\}/);
   assert.match(ui, /Falta: \{missing\.join\(", "\)\}/);
-  assert.match(ui, /if\(missing\.length\|\|issuing\|\|issued\)return;/);
+  assert.match(ui, /if\(missing\.length\|\|issuing\|\|issued\|\|issuingRef\.current\|\|reviewRequiredRef\.current\|\|issuedRef\.current\)return;/);
   const simulationGuard = ui.indexOf('if(simulation){setNotice("Emisión simulada:');
   const issueRequest = ui.indexOf('fetch("/api/cmr"');
   assert.ok(simulationGuard >= 0 && issueRequest > simulationGuard);
