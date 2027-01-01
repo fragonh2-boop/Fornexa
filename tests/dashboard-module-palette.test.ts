@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
+import { stripTypeScriptTypes } from "node:module";
 import { dashboardModuleMatches, dashboardNavigation, isPaletteShortcut, isPlusShortcut } from "../app/components/DashboardNavigation.ts";
 
 const source = readFileSync(new URL("../app/components/DashboardSidebarView.tsx", import.meta.url), "utf8");
@@ -49,4 +50,34 @@ test("accessible modal uses local known links, explicit focus and blocks creatio
   assert.match(source,/dashboardModuleMatches\(query, basePath, showTickets\)/);
   assert.match(source,/prefetch=\{demo \? false : undefined\}/);
   assert.doesNotMatch(source,/fetch\(|localStorage|sessionStorage|createSupabase|auth-context/);
+});
+
+test("Escape closes a nonempty search dialog in a single keypress without navigation", () => {
+  const start = source.indexOf("  function handlePaletteKey("), end = source.indexOf("\n\n  useEffect", start);
+  assert.ok(start >= 0 && end > start);
+  const handler = stripTypeScriptTypes(source.slice(start, end));
+  const make = new Function("dialogRef", "searchRef", handler + "\nreturn handlePaletteKey;");
+  let closed = 0, prevented = 0;
+  const dialog = { open: true, close() { closed++; this.open = false; }, querySelectorAll() { throw new Error("Escape must not navigate"); } };
+  const search = { value: "nonempty" };
+  const run = make({ current: dialog }, { current: search });
+  const event = { key: "Escape", target: search, nativeEvent: { isComposing: false }, defaultPrevented: false,
+    altKey: false, ctrlKey: false, metaKey: false, shiftKey: false, preventDefault() { prevented++; } };
+  run(event);
+  assert.equal(closed, 1);
+  assert.equal(prevented, 1);
+  assert.equal(dialog.open, false);
+  run(event);
+  assert.equal(closed, 1, "Closed dialog should not be closed again");
+});
+
+test("Escape preserves IME, prevented events and modified shortcuts", () => {
+  const start = source.indexOf("  function handlePaletteKey("), end = source.indexOf("\n\n  useEffect", start);
+  const make = new Function("dialogRef", "searchRef", stripTypeScriptTypes(source.slice(start, end)) + "\nreturn handlePaletteKey;");
+  let closed = 0, prevented = 0;
+  const run = make({ current: { open: true, close() { closed++; } } }, { current: {} });
+  const event = { key: "Escape", target: {}, nativeEvent: { isComposing: false }, defaultPrevented: false, altKey: false, ctrlKey: false, metaKey: false, shiftKey: false, preventDefault() { prevented++; } };
+  for (const override of [{nativeEvent:{isComposing:true}}, {defaultPrevented:true}, {ctrlKey:true}, {altKey:true}, {metaKey:true}, {shiftKey:true}]) run({...event,...override});
+  assert.equal(closed,0);
+  assert.equal(prevented,0);
 });

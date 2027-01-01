@@ -32,6 +32,12 @@ export default function DashboardSidebarView({ basePath = "/dashboard", sessionA
 
   function handlePaletteKey(event: ReactKeyboardEvent<HTMLDialogElement>) {
     if (event.defaultPrevented || event.nativeEvent.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    // Native search inputs otherwise consume the first Escape to clear their value.
+    if (event.key === "Escape" && dialogRef.current?.open) {
+      event.preventDefault();
+      dialogRef.current.close();
+      return;
+    }
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp" && event.key !== "Enter") return;
     const links = Array.from(dialogRef.current?.querySelectorAll<HTMLAnchorElement>("[data-palette-result]") ?? []);
     const target = event.target;
