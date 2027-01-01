@@ -24,6 +24,13 @@ export const memorandumCommitCoverage = 691;
 export const memorandumPending: MemorandumPending[] = [
   {
     area: "Funcional",
+    title: "Navegación rápida por módulos",
+    summary: "Candidatura de buscador del menú compartido mediante botón y atajo Ctrl/Cmd+K. Conserva la jerarquía, los permisos de navegación y el aislamiento de la demo. No busca registros ni ejecuta operaciones. Pendiente de CI y prueba visual y de teclado.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
+    area: "Funcional",
     title: "Tracking público — disponibilidad explícita",
     summary: "Candidatura que identifica el seguimiento público como no disponible antes de solicitar información. Elimina la consulta simulada sin conexión y conserva la navegación y la descripción de capacidades futuras. No activa enlaces ni QR, no consulta expediciones y no modifica datos. Pendiente de CI y prueba visual.",
     priority: "Ahora",

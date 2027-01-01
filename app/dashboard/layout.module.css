@@ -267,3 +267,48 @@
     overflow: visible;
   }
 }
+
+.paletteTrigger {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 16px;
+  padding: 8px 10px;
+  border: 1px solid #c8d3df;
+  border-radius: 9px;
+  background: #f7f9fc;
+  color: #23364a;
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.paletteTrigger kbd { color: #536479; font-size: 10px; white-space: nowrap; }
+.paletteDialog {
+  width: min(520px, calc(100vw - 32px));
+  max-height: min(680px, calc(100dvh - 32px));
+  margin: auto;
+  padding: 20px;
+  overflow: auto;
+  border: 1px solid #c8d3df;
+  border-radius: 14px;
+  background: #fff;
+  color: #172436;
+  box-shadow: 0 16px 70px rgba(18, 32, 52, .22);
+}
+.paletteDialog::backdrop { background: rgba(18, 32, 52, .48); }
+.paletteHeader { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.paletteHeader h2 { margin: 0; font-size: 18px; }
+.paletteHeader button { padding: 7px 10px; border: 1px solid #c8d3df; border-radius: 8px; background: #fff; color: #23364a; cursor: pointer; }
+.paletteLabel { display: block; margin-top: 16px; font-size: 13px; font-weight: 700; }
+.paletteDialog input { box-sizing: border-box; width: 100%; margin-top: 6px; padding: 10px; min-height: 42px; border: 1px solid #aebccd; border-radius: 8px; background: #fff; color: #172436; font: inherit; }
+.paletteHint, .paletteCount { margin: 10px 0; color: #536479; font-size: 12px; }
+.paletteResults { list-style: none; margin: 0; padding: 0; display: grid; gap: 3px; }
+.paletteResults a { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 10px 12px; border-radius: 8px; color: #172436; font-size: 14px; }
+.paletteResults a[aria-current="page"], .paletteResults a:hover { background: #eef4fa; }
+.paletteResults a span { color: #536479; font-size: 11px; }
+.paletteTrigger:focus-visible, .paletteDialog :is(button,input,a):focus-visible { outline: 2px solid #005d8f; outline-offset: 2px; }
+@media print { .paletteDialog, .paletteTrigger { display: none !important; } }
