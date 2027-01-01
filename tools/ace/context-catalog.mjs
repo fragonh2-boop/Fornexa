@@ -28,6 +28,7 @@ const ANALYZER_RULE_FILES = [
   './context-storage-helper-probe.mjs',
   './context-sql-lineage-probe.mjs',
   './context-rpc-sql-witness.mjs',
+  './context-rpc-transition.mjs',
   './context-sql-check-history.mjs',
   './context-profiles.mjs',
   './context-graph.mjs',
