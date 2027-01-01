@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { resolveCmrBrowserAccessKey, tryCacheIssuedCmr } from "../lib/cmr-browser-cache.ts";
+import { classifyCmrIssueResponse } from "../lib/cmr-issue-response.ts";
 
 const detail = readFileSync("app/dashboard/epod-cmr/[cmr]/CmrDocumentWorkspace.tsx", "utf8");
 const creation = readFileSync("app/dashboard/epod-cmr/nuevo/NewCmrWorkspace.tsx", "utf8");
@@ -68,31 +69,47 @@ test("detail issues its normal private GET with explicit key or session despite 
   }
 });
 
+// Exercise the exact handler and real cache helper with synthetic dependencies.
+function makeEmissionRunner() {
+  const start = creation.indexOf(" function requireIssuanceReview()");
+  const end = creation.indexOf(" async function shareQr(){", start);
+  assert.ok(start >= 0 && end > start);
+  const emit = creation.slice(start, end).replace("let outcome: CmrIssueOutcome;", "let outcome;");
+  return new Function("missing", "issuing", "issued", "simulation", "window", "setIssuing", "setNotice", "parseExpeditionRefs", "expeditionInput", "stopDetails", "form", "sourceLines", "goodsLinesFromPartidas", "fetch", "setIssued", "localStorage", "tryCacheIssuedCmr", "classifyCmrIssueResponse", "setReviewRequired", "const issuingRef={current:false},reviewRequiredRef={current:false},issuedRef={current:false};"+emit+"return emit()");
+}
+
 test("server-confirmed emission stays successful when optional local storage fails", async () => {
-  // Exercise the existing handler itself with synthetic dependencies; no HTTP or real storage.
-  const emit = creation.slice(creation.indexOf(" async function emit(){"), creation.indexOf(" async function shareQr(){"));
-  const run = new Function("missing", "issuing", "issued", "simulation", "window", "setIssuing", "setNotice", "parseExpeditionRefs", "expeditionInput", "stopDetails", "form", "sourceLines", "goodsLinesFromPartidas", "fetch", "setIssued", "localStorage", "tryCacheIssuedCmr", emit + "return emit()");
+  const run = makeEmissionRunner();
   for (const storage of [{ getItem: unavailable, setItem: unavailable }, { getItem: () => "{}", setItem: unavailable }, { getItem: () => "[]", setItem: unavailable }]) {
-    const result = { cmrNumber: cmr, cmrKey: "FAKE-KEY", issuedAt: "2026-01-01" };
+    const result = { id:"FAKE-ID", cmrNumber: cmr, cmrKey: "FAKE-KEY", issuedAt: "2026-01-01", status:"Emitido", detailUrl:"/detail", qrUrl:"/qr", qrPayload:"https://example.test/qr" };
     const notices: string[] = [];
     const confirmed: unknown[] = [];
     const busy: boolean[] = [];
+    const review: boolean[] = [];
     let posts = 0;
-    await run([], false, null, false, { confirm: () => true }, (value: boolean) => busy.push(value), (value: string) => notices.push(value), () => ["FAKE-EXP"], "", [], { carga: "Origen", entrega: "Destino" }, [], () => [], async () => { posts++; return { ok: true, json: async () => result }; }, (value: unknown) => confirmed.push(value), storage, tryCacheIssuedCmr);
+    await run([], false, null, false, { confirm: () => true }, (value: boolean) => busy.push(value), (value: string) => notices.push(value), () => ["FAKE-EXP"], "", [], { carga: "Origen", entrega: "Destino" }, [], () => [], async () => { posts++; return { ok: true, status:201, json: async () => result }; }, (value: unknown) => confirmed.push(value), storage, tryCacheIssuedCmr, classifyCmrIssueResponse, (value:boolean) => review.push(value));
     assert.equal(posts, 1);
     assert.deepEqual(confirmed, [result]);
     assert.deepEqual(busy, [true, false]);
+    assert.deepEqual(review, []);
     assert.match(notices.at(-1) ?? "", /FAKE-CMR emitido.*No se ha podido guardar la copia local.*documento está emitido/);
   }
 });
 
 test("failed server response never caches or marks a CMR issued", async () => {
-  const emit = creation.slice(creation.indexOf(" async function emit(){"), creation.indexOf(" async function shareQr(){"));
-  const run = new Function("missing", "issuing", "issued", "simulation", "window", "setIssuing", "setNotice", "parseExpeditionRefs", "expeditionInput", "stopDetails", "form", "sourceLines", "goodsLinesFromPartidas", "fetch", "setIssued", "localStorage", "tryCacheIssuedCmr", emit + "return emit()");
-  const notices: string[] = [];
-  let confirmations = 0, accesses = 0;
-  await run([], false, null, false, { confirm: () => true }, () => {}, (value: string) => notices.push(value), () => ["FAKE-EXP"], "", [], { carga: "Origen", entrega: "Destino" }, [], () => [], async () => ({ ok: false, json: async () => ({ error: "server rejected" }) }), () => { confirmations++; }, { getItem: () => { accesses++; }, setItem: () => { accesses++; } }, tryCacheIssuedCmr);
-  assert.equal(confirmations, 0);
-  assert.equal(accesses, 0);
-  assert.equal(notices.at(-1), "server rejected");
+  const run = makeEmissionRunner();
+  for (const issue of [
+    { status:422, body:{error:"El CMR está incompleto."}, notice:"El CMR está incompleto.", review:[] },
+    { status:503, body:{error:"server rejected", issuanceUncertain:true}, notice:"", review:[true] },
+    { status:422, body:{error:"server rejected"}, notice:"", review:[true] },
+  ]) {
+    const notices: string[] = [];
+    const review: boolean[] = [];
+    let confirmations = 0, accesses = 0;
+    await run([], false, null, false, { confirm: () => true }, () => {}, (value: string) => notices.push(value), () => ["FAKE-EXP"], "", [], { carga: "Origen", entrega: "Destino" }, [], () => [], async () => ({ ok: false, status:issue.status, json: async () => issue.body }), () => { confirmations++; }, { getItem: () => { accesses++; }, setItem: () => { accesses++; } }, tryCacheIssuedCmr, classifyCmrIssueResponse, (value:boolean)=>review.push(value));
+    assert.equal(confirmations, 0);
+    assert.equal(accesses, 0);
+    assert.equal(notices.at(-1), issue.notice);
+    assert.deepEqual(review, issue.review);
+  }
 });
