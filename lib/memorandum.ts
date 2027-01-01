@@ -30,6 +30,13 @@ export const memorandumPending: MemorandumPending[] = [
     state: "En seguimiento",
   },
   {
+    area: "Técnico",
+    title: "Partidas — vincular edición a la identidad de la orden",
+    summary: "Candidatura para identificar la orden al guardar o relanzar desde su detalle por su identificador de registro, no por el código visible. Conserva la consulta acotada al tenant, los estados y las reglas actuales; sin migraciones ni activación de la nueva transacción. Pendiente de CI y prueba autenticada.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
     area: "Funcional",
     title: "CMR — emisión no confirmada",
     summary: "Candidatura para informar de la incertidumbre de una emisión y bloquear su repetición en la pantalla actual. El listado permite buscar documentos, pero su ausencia no confirma que la operación no se ejecutó. No sustituye una confirmación persistente del servidor; pendiente de CI y aceptación autenticada.",
