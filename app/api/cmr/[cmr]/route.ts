@@ -92,7 +92,12 @@ export async function GET(request: Request, context: { params: Promise<{ cmr: st
     };
     const document = projectCanonicalDocument(publicDocument(accessDocument), canonical);
     const canonicalEvents = [
-      ...(events ?? []).filter(event => event.event_type !== "signature_added"),
+      ...(events ?? []).filter(event => event.event_type !== "signature_added").map(event => {
+        // Internal idempotency data is not part of the readable CMR event contract.
+        const { idempotency_key: internalIdempotencyKey, ...publicEvent } = event;
+        void internalIdempotencyKey;
+        return publicEvent;
+      }),
       ...canonical.signatures.map(signature => ({ event_type: "signature_added", occurred_at: signature.signed_at, payload: { role: signature.role, canonical: true } })),
     ];
 
