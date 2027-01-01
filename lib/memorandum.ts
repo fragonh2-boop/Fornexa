@@ -23,6 +23,13 @@ export const memorandumCommitCoverage = 691;
 
 export const memorandumPending: MemorandumPending[] = [
   {
+    area: "Funcional",
+    title: "CMR — emisión no confirmada",
+    summary: "Candidatura para informar de la incertidumbre de una emisión y bloquear su repetición en la pantalla actual. El listado permite buscar documentos, pero su ausencia no confirma que la operación no se ejecutó. No sustituye una confirmación persistente del servidor; pendiente de CI y aceptación autenticada.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
     area: "Técnico",
     title: "CMR — limitar los datos internos del histórico de lectura",
     summary: "Candidatura para excluir del histórico los identificadores internos de procesamiento, conservando el resto de los eventos, las firmas canónicas, el orden y las autorizaciones existentes. Sin cambios de almacenamiento, emisión, permisos ni datos; pendiente de CI.",

@@ -1,10 +1,11 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { hasValidCmrCustomerSelection, selectedCmrCustomerCodes, type CmrCustomerOption } from "@/lib/cmr-customer-selection";
 import { missingCmrRequiredTextFields, isCmrAdrRegimeMissing } from "@/lib/cmr-required-fields";
 import { tryCacheIssuedCmr } from "@/lib/cmr-browser-cache";
+import { classifyCmrIssueResponse, CMR_UNCERTAIN_MESSAGE, type IssuedCmr, type CmrIssueOutcome } from "@/lib/cmr-issue-response";
 import styles from "./nuevo-cmr.module.css";
 
 type FormState = {
@@ -16,7 +17,6 @@ type StopOrderDraft={id:string;customerId?:string;description?:string;packages?:
 type StopDetailDraft={sequence:1|2;contactName:string;contactPhone:string;reference:string;fullAddress:string;windowStart:string;windowEnd:string;orders:StopOrderDraft[]};
 type StoredPartida={id:string;customerId?:string;codigoCliente?:string;cliente?:string;remitente?:string;destinatario?:string;origen?:string;destino?:string;bultos?:string;peso?:string;volumen?:string;mercancia?:string;descripcion?:string;contacto?:string;telefono?:string;contactoRecogida?:string;telefonoRecogida?:string;contactoEntrega?:string;telefonoEntrega?:string;referenciaCarga?:string;referenciaDescarga?:string;direccionRecogida?:string;direccionEntrega?:string;ventanaCargaInicio?:string;ventanaCargaFin?:string;ventanaEntregaInicio?:string;ventanaEntregaFin?:string;adr?:string;adrRegime?:string;unNumber?:string;adrClass?:string;packingGroup?:string;tunnelCode?:string;adrDescription?:string};
 type StoredExpedicion={id:string;customerIds?:string[];partidas?:string[];viajeId?:string};
-type IssuedCmr={id:string;cmrNumber:string;cmrKey:string;status:string;issuedAt:string;detailUrl:string;qrUrl:string;qrPayload:string;expeditionIds?:string[]};
 type AuditEvent={id:string;event_type:string;occurred_at:string;payload?:Record<string,unknown>};
 
 const EMPTY_CMR_FORM: FormState = {
@@ -50,6 +50,8 @@ export default function NewCmrWorkspace({ simulation = false, customers = [], cu
  const availableCustomers = simulation ? DEMO_CMR_CUSTOMERS : customers;
  const startingForm: FormState = simulation ? { ...initial, expediciones:["DEMO-EXP-001"], viaje:"DEMO-VJ-001", customerIds:["DEMO-C01"], expedidor:"Cliente ficticio Aurora", destinatario:"Destino ficticio", carga:"Dirección de muestra", entrega:"Destino de muestra", transportista:"Transportista ficticio", matricula:"DEMO", remolque:"", mercancia:"Mercancía de muestra", instrucciones:"Demostración: documento no emitido", adr:"", adrRegime:"", unNumber:"", adrClass:"", packingGroup:"", tunnelCode:"", adrDescription:"" } : EMPTY_CMR_FORM;
  const [form,setForm]=useState(startingForm),[notice,setNotice]=useState(""),[inheritance,setInheritance]=useState(""),[issuing,setIssuing]=useState(false);
+ const issuingRef=useRef(false),reviewRequiredRef=useRef(false),issuedRef=useRef(false);
+ const [reviewRequired,setReviewRequired]=useState(false);
  const [expeditionInput,setExpeditionInput]=useState(startingForm.expediciones.join(", "));
  const [stopDetails,setStopDetails]=useState<StopDetailDraft[]>(initialStopDetails.map(item=>({...item,fullAddress:item.sequence===1?startingForm.carga:startingForm.entrega}))),[sourceLines,setSourceLines]=useState<StoredPartida[]>([]);
  const [issued,setIssued]=useState<IssuedCmr|null>(null),[showQr,setShowQr]=useState(false),[audit,setAudit]=useState<AuditEvent[]|null>(null);
@@ -79,22 +81,27 @@ export default function NewCmrWorkspace({ simulation = false, customers = [], cu
  useEffect(()=>{inheritFromExpeditions(form.expediciones)},[]);
 
  function saveDraft(){if(simulation){setNotice("Borrador simulado: no se han persistido ni enviado datos.");return;}try{const current=JSON.parse(localStorage.getItem("fornexa-cmr-documents")||"[]");const document={id:`BORRADOR-${Date.now()}`,...form,stopDetails,status:"Borrador",createdAt:new Date().toISOString()};localStorage.setItem("fornexa-cmr-documents",JSON.stringify([document,...(Array.isArray(current)?current:[])]));setNotice("CMR guardado como borrador local.")}catch{setNotice("No se pudo guardar el borrador en este navegador.")}}
+ function requireIssuanceReview(){reviewRequiredRef.current=true;setReviewRequired(true);setNotice("")}
  async function emit(){
-  if(missing.length||issuing||issued)return;
+  if(missing.length||issuing||issued||issuingRef.current||reviewRequiredRef.current||issuedRef.current)return;
   if(simulation){setNotice("Emisión simulada: no se ha emitido ningún CMR, número, clave, QR ni auditoría oficial.");return;}
   if(!window.confirm("Se validará el documento, se asignará el número definitivo y los campos principales quedarán bloqueados. ¿Emitir CMR?"))return;
-  setIssuing(true);setNotice("");
+  issuingRef.current=true;setIssuing(true);setNotice("");
   try{
    const expeditionRefs=parseExpeditionRefs(expeditionInput);
    const communicatedStops=stopDetails.map(detail=>({...detail,fullAddress:detail.sequence===1?form.carga:form.entrega}));
    const payload={...form,expedicion:expeditionRefs[0]||undefined,expediciones:expeditionRefs,goodsLines:sourceLines.length?goodsLinesFromPartidas(sourceLines,form):undefined,stopDetails:communicatedStops};
-   const response=await fetch("/api/cmr",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});
-   const result=await response.json();if(!response.ok)throw new Error(result.error||"No se pudo emitir el CMR.");
+   let outcome: CmrIssueOutcome;
+   try{const response=await fetch("/api/cmr",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});outcome=classifyCmrIssueResponse(response.status,await response.json())}catch{outcome={kind:"uncertain"}}
+   if(outcome.kind==="uncertain"){requireIssuanceReview();return;}
+   if(outcome.kind==="rejected"){setNotice(outcome.message);return;}
+   const result=outcome.document;
+   issuedRef.current=true;
    setIssued(result);
    const cached=tryCacheIssuedCmr(()=>localStorage.getItem("fornexa-cmr-documents"),value=>localStorage.setItem("fornexa-cmr-documents",value),{id:result.cmrNumber,...form,expediciones:expeditionRefs,stopDetails:communicatedStops,status:"Emitido",cmrKey:result.cmrKey,createdAt:result.issuedAt});
    const cacheWarning=cached?"":" No se ha podido guardar la copia local en este navegador; el documento está emitido.";
    setNotice(`${result.cmrNumber} emitido · ${expeditionRefs.length||result.expeditionIds?.length||0} expedición${expeditionRefs.length===1?"":"es"} vinculada${expeditionRefs.length===1?"":"s"}. La CMR Key y el QR ya están disponibles.${cacheWarning}`);
-  }catch(error){setNotice(error instanceof Error?error.message:"No se pudo emitir el CMR.")}finally{setIssuing(false)}
+  }catch(error){setNotice(error instanceof Error?error.message:"No se pudo emitir el CMR.")}finally{issuingRef.current=false;setIssuing(false)}
  }
  async function shareQr(){if(simulation)return;if(!issued)return;setShowQr(true);try{if(navigator.share)await navigator.share({title:issued.cmrNumber,text:`CMR Key: ${issued.cmrKey}`,url:issued.qrPayload});else{await navigator.clipboard.writeText(`${issued.cmrNumber} · ${issued.cmrKey} · ${issued.qrPayload}`);setNotice("Enlace y CMR Key copiados al portapapeles.")}}catch{/* El usuario puede cerrar el diálogo nativo. */}}
  async function sendEmail(){if(simulation)return;if(!issued)return;const to=window.prompt("Dirección de email destinataria");if(!to)return;setNotice("Enviando CMR…");try{const response=await fetch(`/api/cmr/${encodeURIComponent(issued.cmrNumber)}/email`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({to,key:issued.cmrKey})});const result=await response.json();if(!response.ok)throw new Error(result.error||"No se pudo enviar.");setNotice(`CMR enviado a ${to}.`)}catch(error){setNotice(error instanceof Error?error.message:"No se pudo enviar el CMR.")}}
@@ -102,11 +109,12 @@ export default function NewCmrWorkspace({ simulation = false, customers = [], cu
 
  return <main className={styles.page}>
   <header className={styles.topbar}><div><Link href={`${basePath}/epod-cmr`}>← Documentos</Link><span>{issued?`${issued.cmrNumber} · Emitido`:"Nuevo documento"}</span></div><div className={styles.actions}>
-   {!issued?<><button className={styles.secondary} onClick={()=>window.print()}>Vista previa</button><button className={styles.secondary} onClick={saveDraft}>Guardar borrador</button><button className={styles.primary} onClick={emit} disabled={missing.length>0||issuing}>{issuing?"Emitiendo…":"Emitir CMR"}</button></>:<><button onClick={()=>window.open(`${issued.detailUrl}?print=1`,"_blank","noopener")}>Descargar PDF</button><button className={styles.secondary} onClick={shareQr}>Compartir QR</button><button className={styles.secondary} onClick={sendEmail}>Enviar email</button><button className={styles.secondary} onClick={openAudit}>Ver auditoría</button></>}
+   {!issued?<><button className={styles.secondary} onClick={()=>window.print()}>Vista previa</button><button className={styles.secondary} onClick={saveDraft}>Guardar borrador</button><button className={styles.primary} onClick={emit} disabled={missing.length>0||issuing||reviewRequired}>{issuing?"Emitiendo…":reviewRequired?"Revisar emisión":"Emitir CMR"}</button></>:<><button onClick={()=>window.open(`${issued.detailUrl}?print=1`,"_blank","noopener")}>Descargar PDF</button><button className={styles.secondary} onClick={shareQr}>Compartir QR</button><button className={styles.secondary} onClick={sendEmail}>Enviar email</button><button className={styles.secondary} onClick={openAudit}>Ver auditoría</button></>}
   </div></header>
   <section className={styles.hero}><div><p>CMR LIVE</p><h1>{issued?issued.cmrNumber:"Crear CMR"}</h1><span>{issued?"Documento definitivo emitido y sincronizado con FORNEXA Driver.":"El CMR puede proyectar una o varias expediciones; Customer ID, partidas y ADR se conservan desde el origen."}</span></div><aside><strong>{completeness}%</strong><span>{issued?"emitido":"completado"}</span>{issued?<small>CMR Key: <b>{issued.cmrKey}</b><br/>Campos principales bloqueados</small>:missing.length?<small>Falta: {missing.join(", ")}</small>:<small>Listo para emitir</small>}</aside></section>
   {customerLoadError&&!simulation&&<div role="alert" className={styles.notice}>No se ha podido cargar el maestro de clientes. No se puede emitir un CMR hasta recuperar la lectura.</div>}
   {!customerLoadError&&!availableCustomers.length&&<div role="status" className={styles.notice}>No hay clientes activos disponibles. Da de alta o activa un cliente del maestro antes de emitir un CMR.</div>}
+  {reviewRequired&&<div role="alert" className={styles.notice}>{CMR_UNCERTAIN_MESSAGE} <Link href={`${basePath}/epod-cmr`} target="_blank" rel="noopener noreferrer">Abrir listado de documentos</Link></div>}
   {notice&&<div className={styles.notice}>{notice}</div>}{inheritance&&<div className={styles.notice}>{inheritance}</div>}
   <fieldset className={styles.lockable} disabled={locked}>
    <section className={styles.card}><div className={styles.sectionTitle}><span>1</span><div><h2>Documento de origen</h2><p>El CMR es una proyección documental: puede vincular una o varias expediciones sin fusionar su identidad operativa.</p></div></div><div className={styles.grid3}><label>Crear desde<select value={form.source} onChange={e=>set("source",e.target.value)}><option value="expedicion">Expedición</option><option value="viaje">Viaje</option></select></label><label>Expediciones <small>(separadas por coma)</small><input value={expeditionInput} onChange={e=>setExpeditionInput(e.target.value)} onBlur={applyExpeditionInput} onKeyDown={e=>{if(e.key==="Enter"){e.preventDefault();applyExpeditionInput()}}} placeholder="EX-260071, EX-260072"/></label><label>Viaje / tramo documental<input value={form.viaje} onChange={e=>set("viaje",e.target.value)}/></label><label>Customer ID maestro<select multiple value={form.customerIds} disabled={customerLoadError||!availableCustomers.length} onChange={event=>selectCustomers([...event.currentTarget.selectedOptions].map(option=>option.value))}>{availableCustomers.map(item=><option key={item.code} value={item.code}>{item.code} · {item.name}</option>)}</select><small>Selecciona uno o varios clientes activos del maestro.</small></label></div></section>
