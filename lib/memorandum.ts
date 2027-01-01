@@ -24,6 +24,13 @@ export const memorandumCommitCoverage = 691;
 export const memorandumPending: MemorandumPending[] = [
   {
     area: "Funcional",
+    title: "Tracking público — disponibilidad explícita",
+    summary: "Candidatura que identifica el seguimiento público como no disponible antes de solicitar información. Elimina la consulta simulada sin conexión y conserva la navegación y la descripción de capacidades futuras. No activa enlaces ni QR, no consulta expediciones y no modifica datos. Pendiente de CI y prueba visual.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
+    area: "Funcional",
     title: "CMR — disponibilidad del listado documental",
     summary: "Candidatura que distingue una consulta correcta sin documentos del acceso no confirmado o la consulta indisponible. No presenta contadores cero ni una rejilla vacía por error; indica cómo verificar antes de repetir una emisión. Conserva filtros de tenant, orden, datos y demo. No garantiza ausencia de una emisión ni incorpora idempotencia. Pendiente de CI y prueba visual.",
     priority: "Ahora",
