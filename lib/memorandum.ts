@@ -24,6 +24,13 @@ export const memorandumCommitCoverage = 691;
 export const memorandumPending: MemorandumPending[] = [
   {
     area: "Funcional",
+    title: "Navegación rápida: cierre inmediato con Escape",
+    summary: "Corrige el doble Escape observado en navegador cuando la búsqueda contiene texto. Una pulsación cierra el diálogo y devuelve el foco al activador, sin navegar ni cambiar el atajo de creación. Mantiene protección de composición de texto y teclas modificadas. Pendiente de CI y prueba visual.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
+    area: "Funcional",
     title: "Control Tower — prioridad de citas y alcance de incidencias",
     summary: "Candidatura que presenta la prioridad registrada de las citas no presentadas, sin confundirla con severidad de incidencia. Muestra los registros visualizados por fuente y diferencia lectura parcial o indisponible. No calcula SLA ni asigna responsables, ni modifica citas. Pendiente de CI y prueba visual.",
     priority: "Ahora",
