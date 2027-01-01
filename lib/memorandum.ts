@@ -23,6 +23,13 @@ export const memorandumCommitCoverage = 691;
 
 export const memorandumPending: MemorandumPending[] = [
   {
+    area: "Funcional",
+    title: "CMR — disponibilidad del listado documental",
+    summary: "Candidatura que distingue una consulta correcta sin documentos del acceso no confirmado o la consulta indisponible. No presenta contadores cero ni una rejilla vacía por error; indica cómo verificar antes de repetir una emisión. Conserva filtros de tenant, orden, datos y demo. No garantiza ausencia de una emisión ni incorpora idempotencia. Pendiente de CI y prueba visual.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
     area: "Técnico",
     title: "Partidas — vincular edición a la identidad de la orden",
     summary: "Candidatura para identificar la orden al guardar o relanzar desde su detalle por su identificador de registro, no por el código visible. Conserva la consulta acotada al tenant, los estados y las reglas actuales; sin migraciones ni activación de la nueva transacción. Pendiente de CI y prueba autenticada.",
