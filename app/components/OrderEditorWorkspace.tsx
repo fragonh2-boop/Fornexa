@@ -218,7 +218,7 @@ export default function OrderEditorWorkspace({
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            code: order.code,
+            id: order.id,
             status: "READY",
           }),
         });
@@ -284,7 +284,7 @@ export default function OrderEditorWorkspace({
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            code: order.code,
+            id: order.id,
             ...updatedData,
             service: primaryService,
             selectedServices: comboConfig.selectionMode === "multi" ? selectedServices : undefined,
