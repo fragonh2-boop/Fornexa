@@ -14,6 +14,7 @@ import { ALIAS_FIXTURE_CONFIG } from './context-alias-provenance.mjs';
 import { plan as v7BudgetPlan } from './context-budget.mjs';
 import { CATALOG_FORMAT_VERSION, TOOL_VERSION, isKnownNonFetchPathKind, validResolvedWrapperModuleEvidence, validAmbiguousModuleEvidence, validMobileTypecheckEvidence, validLocalPathTransformEvidence } from './context-relations.mjs';
 import { nativeRootAlternative } from './context-qr-probe.mjs';
+import { validTelemetryRedactionEvidence } from './context-path-redaction-probe.mjs';
 import { compareOwnerScopedTransitions, exactTransitionEvidence, selfTestPriorEqGuard } from './context-rpc-transition.mjs';
 
 const SHA_RE = /^[a-f0-9]{40}$/;
@@ -237,6 +238,10 @@ function compareHttpLedger(base,head,diffEntries,targetModule=null) {
       (!r.resolvedModuleEvidence||validResolvedWrapperModuleEvidence(r))&&
       (!r.ambiguousModuleEvidence||validAmbiguousModuleEvidence(r))&&
       (r.localPathTransformEvidence===undefined||validLocalPathTransformEvidence(r))&&
+      (r.localPathRedactionEvidence===undefined||validTelemetryRedactionEvidence(r))&&
+      (r.kind!=='local-path-redaction-variant'||(validTelemetryRedactionEvidence(r)&&
+        [r,{path:r.localPathRedactionEvidence.definition.path,blob:r.localPathRedactionEvidence.definition.blob}].every(p=>
+          entries.some(e=>e.path===p.path&&e.blob===p.blob))))&&
       (r.kind!=='local-path-transform-variant'||(validLocalPathTransformEvidence(r)&&
         // Both point witnesses must belong to this catalog's exact file blobs.
         [r,{path:r.localPathTransformEvidence.definition.path,blob:r.localPathTransformEvidence.definition.blob}].every(p=>
@@ -2743,6 +2748,29 @@ function selfTest() {
     assert.equal(lostProof.losses.length,0);
     assert.equal(compareHttpLedger(base,{...head,httpCallsiteLedger:ledger([row])},diff).status,'incomparable');
     assert.equal(compareHttpLedger(base,{...base,httpCallsiteLedger:ledger([{...row,localPathTransformEvidence:undefined}])},diff).status,'incomparable');
+    assert.equal(compareHttpLedger(base,{...base,httpCallsiteLedger:ledger([{...row,targetIds:['api:GET /api/example']}])},diff).status,'incomparable');
+  }
+
+  {
+    const path='tests/platform-telemetry.test.ts',modulePath='lib/platform-telemetry.ts',blob='1'.repeat(40),moduleBlob='2'.repeat(40),id='test:'+path;
+    const row={path,blob,line:76,kind:'local-path-redaction-variant',sourceScope:'test',status:'known-non-fetch',reason:'local-literal-path-redaction',
+      declaredOperation:'normalizeTelemetryPath',declaredModule:modulePath,targetPath:'/regulatory/d/synthetic',sourceIds:[id],targetIds:[],
+      importEvidence:{path,blob,line:5},localPathRedactionEvidence:{scope:'literal-argument-static-redaction-definition',spec:'../lib/platform-telemetry.ts',
+        argumentLines:[76],definition:{path:modulePath,blob:moduleBlob,operation:'normalizeTelemetryPath',definitionLine:19,parameterLine:19,statementLines:[20,21,22,26]}}};
+    const ledger=observations=>({scope:'direct-wrapper-browser-and-form-static-observations',coverageComplete:false,invalidObservationCount:0,observations,observationCount:observations.length});
+    const entries=[{id,path,blob,kind:'test',module:'shared'},{id:'code:'+modulePath,path:modulePath,blob:moduleBlob,kind:'code',module:'shared'}];
+    const base={entries,httpCallsiteLedger:ledger([row])},diff=[{path:modulePath,status:'M'}];
+    const unchanged=compareHttpLedger(base,base,diff);
+    assert.equal(unchanged.status,'comparable');assert.equal(unchanged.losses.length,0);assert.equal(unchanged.newUnprovenWrappers.length,0);
+    const unproved={path,blob,line:76,kind:'wrapper-candidate',sourceScope:'test',status:'unproven-wrapper',reason:'wrapper-chain-unproven',
+      targetPath:row.targetPath,sourceIds:[id],targetIds:[],importEvidence:row.importEvidence,resolvedModuleEvidence:{path:modulePath,blob:'3'.repeat(40),role:'resolved-import-module'}};
+    const head={entries:[entries[0],{...entries[1],blob:'3'.repeat(40)}],httpCallsiteLedger:ledger([unproved])};
+    const lostProof=compareHttpLedger(base,head,diff);
+    assert.equal(lostProof.status,'comparable');assert.equal(lostProof.newUnprovenWrappers.length,1);
+    assert.equal(lostProof.newUnprovenWrappers[0].increase,1);assert.deepEqual(lostProof.newUnprovenWrappers[0].changedEvidence,[modulePath]);
+    assert.equal(lostProof.losses.length,0);
+    assert.equal(compareHttpLedger(base,{...head,httpCallsiteLedger:ledger([row])},diff).status,'incomparable');
+    assert.equal(compareHttpLedger(base,{...base,httpCallsiteLedger:ledger([{...row,localPathRedactionEvidence:undefined}])},diff).status,'incomparable');
     assert.equal(compareHttpLedger(base,{...base,httpCallsiteLedger:ledger([{...row,targetIds:['api:GET /api/example']}])},diff).status,'incomparable');
   }
 
