@@ -31,6 +31,20 @@ export const memorandumPending: MemorandumPending[] = [
   },
   {
     area: "Funcional",
+    title: "TMS — disponibilidad de listados operativos",
+    summary: "Distingue sesión no confirmada, consulta no disponible y listado vacío real en órdenes, expedientes y viajes; no muestra ceros ni tablas vacías cuando la consulta falla. Conserva consultas, filtros, acciones y reglas existentes. Pendiente CI y verificación en navegador.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
+    area: "Funcional",
+    title: "Listado aduanero — disponibilidad de expedientes",
+    summary: "Distingue una consulta correcta sin expedientes de una lectura indisponible o un acceso no confirmado. No muestra contadores cero ni una bandeja vacía por error. Mantiene consultas, alcance del tenant, orden, datos y demo. Sin cambios de API, permisos ni operaciones. Pendiente de CI y prueba visual.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
+    area: "Funcional",
     title: "Mobile — confirmación del cierre de trabajos y viajes",
     summary: "Distingue cierre confirmado, cierre previo, rechazo explícito y resultado no confirmado. Conserva la fecha registrada si el viaje ya estaba cerrado y no afirma revocación sin confirmación. Sin cambios de botones, peticiones, API, datos, permisos ni reglas. Pendiente de CI y prueba Mobile.",
     priority: "Ahora",
