@@ -30,6 +30,20 @@ export const memorandumPending: MemorandumPending[] = [
     state: "En seguimiento",
   },
   {
+    area: "Funcional",
+    title: "Detalle documental — estado no confirmado del CMR",
+    summary: "Distingue rechazo de acceso de una consulta no confirmada sin revelar existencia ni pertenencia del documento. Conserva el sondeo, la clave, el QR, impresión y campos; exige que la respuesta contenga la identidad solicitada. Sin cambios de API, permisos, datos ni operaciones. Pendiente de CI y prueba visual.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
+    area: "Funcional",
+    title: "CRM — disponibilidad del maestro de clientes",
+    summary: "Distingue sesión no confirmada, consulta no disponible y listado vacío real; no muestra ceros ni enlaces a una tabla inexistente cuando la consulta falla. Conserva filtros, navegación, relaciones, tenant y acciones existentes. Pendiente CI y verificación en navegador.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
     area: "Técnico",
     title: "ACE v8 — declaración de typecheck móvil",
     summary: "Vincula la invocación declarada del workflow APK con el script literal de mobile-driver, mediante rutas, blobs y líneas exactos. Rechaza directorios, claves y pasos previos ambiguos; no acredita ejecución de pruebas, compilación APK, cobertura en runtime ni consultas HTTP. Solo herramientas ACE; pendiente de CI completo.",
