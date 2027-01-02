@@ -24,6 +24,13 @@ export const memorandumCommitCoverage = 691;
 export const memorandumPending: MemorandumPending[] = [
   {
     area: "Funcional",
+    title: "Patio — distinguir estados de consulta",
+    summary: "Muelles valida la estructura de la respuesta e indica cuando la consulta no está confirmada; evita presentar métricas, colas vacías o disponibilidad libre como verificadas con datos pendientes, antiguos o truncados. Sin cambios en peticiones, acciones ni reglas.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
+    area: "Funcional",
     title: "Mobile — confirmación del cierre de trabajos y viajes",
     summary: "Distingue cierre confirmado, cierre previo, rechazo explícito y resultado no confirmado. Conserva la fecha registrada si el viaje ya estaba cerrado y no afirma revocación sin confirmación. Sin cambios de botones, peticiones, API, datos, permisos ni reglas. Pendiente de CI y prueba Mobile.",
     priority: "Ahora",
