@@ -17,11 +17,15 @@ export type ExpedicionListItem = {
   createdAt: string;
 };
 
-export default function ExpedicionesListView({ items, basePath = "/dashboard" }: {
+export type ListAvailability = "available" | "context-unconfirmed" | "unavailable";
+
+export default function ExpedicionesListView({ items, basePath = "/dashboard", availability = "available" }: {
   items: ExpedicionListItem[];
   basePath?: "/dashboard" | "/demo";
+  availability?: ListAvailability;
 }) {
   const demo = basePath === "/demo";
+  const available = availability === "available";
   const rows = items.map(item => ({
     id: item.id,
     pedido: item.pedido || "—",
@@ -43,13 +47,13 @@ export default function ExpedicionesListView({ items, basePath = "/dashboard" }:
       <Link href={`${basePath}/nuevo/expedicion`} className={screenButton.primary}>+ Nuevo expediente</Link>
     </ScreenHeader>
     <MetricGrid items={[
-      { label: "Activos", value: activos },
-      { label: "Albaranes consolidados", value: groupedAlbaranes },
-      { label: "Multiviaje", value: multiTrip },
-      { label: "Último expediente", value: items[0]?.id ?? "—", text: true },
+      { label: "Activos", value: available ? activos : "—" },
+      { label: "Albaranes consolidados", value: available ? groupedAlbaranes : "—" },
+      { label: "Multiviaje", value: available ? multiTrip : "—" },
+      { label: "Último expediente", value: available ? (items[0]?.id ?? "—") : "—", text: true },
     ]} />
     <section className={screenPanelClass}>
-      <DataGrid
+      {!available ? <p role="alert"><strong>{availability === "context-unconfirmed" ? "No se ha podido confirmar tu sesión o acceso al listado de expedientes." : "No se ha podido consultar el listado de expedientes."}</strong> Los indicadores no están disponibles. Recarga la página para volver a consultar.</p> : <DataGrid
         storageKey={demo ? "demo-expediciones" : "expediciones"}
         persistPreferences={!demo}
         columns={[
@@ -65,7 +69,7 @@ export default function ExpedicionesListView({ items, basePath = "/dashboard" }:
         rowHrefs={demo ? undefined : items.map(item => `/dashboard/expediciones/${encodeURIComponent(item.id)}`)}
         searchPlaceholder="Buscar por expediente, pedido, viaje, ruta, servicio o estado"
         emptyMessage="No hay expedientes todavía. Se crean automáticamente al consolidar albaranes de un pedido."
-      />
+      />}
     </section>
   </div></AppShell>;
 }

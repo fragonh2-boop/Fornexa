@@ -21,11 +21,15 @@ function formatDate(value: string | null) {
   return Number.isNaN(date.getTime()) ? "—" : new Intl.DateTimeFormat("es-ES", { dateStyle: "short", timeStyle: "short" }).format(date);
 }
 
-export default function ViajesListView({ items, basePath = "/dashboard" }: {
+export type ListAvailability = "available" | "context-unconfirmed" | "unavailable";
+
+export default function ViajesListView({ items, basePath = "/dashboard", availability = "available" }: {
   items: ViajeListItem[];
   basePath?: "/dashboard" | "/demo";
+  availability?: ListAvailability;
 }) {
   const demo = basePath === "/demo";
+  const available = availability === "available";
   const rows = items.map(trip => ({
     id: trip.id,
     expediciones: trip.expeditions.length ? trip.expeditions.join(" · ") : "Sin asignar",
@@ -45,13 +49,13 @@ export default function ViajesListView({ items, basePath = "/dashboard" }: {
       <Link href={`${basePath}/nuevo/viaje`} className={screenButton.primary}>+ Nuevo viaje</Link>
     </ScreenHeader>
     <MetricGrid items={[
-      { label: "Activos", value: activos },
-      { label: "En curso", value: enCurso },
-      { label: "Expediciones asignadas", value: expeditions },
-      { label: "Último viaje", value: items[0]?.id ?? "—", text: true },
+      { label: "Activos", value: available ? activos : "—" },
+      { label: "En curso", value: available ? enCurso : "—" },
+      { label: "Expediciones asignadas", value: available ? expeditions : "—" },
+      { label: "Último viaje", value: available ? (items[0]?.id ?? "—") : "—", text: true },
     ]} />
     <section className={screenPanelClass}>
-      <DataGrid
+      {!available ? <p role="alert"><strong>{availability === "context-unconfirmed" ? "No se ha podido confirmar tu sesión o acceso al listado de viajes." : "No se ha podido consultar el listado de viajes."}</strong> Los indicadores no están disponibles. Recarga la página para volver a consultar.</p> : <DataGrid
         storageKey={demo ? "demo-viajes-real" : "viajes-real"}
         persistPreferences={!demo}
         columns={[
@@ -68,7 +72,7 @@ export default function ViajesListView({ items, basePath = "/dashboard" }: {
         rowHrefs={items.map(trip => `${basePath}/viajes/${encodeURIComponent(trip.id)}`)}
         searchPlaceholder="Buscar por viaje, expedición, vehículo, conductor o estado"
         emptyMessage="No hay viajes reales todavía."
-      />
+      />}
     </section>
   </div></AppShell>;
 }
