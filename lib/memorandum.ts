@@ -23,6 +23,13 @@ export const memorandumCommitCoverage = 691;
 
 export const memorandumPending: MemorandumPending[] = [
   {
+    area: "Funcional",
+    title: "Carga — distinguir rechazo y confirmación de operaciones",
+    summary: "Las respuestas explícitas del motor conservan su motivo; errores de conexión, respuestas inesperadas y resultados no confirmados advierten de verificar el estado antes de repetir. La vista no atribuye auditoría a una HU solo por su estado. Sin cambiar peticiones, acciones ni idempotencia.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
     area: "Técnico",
     title: "ACE v8 — declaración de typecheck móvil",
     summary: "Vincula la invocación declarada del workflow APK con el script literal de mobile-driver, mediante rutas, blobs y líneas exactos. Rechaza directorios, claves y pasos previos ambiguos; no acredita ejecución de pruebas, compilación APK, cobertura en runtime ni consultas HTTP. Solo herramientas ACE; pendiente de CI completo.",

@@ -1,6 +1,6 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
-import { EMPTY_WMS_DATA, type WmsAction, type WmsOverviewData } from "./wms";
+import { EMPTY_WMS_DATA, wmsRpcFailure, type WmsAction, type WmsOverviewData } from "./wms";
 
 export interface WmsClientData extends WmsOverviewData {
   e2Enabled?: boolean;
@@ -44,6 +44,25 @@ export function useWmsData() {
   return { data, loading, refreshRevision, error, setError, load };
 }
 
+const UNCONFIRMED_WMS_RESULT = "No se ha podido confirmar el resultado de la operación. Actualiza y comprueba el estado real antes de volver a intentarlo.";
+
+function isWmsRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function isExplicitWmsRejection(status: number, body: Record<string, unknown>): boolean {
+  if (typeof body.error !== "string" || !body.error.trim() || "result" in body) return false;
+  const code = body.code;
+  if (code === undefined) {
+    return status === 400 && ["Solicitud de almacén no válida.", "JSON no válido."].includes(body.error);
+  }
+  if (typeof code !== "string") return false;
+  if (code === "WMS_FORBIDDEN" && [400, 401, 403].includes(status)) return true;
+  if (code === "WMS_INVALID_RECEIPT_QUANTITY" && status === 422) return true;
+  const known = wmsRpcFailure({ message: code });
+  return known.code === code && known.status === status && status < 500;
+}
+
 export async function wmsMutation(
   action: WmsAction,
   payload: Record<string, unknown>,
@@ -62,19 +81,28 @@ export async function wmsMutation(
         idempotency_key: key,
       }),
     });
-    const json = await res.json();
+    const json: unknown = await res.json();
+    if (!isWmsRecord(json)) return { ok: false, error: UNCONFIRMED_WMS_RESULT };
     if (!res.ok) {
-      return {
-        ok: false,
-        error: json.error ?? "Operación rechazada por el motor de almacén.",
-        code: json.code,
-      };
+      if (isExplicitWmsRejection(res.status, json)) {
+        return {
+          ok: false,
+          error: `El servidor ha rechazado la operación: ${json.error} Comprueba el estado antes de volver a intentarlo.`,
+          code: typeof json.code === "string" ? json.code : undefined,
+        };
+      }
+      return { ok: false, error: UNCONFIRMED_WMS_RESULT };
     }
-    return { ok: true, data: json.result };
+    const result = json.result;
+    if (res.status !== 200 || "error" in json || !isWmsRecord(result) || result.ok !== true || "error" in result) {
+      return { ok: false, error: UNCONFIRMED_WMS_RESULT };
+    }
+    // The existing evaluator response has proposals/count instead of action.
+    const actionConfirmed = action === "EVALUATE_REPLENISHMENT"
+      ? !("action" in result) && Array.isArray(result.proposals) && result.count === result.proposals.length
+      : result.action === action;
+    return actionConfirmed ? { ok: true, data: result } : { ok: false, error: UNCONFIRMED_WMS_RESULT };
   } catch {
-    return {
-      ok: false,
-      error: "No se pudo comunicar con el servidor de almacenes.",
-    };
+    return { ok: false, error: UNCONFIRMED_WMS_RESULT };
   }
 }
