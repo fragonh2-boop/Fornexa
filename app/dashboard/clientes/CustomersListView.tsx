@@ -18,12 +18,16 @@ export type CustomerListItem = {
   status: string;
 };
 
-export default function CustomersListView({ customers, estado, basePath = "/dashboard" }: {
+export type ListAvailability = "available" | "context-unconfirmed" | "unavailable";
+
+export default function CustomersListView({ customers, estado, basePath = "/dashboard", availability = "available" }: {
   customers: CustomerListItem[];
   estado?: string;
   basePath?: "/dashboard" | "/demo";
+  availability?: ListAvailability;
 }) {
   const demo = basePath === "/demo";
+  const available = availability === "available";
   const filtered = estado ? customers.filter(customer => customer.status === estado) : customers;
   const stats = [
     [String(customers.length), "Clientes totales", ""],
@@ -62,8 +66,8 @@ export default function CustomersListView({ customers, estado, basePath = "/dash
       <Link href={`${basePath}/importar?entidad=clientes`} className={screenButton.secondary}>Importar Excel</Link>
       <Link href={`${basePath}/registros/clientes/nuevo`} className={screenButton.primary}>+ Nuevo cliente</Link>
     </ScreenHeader>
-    <MetricGrid items={stats.map(([value, label, filter]) => ({ label, value, note: "Ver grid ↗", href: filter ? `${basePath}/clientes?estado=${encodeURIComponent(filter)}` : `${basePath}/clientes` }))} />
+    <MetricGrid items={stats.map(([value, label, filter]) => ({ label, value: available ? value : "—", ...(available ? { note: "Ver grid ↗", href: filter ? `${basePath}/clientes?estado=${encodeURIComponent(filter)}` : `${basePath}/clientes` } : {}) }))} />
     {estado && <div className={styles.filterNotice}>Vista filtrada: <strong>{estado}</strong><Link href={`${basePath}/clientes`}>Ver todos</Link></div>}
-    <section className={screenPanelClass}><DataGrid storageKey={`${demo ? "demo-" : ""}clientes-${estado??"todos"}`} persistPreferences={!demo} columns={columns} rows={rows} rowHrefs={rowHrefs} searchPlaceholder="Buscar por código, cliente, NIF, ubicación…" /></section>
+    <section className={screenPanelClass}>{!available ? <p role="alert"><strong>{availability === "context-unconfirmed" ? "No se ha podido confirmar tu sesión o acceso al listado de clientes." : "No se ha podido consultar el listado de clientes."}</strong> Los indicadores no están disponibles. Recarga la página para volver a consultar.</p> : <DataGrid storageKey={`${demo ? "demo-" : ""}clientes-${estado??"todos"}`} persistPreferences={!demo} columns={columns} rows={rows} rowHrefs={rowHrefs} searchPlaceholder="Buscar por código, cliente, NIF, ubicación…" />}</section>
   </div></AppShell>;
 }
