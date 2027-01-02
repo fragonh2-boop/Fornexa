@@ -21,7 +21,7 @@ export default function DockReports() {
   const [end, setEnd] = useState(today),
     [warehouse, setWarehouse] = useState("");
   const begin = shiftDate(end, -29),
-    { data, error, loading } = useDockData(
+    { data, error, loading, queryReady } = useDockData(
       `${begin}T00:00:00Z`,
       `${shiftDate(end, 1)}T00:00:00Z`,
     );
@@ -30,6 +30,8 @@ export default function DockReports() {
     policy =
       data.policies.find((p) => p.warehouse_id === wid)?.parameters ??
       DEFAULT_DOCK_POLICY;
+  const warehouseAvailable = data.warehouses.some((w) => w.id === wid);
+  const reportReady = queryReady && !data.truncated && warehouseAvailable;
   const kpis = appointmentKpis(
     appointments,
     data.events,
@@ -95,7 +97,8 @@ export default function DockReports() {
       <div className={styles.toolbar}>
         <label>
           Almacén{" "}
-          <select value={wid} onChange={(e) => setWarehouse(e.target.value)}>
+          <select value={warehouseAvailable ? wid : ""} onChange={(e) => setWarehouse(e.target.value)}>
+            {!warehouseAvailable && <option value="" disabled>Selecciona un almacén</option>}
             {data.warehouses.map((w) => (
               <option key={w.id} value={w.id}>
                 {w.code} · {w.name}
@@ -123,11 +126,22 @@ export default function DockReports() {
         </p>
       )}
       {loading && <p role="status">Cargando informe…</p>}
-      {data.truncated && (
-        <p className={styles.notice}>
-          Informe parcial: se alcanzó el límite de consulta.
+      {!loading && !queryReady && (
+        <p role="status" className={styles.notice}>
+          La consulta del periodo no está confirmada. No se muestran métricas de un periodo anterior.
         </p>
       )}
+      {queryReady && data.truncated && (
+        <p role="status" className={styles.notice}>
+          Informe incompleto: se alcanzó el límite de consulta. No se muestran métricas ni recuentos como resultados completos.
+        </p>
+      )}
+      {queryReady && !data.truncated && !warehouseAvailable && (
+        <p role="status" className={styles.notice}>
+          {data.warehouses.length ? "El almacén seleccionado no está disponible en esta consulta. Selecciona otro almacén." : "No hay almacenes disponibles en esta consulta."}
+        </p>
+      )}
+      {reportReady && <>
       <MetricGrid
         items={[
           {
@@ -274,6 +288,7 @@ export default function DockReports() {
         </ul>
         {!causes.size && <p>Sin causas registradas.</p>}
       </section>
+      </>}
     </main>
   );
 }
