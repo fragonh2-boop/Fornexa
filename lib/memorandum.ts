@@ -23,6 +23,13 @@ export const memorandumCommitCoverage = 691;
 
 export const memorandumPending: MemorandumPending[] = [
   {
+    area: "Técnico",
+    title: "ACE v8 — declaración de typecheck móvil",
+    summary: "Vincula la invocación declarada del workflow APK con el script literal de mobile-driver, mediante rutas, blobs y líneas exactos. Rechaza directorios, claves y pasos previos ambiguos; no acredita ejecución de pruebas, compilación APK, cobertura en runtime ni consultas HTTP. Solo herramientas ACE; pendiente de CI completo.",
+    priority: "Siguiente",
+    state: "En seguimiento",
+  },
+  {
     area: "Funcional",
     title: "Mobile — confirmación del cierre de trabajos y viajes",
     summary: "Distingue cierre confirmado, cierre previo, rechazo explícito y resultado no confirmado. Conserva la fecha registrada si el viaje ya estaba cerrado y no afirma revocación sin confirmación. Sin cambios de botones, peticiones, API, datos, permisos ni reglas. Pendiente de CI y prueba Mobile.",

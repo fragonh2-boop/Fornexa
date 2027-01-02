@@ -395,6 +395,133 @@ function extractLiteralTestRegistration(filePath, source) {
   return {path:'scripts/'+spec.text.slice(2),line:lineAt(ast,call),importLines:[lineAt(ast,a),lineAt(ast,b)]};
 }
 
+// A strict JSON lexical witness: JSON.parse validates syntax first; the walk
+// rejects duplicate decoded keys, including escaped equivalents, and records
+// only the direct scripts.typecheck string. No script is executed.
+function mobileTypecheckScript(source) {
+  if(typeof source!=='string'||source.length>65536)return null;
+  let parsed;
+  try{parsed=JSON.parse(source);}catch{return null;}
+  if(parsed?.scripts?.typecheck!=='tsc --noEmit')return null;
+  const token=/\s+|"(?:[^"\\\u0000-\u001f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"|(?:-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?)|true|false|null|[{}\[\]:,]/gy;
+  let at=0;
+  const next=()=>{while(at<source.length){token.lastIndex=at;const m=token.exec(source);if(!m)throw Error('json-token');const out={raw:m[0],at};at=token.lastIndex;if(!/^\s+$/.test(out.raw))return out;}return null;};
+  let look=next(),witness=null;
+  const take=raw=>{if(!look||(raw!==undefined&&look.raw!==raw))throw Error('json-structure');const out=look;look=next();return out;};
+  function value(path,depth){
+    if(depth>32||!look)throw Error('json-depth');
+    if(look.raw==='{'){
+      take('{');const seen=new Set();
+      if(look?.raw!=='}')while(true){
+        const key=take();if(!key.raw.startsWith('"'))throw Error('json-key');
+        const name=JSON.parse(key.raw);if(path.length===0&&name==='scripts'&&key.raw!=='"scripts"')throw Error('json-scripts-not-literal');if(seen.has(name))throw Error('json-duplicate');seen.add(name);take(':');
+        if(path.length===1&&path[0]==='scripts'&&name==='typecheck'){
+          if(key.raw!=='"typecheck"'||look?.raw!=='"tsc --noEmit"')throw Error('json-script-not-literal');
+          witness={line:source.slice(0,key.at).split(/\r\n|\r|\n/).length,value:'tsc --noEmit'};
+        }
+        if(path.length===1&&path[0]==='scripts'&&['pretypecheck','posttypecheck','preinstall','postinstall','install','prepare','prepublish','preprepare','postprepare'].includes(name))throw Error('json-lifecycle');
+        value([...path,name],depth+1);
+        if(look?.raw!==',')break;take(',');
+      }
+      take('}');return;
+    }
+    if(look.raw==='['){take('[');if(look?.raw!==']')while(true){value([...path,null],depth+1);if(look?.raw!==',')break;take(',');}take(']');return;}
+    take();
+  }
+  try{value([],0);return look?null:witness;}catch{return null;}
+}
+
+// Narrow structural witness for the APK workflow; this is a declaration, not
+// a YAML interpreter or proof of checkout/install/runtime behavior.
+function mobileCiTypecheckDeclaration(filePath,source){
+  if(filePath!=='.github/workflows/mobile-apk.yml'||typeof source!=='string'||source.length>65536)return null;
+  const lines=source.split(/\r?\n/).map((text,i)=>({text:text.trimEnd(),line:i+1})).filter(x=>x.text.trim());
+  if(lines.some(x=>/\t|\r/.test(x.text)))return null;
+  const stepIndex=lines.findIndex(x=>x.text==='    steps:');
+  if(stepIndex<0)return null;
+  // Restrict root/job settings to the literal current single-job topology.
+  // Names are cosmetic; unknown defaults/environment/checkout paths fail closed.
+  const header=lines.slice(0,stepIndex).map(x=>x.text);
+  const expected=['on:','  workflow_dispatch:','  push:','    branches: [main]','    paths:',
+    '      - ".github/workflows/mobile-apk.yml"','  pull_request:','    paths:','      - "mobile-driver/**"',
+    '      - ".github/workflows/mobile-apk.yml"','permissions:','  contents: read','jobs:','  build-apk:',
+    '    runs-on: ubuntu-latest','    timeout-minutes: 45','    env:','      CI: "1"',
+    '      NODE_ENV: production','      EXPO_PUBLIC_FORNEXA_API_URL: "https://fornexasc.com"'];
+  if(!/^name: [A-Za-z0-9 ._-]+$/.test(header[0]||'')||JSON.stringify(header.slice(1))!==JSON.stringify(expected))return null;
+  const steps=[];let current=null;
+  // A restricted grammar for literal step mappings and literal block run tails.
+  // No quoted/dynamic keys, anchors, merge keys, defaults or duplicate keys.
+  for(const item of lines.slice(stepIndex+1)){
+    const start=/^      - name: ([A-Za-z0-9 ._()-]+)$/.exec(item.text);
+    if(start){current={fields:new Map(),with:new Map(),block:[]};steps.push(current);continue;}
+    if(!current)return null;
+    const field=/^        (uses|working-directory|run|with):(?: (.*))?$/.exec(item.text);
+    if(field){
+      const [,key,raw='']=field;if(current.fields.has(key))return null;
+      if(key==='with'&&raw!==''||key!=='with'&&!raw)return null;
+      // Reject YAML syntax which can alter a scalar's meaning.
+      if(key!=='with'&&raw!=='|'&&(!/^[A-Za-z0-9 ._/@|+-]+$/.test(raw)||raw.startsWith('|')))return null;
+      current.fields.set(key,{raw,line:item.line});current.last=key;continue;
+    }
+    if(current.last==='with'){
+      const m=/^          ([a-z][a-z0-9_-]*): ([A-Za-z0-9 ._/@+-]+|"[0-9]+")$/.exec(item.text);
+      if(!m||current.with.has(m[1]))return null;current.with.set(m[1],m[2]);continue;
+    }
+    if(current.last==='run'&&current.fields.get('run').raw==='|'&&/^          \S/.test(item.text)){
+      current.block.push(item.text.slice(10));continue;
+    }
+    return null;
+  }
+  for(const step of steps){
+    const f=step.fields,hasRun=f.has('run'),hasUses=f.has('uses');
+    if(hasRun===hasUses||f.has('with')&&(!hasUses||!step.with.size)||f.has('working-directory')&&!hasRun||
+      hasRun&&f.get('run').raw==='|'&&!step.block.length)return null;
+  }
+  const exact=(step,fields,withFields={})=>step&&JSON.stringify([...step.fields].map(([k,v])=>[k,v.raw]).sort())===JSON.stringify(Object.entries(fields).sort())&&JSON.stringify([...step.with].sort())===JSON.stringify(Object.entries(withFields).sort());
+  const declared=steps.filter(s=>s.fields.get('run')?.raw==='pnpm typecheck');
+  if(declared.length!==1||steps.indexOf(declared[0])!==5)return null;
+  if(!exact(steps[0],{uses:'actions/checkout@v4'})||
+    !exact(steps[1],{uses:'pnpm/action-setup@v4',with:''},{version:'10',run_install:'false'})||
+    !exact(steps[2],{uses:'actions/setup-node@v4',with:''},{'node-version':'20',cache:'pnpm','cache-dependency-path':'mobile-driver/pnpm-lock.yaml'})||
+    !exact(steps[3],{uses:'actions/setup-java@v5',with:''},{distribution:'temurin','java-version':'"17"'})||
+    !exact(steps[4],{'working-directory':'mobile-driver',run:'pnpm install --frozen-lockfile'})||
+    !exact(steps[5],{'working-directory':'mobile-driver',run:'pnpm typecheck'}))return null;
+  // Keep the witness single; later steps cannot supply an alternative checkout
+  // or invocation whose semantics this intentionally narrow grammar does not prove.
+  if(steps.slice(6).some(s=>s.fields.get('uses')?.raw.startsWith('actions/checkout@')||
+      [s.fields.get('run')?.raw,...s.block].some(x=>x&&/\bpnpm\s+(?:run\s+)?typecheck\b/.test(x))))return null;
+  const checkout=steps[0].fields.get('uses').line,cwd=steps[5].fields.get('working-directory').line,run=steps[5].fields.get('run').line;
+  // Order the evidence by source location and require explicit cwd before run.
+  if(!(checkout<cwd&&cwd<run))return null;
+  return {kind:'mobile-typecheck',target:'mobile-driver/package.json',evidence:[checkout,cwd,run]};
+}
+
+// R16 is declared-only, with exact source and target evidence. All four
+// points must remain attached to their own endpoint and blob.
+export function validMobileTypecheckEvidence(r,from,to){
+  if(r?.rule!=='R16 test-harness'||r.kind!=='test-harness'||r.status!=='mapped'||r.via!=='declared-mobile-ci-typecheck'||
+    from?.id!=='ci:.github/workflows/mobile-apk.yml'||from.kind!=='ci'||from.path!=='.github/workflows/mobile-apk.yml'||
+    to?.id!=='config:mobile-driver/package.json'||to.kind!=='config'||to.path!=='mobile-driver/package.json'||
+    r.from!==from.id||r.to!==to.id||!/^[a-f0-9]{40}$/.test(from.blob||'')||!/^[a-f0-9]{40}$/.test(to.blob||'')||
+    !Array.isArray(r.evidence)||r.evidence.length!==4)return false;
+  const roles=['checkout','working-directory','typecheck-invocation','package-script'];
+  return r.evidence.every((e,i)=>e&&e.role===roles[i]&&e.path===(i===3?to:from).path&&e.blob===(i===3?to:from).blob&&Number.isSafeInteger(e.line)&&e.line>0)&&
+    r.evidence[0].line<r.evidence[1].line&&r.evidence[1].line<r.evidence[2].line;
+}
+function declaredMobileTypecheckRelation(ci,facts,pkg,pkgFacts){
+  const decl=facts?.mobileTypecheckDeclaration;
+  if(facts?.kind!=='ci'||facts.blob!==ci?.blob||decl?.kind!=='mobile-typecheck'||decl.target!==pkg?.path||
+      !Array.isArray(decl.evidence)||decl.evidence.length!==3||pkg?.parseError||pkgFacts?.parseError||
+      pkgFacts?.kind!=='entry-config'||pkgFacts.blob!==pkg?.blob||!Array.isArray(pkg.configReferences)||!Array.isArray(pkgFacts.configReferences))return null;
+  const refs=pkg.configReferences.filter(r=>r.kind==='mobile-typecheck-script'),sourceRefs=pkgFacts.configReferences.filter(r=>r.kind==='mobile-typecheck-script');
+  if(refs.length!==1||sourceRefs.length!==1||refs[0].value!=='tsc --noEmit'||sourceRefs[0].value!==refs[0].value||sourceRefs[0].line!==refs[0].line)return null;
+  const roles=['checkout','working-directory','typecheck-invocation'];
+  const relation={from:ci.id,to:pkg.id,kind:'test-harness',rule:'R16 test-harness',status:'mapped',via:'declared-mobile-ci-typecheck',
+    evidence:[...decl.evidence.map((line,i)=>({path:ci.path,blob:ci.blob,line,role:roles[i]})),
+      {path:pkg.path,blob:pkg.blob,line:refs[0].line,role:'package-script'}]};
+  return validMobileTypecheckEvidence(relation,ci,pkg)?relation:null;
+}
+
 const ENTRY_CONFIG = new Set(['package.json', 'mobile-driver/package.json', 'mobile-driver/app.json', 'mobile-driver/eas.json', 'public/manifest.webmanifest']);
 
 function extractEntryConfigFacts(path, source) {
@@ -427,6 +554,8 @@ function extractEntryConfigFacts(path, source) {
   } else if (path === 'mobile-driver/package.json') {
     const main=parsed?.main;
     if(main==='index.js'&&root&&ts.isObjectLiteralExpression(root)&&root.properties.filter(p=>ts.isPropertyAssignment(p)&&ts.isStringLiteral(p.name)&&p.name.text==='main').length===1) add(root,'main','mobile-main',main);
+    const typecheck=mobileTypecheckScript(source);
+    if(typecheck)configReferences.push({kind:'mobile-typecheck-script',...typecheck});
   } else if (path === 'mobile-driver/app.json') {
     const candidate = parsed?.expo?.scheme;
     if (typeof candidate === 'string' && /^[a-z][a-z0-9+.-]*$/i.test(candidate)) {
@@ -5474,6 +5603,7 @@ function extractCiWorkflowFacts(filePath, source) {
     }
   }
 
+  const mobileDeclaration=mobileCiTypecheckDeclaration(filePath,source);
   return {
     kind: 'ci',
     path: filePath,
@@ -5485,6 +5615,7 @@ function extractCiWorkflowFacts(filePath, source) {
     nodeVerifiers: [...combinedNode.values()].sort((a, b) => a.line - b.line),
     v8Invocations: invocations,
     rootTestDeclarations: rootCiTestDeclarations(source,invocations),
+    ...(mobileDeclaration?{mobileTypecheckDeclaration:mobileDeclaration}:{}),
     unaccreditedWmsRefs,
   };
 }
@@ -7267,6 +7398,9 @@ export function relate(entries, analysesInput, { nativeNavigation = null, pwa = 
     if(facts.kind!=='ci')continue;
     const ci=idx.byId.get('ci:'+path);
     if(!ci||facts.blob!==ci.blob)continue;
+    const mobilePkg=idx.byId.get('config:mobile-driver/package.json');
+    const mobileLink=declaredMobileTypecheckRelation(ci,facts,mobilePkg,analysesObj['mobile-driver/package.json']);
+    if(mobileLink)addRelation(mobileLink);
     for(const declaration of facts.rootTestDeclarations||[]){
       const target=declaration.kind==='preload'?idx.byId.get('script:'+declaration.target):
         declaration.kind==='suite'&&pkg&&relations.some(r=>r.rule==='R16 test-harness'&&r.from===pkg.id)?pkg:null;
@@ -8728,6 +8862,73 @@ function runSelfTests() {
     assert.equal(ciLinks(yaml.replace('        run: pnpm test','        run: pnpm test\n          extra command')).length,1);
     assert.equal(ciLinks(yaml.replace('        run: pnpm test','        run: |\n          pnpm test')).length,1);
     assert.equal(ciLinks(yaml,{'package.json':'{"scripts":{"test":"echo no"}}'}).length,1);
+  }
+  {
+    // Exact audited workflow/package fixtures, scoped declarations only.
+    const workflow='.github/workflows/mobile-apk.yml',packagePath='mobile-driver/package.json';
+    const yaml="name: Mobile APK\n\non:\n  workflow_dispatch:\n  push:\n    branches: [main]\n    paths:\n      - \".github/workflows/mobile-apk.yml\"\n  pull_request:\n    paths:\n      - \"mobile-driver/**\"\n      - \".github/workflows/mobile-apk.yml\"\n\npermissions:\n  contents: read\n\njobs:\n  build-apk:\n    runs-on: ubuntu-latest\n    timeout-minutes: 45\n    env:\n      CI: \"1\"\n      NODE_ENV: production\n      EXPO_PUBLIC_FORNEXA_API_URL: \"https://fornexasc.com\"\n\n    steps:\n      - name: Checkout\n        uses: actions/checkout@v4\n\n      - name: Setup pnpm\n        uses: pnpm/action-setup@v4\n        with:\n          version: 10\n          run_install: false\n\n      - name: Setup Node.js\n        uses: actions/setup-node@v4\n        with:\n          node-version: 20\n          cache: pnpm\n          cache-dependency-path: mobile-driver/pnpm-lock.yaml\n\n      - name: Setup Java\n        uses: actions/setup-java@v5\n        with:\n          distribution: temurin\n          java-version: \"17\"\n\n      - name: Install Mobile dependencies\n        working-directory: mobile-driver\n        run: pnpm install --frozen-lockfile\n\n      - name: Typecheck Mobile\n        working-directory: mobile-driver\n        run: pnpm typecheck\n\n      - name: Generate Android project\n        working-directory: mobile-driver\n        run: pnpm exec expo prebuild --platform android --clean\n\n      - name: Capture signing report\n        working-directory: mobile-driver/android\n        run: ./gradlew signingReport --no-daemon | tee ../../android-signing-report.txt\n\n      - name: Build release APK\n        working-directory: mobile-driver/android\n        run: ./gradlew assembleRelease --no-daemon\n\n      - name: Stage APK\n        run: |\n          mkdir -p artifacts\n          cp mobile-driver/android/app/build/outputs/apk/release/app-release.apk artifacts/FORNEXA-Mobile-0.7.0.apk\n          cp android-signing-report.txt artifacts/android-signing-report.txt\n          sha256sum artifacts/FORNEXA-Mobile-0.7.0.apk | tee artifacts/FORNEXA-Mobile-0.7.0.sha256\n\n      - name: Upload APK artifact\n        uses: actions/upload-artifact@v4\n        with:\n          name: FORNEXA-Mobile-0.7.0\n          path: artifacts/\n          if-no-files-found: error\n          retention-days: 14\n";
+    const pkg="{\n  \"name\": \"fornexa-mobile\",\n  \"version\": \"0.7.0\",\n  \"private\": true,\n  \"main\": \"index.js\",\n  \"scripts\": {\n    \"start\": \"expo start\",\n    \"android\": \"expo run:android\",\n    \"doctor\": \"npx expo-doctor\",\n    \"typecheck\": \"tsc --noEmit\",\n    \"build:apk\": \"eas build --platform android --profile preview\"\n  },\n  \"dependencies\": {\n    \"expo\": \"~55.0.0\",\n    \"expo-camera\": \"~55.0.21\",\n    \"expo-image-picker\": \"~55.0.22\",\n    \"expo-location\": \"~55.1.12\",\n    \"expo-status-bar\": \"~55.0.6\",\n    \"react\": \"19.2.0\",\n    \"react-native\": \"0.83.10\",\n    \"react-native-safe-area-context\": \"~5.6.2\",\n    \"react-native-signature-canvas\": \"^5.0.1\",\n    \"react-native-webview\": \"13.16.0\"\n  },\n  \"devDependencies\": {\n    \"@types/react\": \"~19.2.0\",\n    \"typescript\": \"~5.9.2\"\n  }\n}\n";
+    const declaration=mobileCiTypecheckDeclaration(workflow,yaml);
+    assert.deepEqual(declaration,{kind:'mobile-typecheck',target:packagePath,evidence:[28,54,55]});
+    assert.deepEqual(mobileTypecheckScript(pkg),{line:10,value:'tsc --noEmit'});
+    assert.deepEqual(mobileCiTypecheckDeclaration(workflow,yaml.replace('name: Typecheck Mobile','name: Verificacion movil')),declaration);
+    assert.deepEqual(mobileCiTypecheckDeclaration(workflow,'\n'+yaml).evidence,[29,55,56]);
+    assert.deepEqual(mobileCiTypecheckDeclaration(workflow,yaml.replace(/\n/g,'\r\n')),declaration);
+    assert.equal(mobileCiTypecheckDeclaration('.github/workflows/other.yml',yaml),null);
+    const invalidWorkflow=[
+      ['        working-directory: mobile-driver\n        run: pnpm typecheck','        working-directory: .\n        run: pnpm typecheck'],
+      ['        working-directory: mobile-driver\n        run: pnpm typecheck','        run: pnpm typecheck'],
+      ['        run: pnpm typecheck','        working-directory: mobile-driver\n        run: pnpm typecheck'],
+      ['        run: pnpm typecheck','        if: false\n        run: pnpm typecheck'],
+      ['        run: pnpm typecheck','        run: >-\n          pnpm typecheck'],
+      ['        run: pnpm typecheck','        run: pnpm test'],
+      ['        run: pnpm typecheck','        run: cd .. && pnpm typecheck'],
+      ['        run: pnpm typecheck','        run: pnpm typecheck\n        run: echo nope'],
+      ['        run: pnpm typecheck','        env: {PATH: /tmp}\n        run: pnpm typecheck'],
+      ['      - name: Typecheck Mobile','      - name: Mutation\n        run: cp other/package.json mobile-driver/package.json\n      - name: Typecheck Mobile'],
+      ['        uses: actions/checkout@v4','        uses: actions/checkout@v4\n        with:\n          path: sub'],
+      ['      - name: Typecheck Mobile','      - name: Checkout again\n        uses: actions/checkout@v4\n      - name: Typecheck Mobile'],
+      ['    timeout-minutes:','    defaults: {run: {working-directory: mobile-driver}}\n    timeout-minutes:'],
+      ['permissions:','defaults: {run: {working-directory: mobile-driver}}\npermissions:'],
+      ['      CI: "1"','      PATH: /tmp\n      CI: "1"'],
+      ['        working-directory: mobile-driver\n        run: pnpm typecheck','        working-directory: *dir\n        run: pnpm typecheck'],
+      ['        run: pnpm install --frozen-lockfile','        run: pnpm install --frozen-lockfile && cp ../package.json package.json'],
+      ['      - name: Generate Android project','      - name: Another check\n        working-directory: mobile-driver\n        run: pnpm typecheck\n      - name: Generate Android project'],
+      ['          run_install: false','          run_install: true'],
+      ['          version: 10','          version: 10\n          version: 11'],
+      ['        working-directory: mobile-driver\n        run: pnpm typecheck','        run: pnpm typecheck\n        working-directory: mobile-driver'],
+      ['jobs:','jobs:\n  fake: {steps: []}'],
+    ];
+    for(const [from,to] of invalidWorkflow){assert.ok(yaml.includes(from));assert.equal(mobileCiTypecheckDeclaration(workflow,yaml.replace(from,to)),null,from);}
+    assert.equal(mobileCiTypecheckDeclaration(workflow,yaml+'\njobs: {}'),null);
+    const invalidPackage=[
+      pkg.replace('tsc --noEmit','echo yes'),
+      pkg.replace('"typecheck": "tsc --noEmit",','"typecheck": "echo bad",\n    "typecheck": "tsc --noEmit",'),
+      pkg.replace('"typecheck": "tsc --noEmit",','"type\\u0063heck": "echo bad",\n    "typecheck": "tsc --noEmit",'),
+      pkg.replace('"scripts": {','"scripts": {},\n  "scripts": {'),
+      pkg.replace('"scripts": {','"scr\\u0069pts": {'),
+      pkg.replace('"typecheck":','"postinstall": "cp /tmp/foo package.json",\n    "typecheck":'),
+      pkg.replace('"typecheck":','"pretypecheck": "exit 1",\n    "typecheck":'),
+      pkg.replace('"typecheck": "tsc --noEmit",','"compile": "tsc --noEmit",'),
+      '{"scripts":{"x":1},"other":{"typecheck":"tsc --noEmit"}}',
+      '{"scripts":{"typecheck":"tsc --noEmit"},"other":{"x":1,"x":2}}',
+      '{"scripts":{"typecheck":"tsc --noEmit"},"other": [{"typecheck":"decoy"}]}'.replace('"typecheck":"tsc --noEmit"','"type\\u0063heck":"tsc --noEmit"'),
+    ];
+    for(const bad of invalidPackage)assert.equal(mobileTypecheckScript(bad),null,bad);
+    const f=buildSyntheticCatalog({[workflow]:yaml,[packagePath]:pkg,'package.json':'{"scripts":{"test":"node --test tests/a.test.ts"}}','tests/a.test.ts':'export {}'});
+    const links=f.relations.filter(r=>r.via==='declared-mobile-ci-typecheck');
+    assert.equal(links.length,1);
+    assert.equal(links[0].from,'ci:'+workflow);assert.equal(links[0].to,'config:'+packagePath);
+    assert.deepEqual(links[0].evidence.map(e=>[e.path,e.line,e.role]),[[workflow,28,'checkout'],[workflow,54,'working-directory'],[workflow,55,'typecheck-invocation'],[packagePath,10,'package-script']]);
+    const idx=new Map(f.entries.map(e=>[e.id,e]));
+    assert.ok(validMobileTypecheckEvidence(links[0],idx.get(links[0].from),idx.get(links[0].to)));
+    assert.ok(!f.relations.some(r=>r.from==='ci:'+workflow&&r.rule==='R9 ci'&&r.to.startsWith('test:')));
+    assert.ok(!f.relations.some(r=>r.from==='ci:'+workflow&&r.via==='declared-root-ci-package-suite'));
+    const linkCount=(y,p)=>buildSyntheticCatalog({[workflow]:y,[packagePath]:p}).relations.filter(r=>r.via==='declared-mobile-ci-typecheck').length;
+    assert.equal(linkCount(yaml,pkg),1);
+    for(const [from,to] of invalidWorkflow)assert.equal(linkCount(yaml.replace(from,to),pkg),0);
+    for(const bad of invalidPackage)assert.equal(linkCount(yaml,bad),0);
+    assert.equal(buildSyntheticCatalog({[workflow]:yaml,'package.json':pkg}).relations.filter(r=>r.via==='declared-mobile-ci-typecheck').length,0);
   }
   {
     const migration = 'supabase/migrations/20260101000000_routine.sql';
