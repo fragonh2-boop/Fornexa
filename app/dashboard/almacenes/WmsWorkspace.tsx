@@ -239,11 +239,11 @@ export default function WmsWorkspace({
     const res = await wmsMutation(action, payload);
     setBusy(false);
     if (!res.ok) {
-      setFeedback({ ok: false, code: res.code, message: res.error ?? "Operación rechazada." });
+      setFeedback({ ok: false, code: res.code, message: res.error ?? "Resultado sin confirmar. Actualiza y comprueba el estado real antes de volver a intentarlo." });
     } else {
       setFeedback({
         ok: true,
-        message: `Operación ${action} ejecutada y auditada correctamente.`,
+        message: `El servidor confirma la operación ${action}.`,
       });
       await load();
     }
@@ -1093,7 +1093,7 @@ export default function WmsWorkspace({
                             )}
                             {hu.state === "LOADED" && (
                               <span className={`${styles.badge} ${styles.badgeOk}`}>
-                                Expedición cargada y auditada
+                                Cargada en vehículo
                               </span>
                             )}
                           </td>

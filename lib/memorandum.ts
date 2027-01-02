@@ -30,6 +30,20 @@ export const memorandumPending: MemorandumPending[] = [
     state: "En seguimiento",
   },
   {
+    area: "Técnico",
+    title: "ACE v8 — validación literal de rutas internas",
+    summary: "Distingue llamadas literales al validador de rutas internas de posibles wrappers HTTP mediante enlace léxico, módulo inequívoco y forma AST del export, conservando testigos de argumentos, definición y blobs. No acredita ejecución, seguridad de una ruta ni consumidor HTTP. Mantiene ambiguos los casos sin prueba. Solo herramientas ACE; pendiente de CI completo.",
+    priority: "Siguiente",
+    state: "En seguimiento",
+  },
+  {
+    area: "Funcional",
+    title: "Carga — distinguir rechazo y confirmación de operaciones",
+    summary: "Las respuestas explícitas del motor conservan su motivo; errores de conexión, respuestas inesperadas y resultados no confirmados advierten de verificar el estado antes de repetir. La vista no atribuye auditoría a una HU solo por su estado. Sin cambiar peticiones, acciones ni idempotencia.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
     area: "Funcional",
     title: "Detalle documental — estado no confirmado del CMR",
     summary: "Distingue rechazo de acceso de una consulta no confirmada sin revelar existencia ni pertenencia del documento. Conserva el sondeo, la clave, el QR, impresión y campos; exige que la respuesta contenga la identidad solicitada. Sin cambios de API, permisos, datos ni operaciones. Pendiente de CI y prueba visual.",

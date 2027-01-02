@@ -47,11 +47,12 @@ test("failed reads and unexpected local cache shape do not overwrite existing da
 });
 
 test("detail still consults the server and clears any prior local capability when none remains", () => {
-  assert.ok(detail.includes('if(demoData)return;'));
-  const start = detail.indexOf('const key=resolveCmrBrowserAccessKey(cmr,sharedKey,()=>localStorage.getItem("fornexa-cmr-documents"));setAccessKey(key);');
+  const guard = detail.indexOf('if(demoData)return;');
+  const start = detail.indexOf('const key=resolveCmrBrowserAccessKey(cmr,sharedKey,()=>localStorage.getItem("fornexa-cmr-documents"));');
+  const update = detail.indexOf('resolvedKey=key;setAccessKey(key);', start);
   const request = detail.indexOf('fetch(`/api/cmr/${encodeURIComponent(cmr)}`,{cache:"no-store",headers,credentials:"same-origin"})');
-  assert.ok(start > detail.indexOf('if(demoData)return;') && request > start);
-  assert.match(detail.slice(start, request), /if\(key\)headers\["x-fornexa-key"\]=key/);
+  assert.ok(guard >= 0 && start > guard && update > start && request > update);
+  assert.match(detail.slice(update, request), /if\(key\)headers\["x-fornexa-key"\]=key/);
 });
 
 test("detail issues its normal private GET with explicit key or session despite storage failure", async () => {
@@ -59,13 +60,29 @@ test("detail issues its normal private GET with explicit key or session despite 
   const end = detail.indexOf(";if(!response.ok)", start);
   assert.ok(start >= 0 && end > start);
   const prefix = detail.slice(start, end).replace("const headers:Record<string,string>", "const headers");
-  const request = new Function("cmr", "sharedKey", "localStorage", "resolveCmrBrowserAccessKey", "setAccessKey", "fetch", "return (async()=>{"+prefix+";return response})()");
-  for (const [sharedKey, expectedHeaders] of [["FAKE-SHARED", { "x-fornexa-key": "FAKE-SHARED" }], ["", {}]] as const) {
+  const request = new Function("cmr", "sharedKey", "localStorage", "resolveCmrBrowserAccessKey", "setAccessKey", "fetch",
+    "previousKey", "cancelPendingPrint", "setDoc", "setReady", "setIsLive", "setQrStatus", "setQrAttempt",
+    "let resolvedKey=previousKey;return (async()=>{"+prefix+";return response})()");
+  for (const [sharedKey, expectedHeaders, previousKey] of [
+    ["FAKE-SHARED", { "x-fornexa-key": "FAKE-SHARED" }, undefined],
+    ["", {}, undefined],
+    ["", {}, "FAKE-LOCAL"],
+  ] as const) {
     const keys: string[] = [];
     const requests: unknown[] = [];
-    await request(cmr, sharedKey, { getItem: unavailable }, resolveCmrBrowserAccessKey, (key: string) => keys.push(key), async (url: string, options: unknown) => { requests.push([url, options]); return { ok: true }; });
+    const resets: unknown[] = [];
+    let reads = 0;
+    await request(cmr, sharedKey, { getItem: () => { reads++; return unavailable(); } }, resolveCmrBrowserAccessKey,
+      (key: string) => keys.push(key), async (url: string, options: unknown) => {
+        if (previousKey) assert.deepEqual(resets, ["print", ["doc", null], ["ready", false], ["live", false], ["qr", null], ["attempt", 1]]);
+        requests.push([url, options]); return { ok: true };
+      }, previousKey, () => resets.push("print"), (value: unknown) => resets.push(["doc", value]),
+      (value: boolean) => resets.push(["ready", value]), (value: boolean) => resets.push(["live", value]),
+      (value: unknown) => resets.push(["qr", value]), (increment: (value: number) => number) => resets.push(["attempt", increment(0)]));
     assert.deepEqual(keys, [sharedKey]);
     assert.deepEqual(requests, [["/api/cmr/FAKE-CMR", { cache: "no-store", headers: expectedHeaders, credentials: "same-origin" }]]);
+    assert.equal(reads, sharedKey ? 0 : 1);
+    if (!previousKey) assert.deepEqual(resets, []);
   }
 });
 
