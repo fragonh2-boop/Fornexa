@@ -18,11 +18,15 @@ export type PartidaListItem = {
   createdAt: string;
 };
 
-export default function PartidasListView({ items, basePath = "/dashboard" }: {
+export type ListAvailability = "available" | "context-unconfirmed" | "unavailable";
+
+export default function PartidasListView({ items, basePath = "/dashboard", availability = "available" }: {
   items: PartidaListItem[];
   basePath?: "/dashboard" | "/demo";
+  availability?: ListAvailability;
 }) {
   const demo = basePath === "/demo";
+  const available = availability === "available";
   const abiertas = items.filter(item => !["Completada", "Cancelada"].includes(item.status)).length;
   const pendientes = items.filter(item => !item.expedition && !["Completada", "Cancelada"].includes(item.status)).length;
   const adr = items.filter(item => item.adr.startsWith("ADR")).length;
@@ -44,13 +48,13 @@ export default function PartidasListView({ items, basePath = "/dashboard" }: {
       <Link href={`${basePath}/nuevo/partida`} className={screenButton.primary}>+ Nueva orden</Link>
     </ScreenHeader>
     <MetricGrid items={[
-      { label: "Abiertas", value: abiertas },
-      { label: "Pendientes de expediente", value: pendientes },
-      { label: "ADR", value: adr },
-      { label: "Última orden", value: items[0]?.id ?? "—", text: true },
+      { label: "Abiertas", value: available ? abiertas : "—" },
+      { label: "Pendientes de expediente", value: available ? pendientes : "—" },
+      { label: "ADR", value: available ? adr : "—" },
+      { label: "Última orden", value: available ? (items[0]?.id ?? "—") : "—", text: true },
     ]} />
     <section className={screenPanelClass}>
-      <DataGrid
+      {!available ? <p role="alert"><strong>{availability === "context-unconfirmed" ? "No se ha podido confirmar tu sesión o acceso al listado de órdenes." : "No se ha podido consultar el listado de órdenes."}</strong> Los indicadores no están disponibles. Recarga la página para volver a consultar.</p> : <DataGrid
         storageKey={demo ? "demo-partidas-canonical" : "partidas-canonical"}
         persistPreferences={!demo}
         rowHrefs={rows.map(row => `${basePath}/partidas/${encodeURIComponent(row.id)}`)}
@@ -68,7 +72,7 @@ export default function PartidasListView({ items, basePath = "/dashboard" }: {
         rows={rows}
         searchPlaceholder="Buscar por orden, cliente, referencia, ruta, servicio, ADR o expediente"
         emptyMessage="No hay órdenes persistidas todavía."
-      />
+      />}
     </section>
   </div></AppShell>;
 }
