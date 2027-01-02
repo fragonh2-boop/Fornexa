@@ -15,11 +15,15 @@ export type CustomsListItem = {
   payload?: unknown;
 };
 
-export default function CustomsListView({ cases, basePath = "/dashboard" }: {
+export type CustomsListAvailability = "available" | "context-unconfirmed" | "unavailable";
+
+export default function CustomsListView({ cases, basePath = "/dashboard", availability = "available" }: {
   cases: CustomsListItem[];
   basePath?: "/dashboard" | "/demo";
+  availability?: CustomsListAvailability;
 }) {
   const demo = basePath === "/demo";
+  const available = availability === "available";
   const open = cases.filter(item => !["Cerrado", "Cancelado", "Rechazado"].includes(item.status)).length;
   const imports = cases.filter(item => item.direction === "Importación").length;
   const exports = cases.filter(item => item.direction === "Exportación").length;
@@ -35,13 +39,13 @@ export default function CustomsListView({ cases, basePath = "/dashboard" }: {
         </ScreenHeader>
 
         <MetricGrid items={[
-          { label: "Expedientes abiertos", value: open, detail: `${imports} import · ${exports} export` },
-          { label: "Pendientes de Aduana", value: pendingCustoms, detail: "Presentados, aceptados o en control" },
-          { label: "Total expedientes", value: cases.length, detail: demo ? "Ejemplos ficticios" : "Persistidos en FORNEXA" },
-          { label: "Última actualización", value: selected?.updatedAt.split(", ")[0] || "—", text: true, detail: [selected?.updatedAt.split(", ")[1], demo ? "Dato ficticio" : "Dato real"].filter(Boolean).join(" · ") },
+          { label: "Expedientes abiertos", value: available ? open : "—", detail: available ? `${imports} import · ${exports} export` : "Consulta no disponible" },
+          { label: "Pendientes de Aduana", value: available ? pendingCustoms : "—", detail: available ? "Presentados, aceptados o en control" : "Consulta no disponible" },
+          { label: "Total expedientes", value: available ? cases.length : "—", detail: available ? (demo ? "Ejemplos ficticios" : "Persistidos en FORNEXA") : "Consulta no disponible" },
+          { label: "Última actualización", value: available ? selected?.updatedAt.split(", ")[0] || "—" : "—", text: true, detail: available ? [selected?.updatedAt.split(", ")[1], demo ? "Dato ficticio" : "Dato real"].filter(Boolean).join(" · ") : "Consulta no disponible" },
         ]} />
 
-        <section className={styles.workspace}>
+        {!available ? <p role="alert" className={styles.empty}><strong>{availability === "context-unconfirmed" ? "No se ha podido confirmar tu sesión o acceso al listado de Aduanas." : "No se ha podido consultar el listado de Aduanas."}</strong> Los indicadores no están disponibles. Recarga la página para volver a consultar.</p> : <section className={styles.workspace}>
           <article className={styles.inbox}>
             <div className={styles.panelHeader}><div><p className={styles.eyebrow}>BANDEJA OPERATIVA</p><h2>Expedientes</h2></div><span>{cases.length} registros</span></div>
             <div className={styles.fileList}>
@@ -67,7 +71,7 @@ export default function CustomsListView({ cases, basePath = "/dashboard" }: {
               </div>
             </> : <div className={styles.empty}><h2>Sin expedientes</h2><p>Cuando se cree el primer expediente aduanero, aparecerá aquí con sus datos reales.</p></div>}
           </article>
-        </section>
+        </section>}
       </section>
     </main>
   );
