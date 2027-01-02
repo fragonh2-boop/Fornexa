@@ -11,7 +11,7 @@ for (const surface of ["clientes", "aduanas", "epod-cmr"]) {
       ? 'if (!auth) return { rows: [], availability: "context-unconfirmed" };'
       : surface === "aduanas"
         ? 'if (!auth) return { cases: [], availability: "context-unconfirmed" };'
-        : "if (!auth) return [];");
+        : 'if (!auth) return { customers: [], availability: "context-unconfirmed" };');
     assert.match(source, /const auth = await getAuthenticatedOrReviewContext\(\);/);
     assert.ok(guard >= 0 && guard < source.indexOf("const supabase = createSupabaseAdmin()"));
     assert.match(source, /\.eq\("tenant_id", auth\.tenantId\)/);
