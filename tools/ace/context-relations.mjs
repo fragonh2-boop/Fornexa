@@ -1,4 +1,5 @@
 import { buildRpcSqlWitnessLedger } from './context-rpc-sql-witness.mjs';
+import { AUTH_FLOW_SOURCE_FIXTURE, AUTH_FLOW_TEST_SOURCE_FIXTURE } from './context-path-transform-fixture.mjs';
 import { identifyPwa } from './context-pwa-probe.mjs';
 import { addRegulatoryDownload } from './context-storage-helper-probe.mjs';
 import { columnDeclarationCandidates, describeForeignKeyEndpoint, explicitColumnShapeEvidence, lineageFromTree, selfTestSqlLineage } from './context-sql-lineage-probe.mjs';
@@ -2745,7 +2746,80 @@ function externalFetchConstant(expr,ast,binder) {
 // Proven framework and built-in file path operations are not fetch wrappers.
 // Preserve observations and import witnesses, without creating HTTP edges.
 const NODE_FS_PATH_OPERATIONS = new Set(['existsSync','unlinkSync','readFileSync','writeFileSync']);
+// Narrow local path-validation witness. Literal primitive arguments only;
+// we recognize the direct exported AST shape, not its name or runtime behavior.
+// String/RegExp built-ins are assumed to have their ordinary semantics; no
+// claim about ambient monkey-patching, caller reachability or path safety.
+function literalPathTransformCall(ast,binder,rec,call,parseDiagnostics){
+  if(!ast.fileName.startsWith('tests/')||parseDiagnostics!==0||call.questionDotToken||rec?.kind!=='import'||rec.reassigned||rec.propMutated||
+    rec.name!=='safeInternalPath'||rec.importedName!==rec.name||binder.moduleFrame.get(rec.name)!==rec||
+    !ts.isImportSpecifier(rec.declNode)||rec.declNode.propertyName||rec.declNode.isTypeOnly||rec.declNode.parent.parent.isTypeOnly||
+    call.arguments.length!==2||!call.arguments.every(a=>ts.isStringLiteral(a)))return null;
+  let importCount=0;
+  for(const st of ast.statements)if(ts.isImportDeclaration(st)&&st.importClause){
+    const cl=st.importClause;
+    if(cl.name?.text===rec.name)importCount++;
+    const bindings=cl.namedBindings;
+    if(bindings&&ts.isNamespaceImport(bindings)&&bindings.name.text===rec.name)importCount++;
+    if(bindings&&ts.isNamedImports(bindings))for(const e of bindings.elements)if(e.name.text===rec.name)importCount++;
+  }
+  if(importCount!==1)return null;
+  return {argumentLines:call.arguments.map(a=>lineAt(ast,a))};
+}
+
+function localPathTransformDefinition(filePath,ast,binder,parseDiagnostics){
+  if(filePath!=='lib/auth-flow.ts'||parseDiagnostics!==0)return null;
+  const names=new Set();
+  const unique=n=>ts.isIdentifier(n)&&!names.has(n.text)&&Boolean(names.add(n.text));
+  // The actual module has inert top-level types, literal consts and ordinary
+  // function declarations. Reject imports/re-exports/initialization effects.
+  for(const st of ast.statements){
+    if(ts.isTypeAliasDeclaration(st)){if(!unique(st.name))return null;continue;}
+    if(ts.isFunctionDeclaration(st)){
+      if(!st.name||!unique(st.name)||!st.body||st.asteriskToken||
+        (ts.getModifiers(st)||[]).some(m=>m.kind!==ts.SyntaxKind.ExportKeyword))return null;
+      continue;
+    }
+    if(ts.isVariableStatement(st)&&(st.declarationList.flags&ts.NodeFlags.Const)&&
+      !(ts.getModifiers(st)||[]).some(m=>m.kind!==ts.SyntaxKind.ExportKeyword)&&
+      st.declarationList.declarations.every(d=>unique(d.name)&&d.initializer&&ts.isStringLiteral(d.initializer)))continue;
+    return null;
+  }
+  const hits=ast.statements.filter(st=>ts.isFunctionDeclaration(st)&&st.name?.text==='safeInternalPath');
+  if(hits.length!==1)return null;
+  const fn=hits[0],binding=binder.getDecl(fn);
+  if(!hasExportModifier(fn)||binding?.kind!=='fn'||binding.reassigned||binding.propMutated||binder.moduleFrame.get(fn.name.text)!==binding||
+    fn.parameters.length!==2||fn.typeParameters?.length||fn.body.statements.length!==1||
+    fn.parameters.some(p=>!ts.isIdentifier(p.name)||p.initializer||p.dotDotDotToken||p.questionToken||(ts.getModifiers(p)||[]).length))return null;
+  const params=fn.parameters.map(p=>binder.getDecl(p));
+  if(params.some((r,i)=>r?.kind!=='param'||r.fnNode!==fn||r.paramIndex!==i||r.reassigned||r.propMutated||r.urlMutated))return null;
+  const ref=(n,i)=>n&&ts.isIdentifier(n)&&binder.resolveRef(n)===params[i];
+  const ret=fn.body.statements[0];
+  if(!ts.isReturnStatement(ret)||!ret.expression||!ts.isConditionalExpression(ret.expression))return null;
+  const cond=ret.expression;
+  if(!ref(cond.whenTrue,0)||!ref(cond.whenFalse,1))return null;
+  const conjunction=n=>ts.isBinaryExpression(n)&&n.operatorToken.kind===ts.SyntaxKind.AmpersandAmpersandToken?
+    [...conjunction(n.left),...conjunction(n.right)]:[n];
+  const checks=conjunction(cond.condition);
+  if(checks.length!==4)return null;
+  const memberCall=(n,name,optional)=>ts.isCallExpression(n)&&!n.questionDotToken&&n.arguments.length===1&&
+    ts.isPropertyAccessExpression(n.expression)&&n.expression.name.text===name&&Boolean(n.expression.questionDotToken)===optional;
+  const not=n=>ts.isPrefixUnaryExpression(n)&&n.operator===ts.SyntaxKind.ExclamationToken?n.operand:null;
+  const literalCheck=(n,name,optional,lit)=>n&&memberCall(n,name,optional)&&ref(n.expression.expression,0)&&
+    ts.isStringLiteral(n.arguments[0])&&n.arguments[0].text===lit;
+  if(!literalCheck(checks[0],'startsWith',true,'/')||
+    !literalCheck(not(checks[1]),'startsWith',false,'//')||
+    !literalCheck(not(checks[2]),'includes',false,'\\'))return null;
+  const regex=not(checks[3]);
+  if(!regex||!memberCall(regex,'test',false)||!ts.isRegularExpressionLiteral(regex.expression.expression)||
+    regex.expression.expression.text!==String.raw`/[\u0000-\u001f\u007f]/`||!ref(regex.arguments[0],0))return null;
+  return {operation:fn.name.text,definitionLine:lineAt(ast,fn),
+    parameterLines:fn.parameters.map(p=>lineAt(ast,p)),
+    checkLines:checks.map(n=>lineAt(ast,n)),resultLines:[lineAt(ast,cond.whenTrue),lineAt(ast,cond.whenFalse)]};
+}
+
 export function isKnownNonFetchPathKind(row) {
+  if(row?.kind==='local-path-transform-variant'||row?.localPathTransformEvidence!==undefined)return validLocalPathTransformEvidence(row);
   return (row.kind==='framework-path-variant'&&((row.reason==='next-navigation-path'&&['redirect','permanentRedirect'].includes(row.declaredOperation))||
     (row.reason==='next-cache-invalidation'&&row.declaredOperation==='revalidatePath')))||
     (row.kind==='builtin-file-path-variant'&&row.reason==='node-fs-file-path'&&row.declaredModule==='node:fs'&&NODE_FS_PATH_OPERATIONS.has(row.declaredOperation));
@@ -4024,6 +4098,7 @@ function extractTsFileFacts(filePath, source, tsPathsSet) {
           }
           const callee = node.expression.text;
           const nonFetch=knownNonFetchPathImport(calleeRec,node,graphInfo.parseDiagnostics);
+          const localTransform=literalPathTransformCall(ast,binder,calleeRec,node,graphInfo.parseDiagnostics);
           const arg0 = node.arguments[0];
           const variants = extractRouteVariants(arg0, scopeRouteLookup, scannerImportedMap, ast);
           for (const v of variants) {
@@ -4033,6 +4108,7 @@ function extractTsFileFacts(filePath, source, tsPathsSet) {
                 calleeSpec: calleeRec.spec,
                 calleeImportedName: calleeRec.importedName,
                 ...(nonFetch?{nonFetch}:{}),
+                ...(localTransform&&v.raw===arg0.text?{localPathTransformCall:localTransform}:{}),
                 calleeImportLine:calleeRec.line,
                 bindingProven:graphInfo.parseDiagnostics===0&&!calleeRec.reassigned&&!node.questionDotToken&&
                   ts.isImportSpecifier(calleeRec.declNode)&&!calleeRec.declNode.isTypeOnly&&!calleeRec.declNode.parent.parent.isTypeOnly,
@@ -4290,9 +4366,11 @@ function extractTsFileFacts(filePath, source, tsPathsSet) {
     ts.forEachChild(node, child => visit(child, scopeName));
   }
   visit(ast, null);
+  const transformDefinition=localPathTransformDefinition(filePath,ast,binder,graphInfo.parseDiagnostics);
 
   return {
     kind: 'ts',
+    ...(transformDefinition?{localPathTransformDefinition:transformDefinition}:{}),
     path: filePath,
     parseDiagnostics: graphInfo.parseDiagnostics,
     dynamic: graphInfo.dynamic,
@@ -6446,6 +6524,36 @@ export function validResolvedWrapperModuleEvidence(row) {
     !e.path.startsWith('/')&&!e.path.split('/').includes('..')&&/^[a-f0-9]{40}$/.test(e.blob||'');
 }
 
+// Exact declaration witness, not a local-module name whitelist.
+function localPathTransformObservation(row,wc,imp,moduleEvidence,chainResult){
+  const def=imp?.targetFacts?.localPathTransformDefinition,call=wc.localPathTransformCall;
+  const module=moduleEvidence?.resolvedModuleEvidence;
+  if(!call||!def||!module||moduleEvidence.ambiguousModuleEvidence||chainResult.chains.length||
+    imp.targetPath!=='lib/auth-flow.ts'||imp.importedName!==def.operation||def.operation!=='safeInternalPath'||
+    module.path!==imp.targetPath||module.blob!==imp.targetFacts.blob||!wc.bindingProven)return null;
+  const observation={...row,kind:'local-path-transform-variant',status:'known-non-fetch',reason:'local-literal-path-validation',
+    declaredOperation:def.operation,declaredModule:module.path,
+    localPathTransformEvidence:{scope:'literal-arguments-static-definition',spec:imp.spec,
+      argumentLines:call.argumentLines,definition:{path:module.path,blob:module.blob,...def}}};
+  return isKnownNonFetchPathKind(observation)?observation:null;
+}
+
+export function validLocalPathTransformEvidence(row){
+  const e=row?.localPathTransformEvidence,d=e?.definition,i=row?.importEvidence;
+  const lines=(a,n)=>Array.isArray(a)&&a.length===n&&a.every(x=>Number.isSafeInteger(x)&&x>0)&&a.every((x,j)=>j===0||x>=a[j-1]);
+  if(row?.kind!=='local-path-transform-variant'||row.status!=='known-non-fetch'||row.reason!=='local-literal-path-validation'||
+    typeof row.path!=='string'||!row.path.startsWith('tests/')||row.sourceScope!=='test'||!Number.isSafeInteger(row.line)||row.line<1||!Array.isArray(row.sourceIds)||!row.sourceIds.length||
+    row.declaredOperation!=='safeInternalPath'||row.declaredModule!=='lib/auth-flow.ts'||row.targetIds?.length!==0||
+    row.resolvedModuleEvidence||row.ambiguousModuleEvidence||row.wrapperEvidence||row.wrapperChainEvidence||
+    !i||i.path!==row.path||i.blob!==row.blob||!/^[a-f0-9]{40}$/.test(i.blob||'')||!Number.isSafeInteger(i.line)||i.line<=0||
+    e?.scope!=='literal-arguments-static-definition'||typeof e.spec!=='string'||!/^\.\.?\//.test(e.spec)||
+    !d||d.path!==row.declaredModule||d.operation!==row.declaredOperation||!/^[a-f0-9]{40}$/.test(d.blob||'')||
+    resolveLocal(row.path,e.spec,{has:path=>path===d.path})!==d.path||!lines(e.argumentLines,2)||
+    e.argumentLines[0]<row.line||!Number.isSafeInteger(d.definitionLine)||d.definitionLine<=0||
+    !lines(d.parameterLines,2)||!lines(d.checkLines,4)||!lines(d.resultLines,2))return false;
+  return d.definitionLine<=d.parameterLines[0]&&d.parameterLines[1]<=d.checkLines[0]&&d.checkLines[3]<=d.resultLines[0];
+}
+
 // Scope classifies the source location, not the effects or reachability of a call.
 export function httpObservationSourceScope(path,sourceEntry) {
   if(sourceEntry?.kind==='test'||path.startsWith('tests/'))return 'test';
@@ -6462,6 +6570,7 @@ export function summarizeHttpObservations(rows) {
     (!r.importEvidence||(validEvidence(r.importEvidence)&&r.importEvidence.path===r.path&&r.importEvidence.blob===r.blob))&&
     (!r.resolvedModuleEvidence||validResolvedWrapperModuleEvidence(r))&&
     (!r.ambiguousModuleEvidence||validAmbiguousModuleEvidence(r))&&
+    (r.kind!=='local-path-transform-variant'&&r.localPathTransformEvidence===undefined||validLocalPathTransformEvidence(r))&&
     (r.status!=='known-non-fetch'||(r.targetIds?.length===0&&validEvidence(r.importEvidence)&&isKnownNonFetchPathKind(r)))&&
     (!r.evidenceLines||(Array.isArray(r.evidenceLines)&&r.evidenceLines.every(line=>Number.isSafeInteger(line)&&line>0))));
   valid.sort((a,b)=>a.path.localeCompare(b.path)||a.line-b.line||JSON.stringify(a).localeCompare(JSON.stringify(b)));
@@ -6912,6 +7021,8 @@ export function relate(entries, analysesInput, { nativeNavigation = null, pwa = 
         const chainResult=resolveWrapperChain(analysesObj,tsPathsSet,imp.targetPath,imp.importedName);
         if(chainResult.incomplete||!chainResult.chains.length){
           const moduleEvidence=resolvedWrapperModuleEvidence(p,imp,tsPathsSet,treeMap);
+          const localTransform=localPathTransformObservation(row,wc,imp,moduleEvidence,chainResult);
+          if(localTransform){httpObservations.push(localTransform);continue;}
           httpObservations.push({...row,...moduleEvidence,status:'unproven-wrapper',
             reason:chainResult.chains.length?'wrapper-chain-incomplete':'wrapper-chain-unproven'});
           if(!chainResult.chains.length)continue;
@@ -9488,6 +9599,79 @@ function runSelfTests() {
     for(const bad of [{...known[0],declaredModule:'fake-fs'},{...known[0],declaredOperation:'statSync'},{...known[0],targetIds:['api:GET /api/example']},{...known[0],importEvidence:undefined}])assert.equal(summarizeHttpObservations([bad]).invalidObservationCount,1);
     const broken=buildSyntheticCatalog({[source]:'import {readFileSync as read} from "node:fs"; read("/api/example"); const = ;'});
     assert.equal(broken.httpCallsiteLedger.observations.filter(r=>r.status==='known-non-fetch').length,0);
+  }
+
+  // A local path transform needs the literal call AND exact exported AST,
+  // not a path-like argument or function name. No HTTP edge is implied.
+  {
+    const modulePath='lib/auth-flow.ts',source='tests/auth-flow.test.ts';
+    const moduleSource=AUTH_FLOW_SOURCE_FIXTURE;
+    const actualSource=AUTH_FLOW_TEST_SOURCE_FIXTURE;
+    const fixtureBlob=s=>createHash('sha1').update('blob '+Buffer.byteLength(s)+'\0').update(s).digest('hex');
+    assert.equal(fixtureBlob(moduleSource),'c70690ea03abfc382f57482e66e17861bcfa669a');
+    assert.equal(fixtureBlob(actualSource),'40abe319ff190c8132a5619f35484deecbbf1501');
+    const actual=buildSyntheticCatalog({[modulePath]:moduleSource,[source]:actualSource});
+    const rows=actual.httpCallsiteLedger.observations.filter(r=>r.path===source&&r.kind==='local-path-transform-variant');
+    assert.deepEqual(rows.map(r=>r.line),[38,40,42]);
+    assert.ok(rows.every(r=>r.status==='known-non-fetch'&&r.targetIds.length===0&&validLocalPathTransformEvidence(r)&&
+      r.importEvidence.line===4&&r.localPathTransformEvidence.definition.definitionLine===21));
+    assert.equal(actual.httpCallsiteLedger.invalidObservationCount,0);
+    const caller='tests/path-transform.test.ts',handler='app/api/example/route.ts';
+    const call='import {safeInternalPath} from "../lib/auth-flow"; export function f(){return safeInternalPath("/api/example","/fallback");}';
+    const files={[modulePath]:moduleSource,[caller]:call,[handler]:'export async function GET(){return Response.json({});}'};
+    const catalog=buildSyntheticCatalog(files);
+    const local=catalog.httpCallsiteLedger.observations.filter(r=>r.path===caller&&r.kind==='local-path-transform-variant');
+    assert.equal(local.length,1);const row=local[0];assert.ok(validLocalPathTransformEvidence(row));
+    assert.equal(row.localPathTransformEvidence.definition.blob,catalog.entries.find(e=>e.path===modulePath).blob);
+    assert.deepEqual(row.targetIds,[]);
+    assert.ok(!catalog.relations.some(r=>r.from==='test:'+caller&&r.rule==='R3 wrapper'));
+    const proofCount=(overrides)=>buildSyntheticCatalog({...files,...overrides}).httpCallsiteLedger.observations.filter(r=>r.path===caller&&r.kind==='local-path-transform-variant').length;
+    const bodyMutants=[
+      moduleSource.replace('&& !value.startsWith("//")','&& value.startsWith("//")'),
+      moduleSource.replace('&& !value.includes("\\\\")','&& !value.includes("x")'),
+      moduleSource.replace('&& !/[\\u0000-\\u001f\\u007f]/.test(value)','&& !/[a-z]/.test(value)'),
+      moduleSource.replace('? value\n    : fallback;','? fallback\n    : value;'),
+      moduleSource.replace('return value?.startsWith("/")','fetch(value); return value?.startsWith("/")'),
+      moduleSource.replace('export function safeInternalPath','function safeInternalPath'),
+      moduleSource.replace('export function safeInternalPath','export async function safeInternalPath'),
+      moduleSource+'\nfetch("/outside");',
+      moduleSource+'\nimport {x} from "./unknown";',
+      moduleSource+'\nexport function patch(){safeInternalPath=other;}',
+      moduleSource+'\nexport function safeInternalPath(value:string,fallback:string){return value;}',
+      moduleSource.replace('fallback: string) {','fallback: string="/login") {'),
+      moduleSource.replace('const RECOVERY_TOKEN_COOKIE = "fornexa_recovery_token"','const RECOVERY_TOKEN_COOKIE = unknown()'),
+    ];
+    for(const bad of bodyMutants){assert.notEqual(bad,moduleSource);assert.equal(proofCount({[modulePath]:bad}),0,bad);}
+    const actualHttp=buildSyntheticCatalog({...files,[modulePath]:'export function safeInternalPath(value:string,fallback:string){return fetch(value);}'});
+    assert.ok(actualHttp.httpCallsiteLedger.observations.some(r=>r.path===caller&&r.kind==='wrapper-fetch-variant'&&r.status==='mapped'&&r.targetIds.includes('api:GET /api/example')));
+    const callerMutants=[
+      call.replace('safeInternalPath} from','safeInternalPath as alias} from').replace('return safeInternalPath','return alias'),
+      call.replace('import {','import type {'),
+      call.replace('safeInternalPath("/api/example","/fallback")','safeInternalPath?.("/api/example","/fallback")'),
+      call.replace('safeInternalPath("/api/example","/fallback")','safeInternalPath("/api/example",unknown())'),
+      call.replace('return safeInternalPath','const path="/api/example";return safeInternalPath').replace('safeInternalPath("/api/example"','safeInternalPath(path'),
+      call.replace('function f()','function f(safeInternalPath:any)'),
+      call.replace('return safeInternalPath','safeInternalPath=other;return safeInternalPath'),
+      call.replace('"/fallback"','`/fallback`'),
+      call.replace('"/fallback"','"/fallback","extra"'),
+      call+'\nconst = ;',
+    ];
+    for(const bad of callerMutants){assert.notEqual(bad,call);assert.equal(proofCount({[caller]:bad}),0,bad);}
+    assert.equal(proofCount({'lib/auth-flow.tsx':moduleSource}),0);
+    assert.equal(proofCount({'lib/auth-flow.d.ts':moduleSource}),0);
+    assert.equal(proofCount({'lib/other.ts':moduleSource,[caller]:call.replace('../lib/auth-flow','../lib/other')}),0);
+    const product='app/path-transform/page.tsx';
+    const productCatalog=buildSyntheticCatalog({[modulePath]:moduleSource,[product]:call.replace('../lib/auth-flow','../../lib/auth-flow')});
+    assert.equal(productCatalog.httpCallsiteLedger.observations.filter(r=>r.path===product&&r.kind==='local-path-transform-variant').length,0);
+    for(const bad of [
+      {...row,localPathTransformEvidence:undefined},
+      {...row,targetIds:['api:GET /api/example']},
+      {...row,status:'mapped'},
+      {...row,importEvidence:{...row.importEvidence,blob:'0'.repeat(40)}},
+      {...row,localPathTransformEvidence:{...row.localPathTransformEvidence,spec:'../lib/other'}},
+      {...row,localPathTransformEvidence:{...row.localPathTransformEvidence,argumentLines:[1]}},
+      {...row,localPathTransformEvidence:{...row.localPathTransformEvidence,definition:{...row.localPathTransformEvidence.definition,blob:'bad'}}},
+    ])assert.equal(summarizeHttpObservations([bad]).invalidObservationCount,1);
   }
 
   // Unproven wrappers may identify the unique local module without proving a fetch.

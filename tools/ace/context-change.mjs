@@ -12,7 +12,7 @@ import { REVIEWED_CHECK_SCOPE, reviewedCheckCandidateFingerprint } from './conte
 import { buildGitCatalog, computeAnalyzerRulesDigest } from './context-catalog.mjs';
 import { ALIAS_FIXTURE_CONFIG } from './context-alias-provenance.mjs';
 import { plan as v7BudgetPlan } from './context-budget.mjs';
-import { CATALOG_FORMAT_VERSION, TOOL_VERSION, isKnownNonFetchPathKind, validResolvedWrapperModuleEvidence, validAmbiguousModuleEvidence, validMobileTypecheckEvidence } from './context-relations.mjs';
+import { CATALOG_FORMAT_VERSION, TOOL_VERSION, isKnownNonFetchPathKind, validResolvedWrapperModuleEvidence, validAmbiguousModuleEvidence, validMobileTypecheckEvidence, validLocalPathTransformEvidence } from './context-relations.mjs';
 import { nativeRootAlternative } from './context-qr-probe.mjs';
 import { compareOwnerScopedTransitions, exactTransitionEvidence, selfTestPriorEqGuard } from './context-rpc-transition.mjs';
 
@@ -227,7 +227,7 @@ function compareHttpLedger(base,head,diffEntries,targetModule=null) {
   const b=base.httpCallsiteLedger,h=head.httpCallsiteLedger;
   if(!b||!h)return out;
   const validEv=r=>r&&typeof r.path==='string'&&SHA_RE.test(r.blob||'')&&Number.isSafeInteger(r.line)&&r.line>0;
-  const good=x=>x.scope==='direct-wrapper-browser-and-form-static-observations'&&x.coverageComplete===false&&x.invalidObservationCount===0&&
+  const good=(x,entries)=>x.scope==='direct-wrapper-browser-and-form-static-observations'&&x.coverageComplete===false&&x.invalidObservationCount===0&&
     Array.isArray(x.observations)&&x.observationCount===x.observations.length&&x.observations.every(r=>validEv(r)&&
       typeof r.kind==='string'&&typeof r.sourceScope==='string'&&typeof r.status==='string'&&typeof r.reason==='string'&&
       Array.isArray(r.sourceIds)&&Array.isArray(r.targetIds)&&[...r.sourceIds,...r.targetIds].every(s=>typeof s==='string')&&
@@ -236,8 +236,13 @@ function compareHttpLedger(base,head,diffEntries,targetModule=null) {
       (!r.importEvidence||(validEv(r.importEvidence)&&r.importEvidence.path===r.path&&r.importEvidence.blob===r.blob))&&
       (!r.resolvedModuleEvidence||validResolvedWrapperModuleEvidence(r))&&
       (!r.ambiguousModuleEvidence||validAmbiguousModuleEvidence(r))&&
+      (r.localPathTransformEvidence===undefined||validLocalPathTransformEvidence(r))&&
+      (r.kind!=='local-path-transform-variant'||(validLocalPathTransformEvidence(r)&&
+        // Both point witnesses must belong to this catalog's exact file blobs.
+        [r,{path:r.localPathTransformEvidence.definition.path,blob:r.localPathTransformEvidence.definition.blob}].every(p=>
+          entries.some(e=>e.path===p.path&&e.blob===p.blob))))&&
       (r.status!=='known-non-fetch'||(r.targetIds.length===0&&validEv(r.importEvidence)&&isKnownNonFetchPathKind(r))));
-  if(!good(b)||!good(h)){out.status='incomparable';out.reason='invalid-or-incompatible-http-ledger';return out;}
+  if(!good(b,base.entries)||!good(h,head.entries)){out.status='incomparable';out.reason='invalid-or-incompatible-http-ledger';return out;}
   const affected=new Set(diffEntries.map(x=>x.path)),bidx=new Map(base.entries.map(e=>[e.id,e])),hidx=new Map(head.entries.map(e=>[e.id,e]));
   const sourceScope=(r,idx)=>{
     if(!targetModule)return true;
@@ -2716,6 +2721,29 @@ function selfTest() {
     assert.equal(wrong({...relation,evidence:[relation.evidence[1],relation.evidence[0],...relation.evidence.slice(2)]}),'incomparable');
     assert.equal(wrong({...relation,via:'declared-root-ci-package-suite'}),'incomparable');
     assert.equal(wrong({...relation,to:'config:package.json'}),'incomparable');
+  }
+
+  {
+    const path='tests/path-transform.test.ts',modulePath='lib/auth-flow.ts',blob='1'.repeat(40),moduleBlob='2'.repeat(40),id='test:'+path;
+    const row={path,blob,line:4,kind:'local-path-transform-variant',sourceScope:'test',status:'known-non-fetch',reason:'local-literal-path-validation',
+      declaredOperation:'safeInternalPath',declaredModule:modulePath,targetPath:'/api/example',sourceIds:[id],targetIds:[],
+      importEvidence:{path,blob,line:1},localPathTransformEvidence:{scope:'literal-arguments-static-definition',spec:'../lib/auth-flow',
+        argumentLines:[4,4],definition:{path:modulePath,blob:moduleBlob,operation:'safeInternalPath',definitionLine:21,parameterLines:[21,21],checkLines:[22,23,24,25],resultLines:[26,27]}}};
+    const ledger=observations=>({scope:'direct-wrapper-browser-and-form-static-observations',coverageComplete:false,invalidObservationCount:0,observations,observationCount:observations.length});
+    const entries=[{id,path,blob,kind:'test',module:'shared'},{id:'code:'+modulePath,path:modulePath,blob:moduleBlob,kind:'code',module:'shared'}];
+    const base={entries,httpCallsiteLedger:ledger([row])},diff=[{path:modulePath,status:'M'}];
+    const unchanged=compareHttpLedger(base,base,diff);
+    assert.equal(unchanged.status,'comparable');assert.equal(unchanged.losses.length,0);assert.equal(unchanged.newUnprovenWrappers.length,0);
+    const unproved={path,blob,line:4,kind:'wrapper-candidate',sourceScope:'test',status:'unproven-wrapper',reason:'wrapper-chain-unproven',
+      targetPath:row.targetPath,sourceIds:[id],targetIds:[],importEvidence:row.importEvidence,resolvedModuleEvidence:{path:modulePath,blob:'3'.repeat(40),role:'resolved-import-module'}};
+    const head={entries:[entries[0],{...entries[1],blob:'3'.repeat(40)}],httpCallsiteLedger:ledger([unproved])};
+    const lostProof=compareHttpLedger(base,head,diff);
+    assert.equal(lostProof.status,'comparable');assert.equal(lostProof.newUnprovenWrappers.length,1);
+    assert.equal(lostProof.newUnprovenWrappers[0].increase,1);assert.deepEqual(lostProof.newUnprovenWrappers[0].changedEvidence,[modulePath]);
+    assert.equal(lostProof.losses.length,0);
+    assert.equal(compareHttpLedger(base,{...head,httpCallsiteLedger:ledger([row])},diff).status,'incomparable');
+    assert.equal(compareHttpLedger(base,{...base,httpCallsiteLedger:ledger([{...row,localPathTransformEvidence:undefined}])},diff).status,'incomparable');
+    assert.equal(compareHttpLedger(base,{...base,httpCallsiteLedger:ledger([{...row,targetIds:['api:GET /api/example']}])},diff).status,'incomparable');
   }
 
   // Pair endpoints and graph evidence while honoring the same strict byte floor.
