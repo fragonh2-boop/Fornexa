@@ -24,6 +24,13 @@ export const memorandumCommitCoverage = 691;
 export const memorandumPending: MemorandumPending[] = [
   {
     area: "Funcional",
+    title: "Patio — distinguir estados de consulta",
+    summary: "Muelles valida la estructura de la respuesta e indica cuando la consulta no está confirmada; evita presentar métricas, colas vacías o disponibilidad libre como verificadas con datos pendientes, antiguos o truncados. Sin cambios en peticiones, acciones ni reglas.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
+    area: "Funcional",
     title: "TMS — disponibilidad de listados operativos",
     summary: "Distingue sesión no confirmada, consulta no disponible y listado vacío real en órdenes, expedientes y viajes; no muestra ceros ni tablas vacías cuando la consulta falla. Conserva consultas, filtros, acciones y reglas existentes. Pendiente CI y verificación en navegador.",
     priority: "Ahora",

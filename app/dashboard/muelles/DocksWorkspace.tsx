@@ -88,10 +88,11 @@ export default function DocksWorkspace() {
       next,
     };
   }, [date, period]);
-  const { data, error, loading, load, setError } = useDockData(
+  const { data, error, loading, load, setError, queryReady } = useDockData(
     interval.from,
     interval.until,
   );
+  const queryComplete = queryReady && !data.truncated;
   const wid = warehouse || data.warehouses[0]?.id || "",
     policy =
       data.policies.find((p) => p.warehouse_id === wid)?.parameters ??
@@ -227,6 +228,12 @@ export default function DocksWorkspace() {
           {error}
         </p>
       )}
+      {!queryReady && (
+        <p role="status" className={styles.notice}>
+          {loading ? "Actualizando la consulta." : "La consulta del periodo no está confirmada."}{" "}
+          Los datos que se muestran pueden pertenecer a una consulta anterior; no confirman la ocupación ni la disponibilidad actual.
+        </p>
+      )}
       {data.truncated && (
         <p role="status" className={styles.notice}>
           Se alcanzó el límite de consulta. Acota las fechas antes de
@@ -235,19 +242,19 @@ export default function DocksWorkspace() {
       )}
       <MetricGrid
         items={[
-          { label: "Citas", value: appointments.length },
+          { label: "Citas", value: queryComplete ? appointments.length : "—" },
           {
             label: "Puntualidad",
-            value: kpis.punctuality === null ? "—" : `${kpis.punctuality} %`,
+            value: !queryComplete || kpis.punctuality === null ? "—" : `${kpis.punctuality} %`,
           },
           {
             label: view === "Patio" ? "En patio" : "Incidencias",
-            value: view === "Patio" ? queue.length : incidents.length,
+            value: queryComplete ? (view === "Patio" ? queue.length : incidents.length) : "—",
             tone: "warning",
           },
           {
             label: "Espera media",
-            value: kpis.wait === null ? "—" : `${kpis.wait} min`,
+            value: !queryComplete || kpis.wait === null ? "—" : `${kpis.wait} min`,
           },
         ]}
       />
@@ -382,8 +389,8 @@ export default function DocksWorkspace() {
             ))}
           </select>
         </div>
-        {!loading && !docks.length && (
-          <p>No hay muelles configurados para este almacén.</p>
+        {queryComplete && !docks.length && (
+          <p>{zone ? "No hay muelles en la zona seleccionada." : wid ? "No hay muelles configurados para este almacén." : "No hay almacenes disponibles."}</p>
         )}
         {loading && <p role="status">Cargando muelles…</p>}
         <p>
@@ -547,7 +554,7 @@ export default function DocksWorkspace() {
                     {row
                       ? "En operación"
                       : d.status === "ACTIVE"
-                        ? "Libre"
+                        ? (queryComplete ? "Libre" : "Disponibilidad sin confirmar")
                         : d.status}
                   </strong>
                   {row ? (
@@ -634,7 +641,7 @@ export default function DocksWorkspace() {
               ))}
             </tbody>
           </table>
-          {!(view === "Patio" ? queue : incidents).length && (
+          {queryComplete && !(view === "Patio" ? queue : incidents).length && (
             <p>Sin {view === "Patio" ? "citas en espera" : "incidencias"}.</p>
           )}
         </div>
@@ -729,6 +736,7 @@ export default function DocksWorkspace() {
               </p>
             </div>
             <h3>Alternativos y conflicto</h3>
+            {!queryComplete && <p>Disponibilidad de alternativas sin confirmar.</p>}
             <p>
               {availableDocks(
                 docks,
@@ -740,7 +748,7 @@ export default function DocksWorkspace() {
               )
                 .map((d) => d.code)
                 .join(" · ") ||
-                "No hay otro muelle compatible libre en esta ventana."}
+                (queryComplete ? "No hay otro muelle compatible libre en esta ventana." : "No se puede confirmar si hay otro muelle compatible libre.")}
             </p>
             <h3>Línea de tiempo</h3>
             <ul className={styles.list}>
