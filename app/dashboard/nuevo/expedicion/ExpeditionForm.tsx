@@ -16,8 +16,10 @@ export type AvailableOrder = {
   requestedPickup?: { requestedDate: string; requestedDateUnavailable: boolean };
 };
 
-export default function ExpeditionForm({ orders, readOnly = false, simulation = false, basePath = "/dashboard" }: {
-  orders: AvailableOrder[]; readOnly?: boolean; simulation?: boolean; basePath?: "/dashboard" | "/demo";
+export type OrdersAvailability = "available" | "unavailable";
+
+export default function ExpeditionForm({ orders, readOnly = false, simulation = false, basePath = "/dashboard", ordersAvailability = "available" }: {
+  orders: AvailableOrder[]; readOnly?: boolean; simulation?: boolean; basePath?: "/dashboard" | "/demo"; ordersAvailability?: OrdersAvailability;
 }) {
   const isSimulation = simulation || basePath === "/demo";
   const returnBasePath = isSimulation ? "/demo" : basePath;
@@ -35,7 +37,9 @@ export default function ExpeditionForm({ orders, readOnly = false, simulation = 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (readOnly) return setMessage("Modo revisión: solo lectura.");
+    if (ordersAvailability !== "available") return setMessage("No se ha podido confirmar la disponibilidad de partidas. Recarga la página.");
     if (!selected) return setMessage("Selecciona una partida.");
+    if (!current) return setMessage("La partida seleccionada ya no está disponible. Selecciona otra partida.");
     if (isSimulation) return setMessage("Simulación completada. No se ha creado ningún expediente ni guardado datos.");
     setSaving(true);
     setMessage("");
@@ -63,7 +67,7 @@ export default function ExpeditionForm({ orders, readOnly = false, simulation = 
         <div><p>PARTIDA DE ORIGEN</p><h2>Selecciona una única partida</h2></div>
         <span>Relación operativa 1:1</span>
       </div>
-      {orders.length === 0 ? <div className={styles.empty}>No hay partidas disponibles sin expediente.</div> : <div className={styles.orders}>
+      {ordersAvailability !== "available" ? <div className={styles.empty} role="alert">No se han podido consultar las partidas disponibles. Recarga la página.</div> : orders.length === 0 ? <div className={styles.empty}>No hay partidas disponibles sin expediente.</div> : <div className={styles.orders}>
         {orders.map(order => <label key={order.code} className={`${styles.order} ${selected === order.code ? styles.selected : ""}`}>
           <input type="radio" name="orderCode" value={order.code} checked={selected === order.code} onChange={() => setSelected(order.code)} />
           <div className={styles.orderMain}>
@@ -78,6 +82,7 @@ export default function ExpeditionForm({ orders, readOnly = false, simulation = 
           </div>
         </label>)}
       </div>}
+      {ordersAvailability === "available" && selected && !current && <p className={styles.note} role="alert">La partida seleccionada ya no está disponible. Selecciona otra partida.</p>}
     </section>
 
     <section className={styles.card}>
@@ -95,7 +100,7 @@ export default function ExpeditionForm({ orders, readOnly = false, simulation = 
     {message && <p className={styles.message} role="status">{message}</p>}
     <div className={styles.actions}>
       <Link href={`${returnBasePath}/expediciones`}>Cancelar</Link>
-      <button type="submit" disabled={saving || !selected || readOnly}>{readOnly ? "Solo lectura" : saving ? "Guardando…" : isSimulation ? "Simular crear expediente" : "Crear expediente"}</button>
+      <button type="submit" disabled={saving || !current || ordersAvailability !== "available" || readOnly}>{readOnly ? "Solo lectura" : saving ? "Guardando…" : isSimulation ? "Simular crear expediente" : "Crear expediente"}</button>
     </div>
   </form>;
 }

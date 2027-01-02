@@ -24,6 +24,13 @@ export const memorandumCommitCoverage = 691;
 export const memorandumPending: MemorandumPending[] = [
   {
     area: "Funcional",
+    title: "Planificación — disponibilidad de partida para nuevo expediente",
+    summary: "Distingue una consulta de partidas no disponible de un listado vacío confirmado e impide enviar una selección que ya no figura en las opciones. Reconoce vínculos existentes de expediente en las formas de relación válidas, sin confundir vínculos malformados con ausencia. Mantiene consulta, filtro, relación 1:1, petición de creación y fecha de salida independientes. Pendiente CI y verificación en navegador.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
+    area: "Funcional",
     title: "CRM — disponibilidad y confirmación de submaestros",
     summary: "Distingue lectura confirmada y fallo independiente en contactos, tarifas y catálogo de servicios. Conserva el borrador de contactos y bloquea reintentos si no se confirma el guardado con la respuesta exacta prevista; no traslada datos entre fichas ni cambia peticiones o reglas existentes. General sigue disponible si falla el catálogo. Las lecturas antiguas de tarifas no sustituyen refrescos posteriores. Pendiente CI y verificación en navegador.",
     priority: "Ahora",
