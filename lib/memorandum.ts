@@ -24,6 +24,13 @@ export const memorandumCommitCoverage = 691;
 export const memorandumPending: MemorandumPending[] = [
   {
     area: "Funcional",
+    title: "Nuevo CMR — disponibilidad de su auditoría",
+    summary: "Distingue lectura en curso, consulta no confirmada e historial vacío confirmado por la respuesta. Verifica la identidad del documento y los campos visibles, evita resultados de lecturas anteriores y conserva los avisos de emisión. Mantiene el GET y la clave existentes, demo, permisos, API y reglas sin cambios. Pendiente de CI y prueba visual.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
+    area: "Funcional",
     title: "Informes de muelles — resultados del periodo confirmado",
     summary: "El informe solo presenta métricas, utilización, estados, transportistas y causas de una consulta completa y vigente del almacén disponible. Advierte al cargar, fallar, truncarse o desaparecer el almacén; no afecta las consultas ni los cálculos existentes.",
     priority: "Ahora",
