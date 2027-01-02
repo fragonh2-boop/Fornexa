@@ -24,6 +24,13 @@ export const memorandumCommitCoverage = 691;
 export const memorandumPending: MemorandumPending[] = [
   {
     area: "Funcional",
+    title: "Detalle documental — contexto de consulta e impresión",
+    summary: "Aísla documento, QR y estado de consulta al cambiar la referencia o clave. Invalida el documento anterior cuando cambia la clave resuelta en el sondeo y cancela una impresión pendiente de un contexto invalidado sin volver a activarla. Conserva campos, peticiones GET, permisos y controles existentes. Pendiente de CI y prueba visual.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
+    area: "Funcional",
     title: "Detalle documental — estado no confirmado del CMR",
     summary: "Distingue rechazo de acceso de una consulta no confirmada sin revelar existencia ni pertenencia del documento. Conserva el sondeo, la clave, el QR, impresión y campos; exige que la respuesta contenga la identidad solicitada. Sin cambios de API, permisos, datos ni operaciones. Pendiente de CI y prueba visual.",
     priority: "Ahora",
