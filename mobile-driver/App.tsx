@@ -21,6 +21,8 @@ import SignatureScreen, {
   type SignatureViewRef,
 } from "react-native-signature-canvas";
 
+import { classifyFinishReply } from "./finish-response";
+
 const API_URL =
   process.env.EXPO_PUBLIC_FORNEXA_API_URL ?? "https://fornexasc.com";
 const INCIDENT_OPTIONS = [
@@ -291,18 +293,14 @@ function FornexaApp() {
         },
       );
       const result = await response.json();
-      if (!response.ok)
-        throw new Error(result.error || "No se pudo finalizar el trabajo.");
-      await loadTransport(key, true);
-      Alert.alert(
-        "Trabajo finalizado",
-        "El transporte se ha cerrado y el evento queda registrado en el histórico.",
-      );
-    } catch (error) {
-      Alert.alert(
-        "No se pudo finalizar",
-        messageFor(error, "Comprueba la conexión."),
-      );
+      const outcome = classifyFinishReply("cmr", response.status, result);
+      if (outcome.kind === "completed" || outcome.kind === "already") {
+        await loadTransport(key, true);
+      }
+      Alert.alert(outcome.title, outcome.message);
+    } catch {
+      const outcome = classifyFinishReply("cmr", null, null);
+      Alert.alert(outcome.title, outcome.message);
     } finally {
       setLoading(false);
     }

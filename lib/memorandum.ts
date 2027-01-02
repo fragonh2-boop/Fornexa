@@ -24,6 +24,13 @@ export const memorandumCommitCoverage = 691;
 export const memorandumPending: MemorandumPending[] = [
   {
     area: "Funcional",
+    title: "Mobile — confirmación del cierre de trabajos y viajes",
+    summary: "Distingue cierre confirmado, cierre previo, rechazo explícito y resultado no confirmado. Conserva la fecha registrada si el viaje ya estaba cerrado y no afirma revocación sin confirmación. Sin cambios de botones, peticiones, API, datos, permisos ni reglas. Pendiente de CI y prueba Mobile.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
+    area: "Funcional",
     title: "Stock — estado de la consulta del almacén",
     summary: "Distingue una muestra vacía completa de filtros sin resultados y conserva el aviso ante carga parcial o referencias incompletas. Indica explícitamente cuando la consulta usa el esquema legado y no verifica Flujo ni HU; exige el indicador booleano ya devuelto por la API. Sin cambios de consulta, cálculos, permisos ni operaciones. Pendiente de CI.",
     priority: "Ahora",
