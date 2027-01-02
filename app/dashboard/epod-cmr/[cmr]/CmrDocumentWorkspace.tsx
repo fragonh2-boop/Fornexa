@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useParams, useSearchParams } from "next/navigation";
 import { companyMaster } from "../../../lib/company-master";
 import { resolveCmrBrowserAccessKey } from "@/lib/cmr-browser-cache";
@@ -16,6 +16,16 @@ export type CmrView={expedicion:string;viaje:string;fecha:string;estado:string;r
 export default function CmrDocumentWorkspace({ demoData }: { demoData?: CmrView } = {}){
  const params=useParams<{cmr:string}>(),searchParams=useSearchParams(),didPrint=useRef(false);
  const cmr=decodeURIComponent(params.cmr),sharedKey=searchParams.get("key")??"";
+ const claimAutoPrint=useCallback(()=>{if(didPrint.current)return false;didPrint.current=true;return true},[]);
+ // A change of explicit context must not preserve the old document, QR or loading state.
+ // This key is React-internal only; do not put capability material in the DOM or logs.
+ return <CmrDocumentContext key={JSON.stringify([cmr,sharedKey,Boolean(demoData)])} cmr={cmr} sharedKey={sharedKey} searchParams={searchParams} demoData={demoData} claimAutoPrint={claimAutoPrint}/>;
+}
+
+function CmrDocumentContext({cmr,sharedKey,searchParams,demoData,claimAutoPrint}:{cmr:string;sharedKey:string;searchParams:ReturnType<typeof useSearchParams>;demoData?:CmrView;claimAutoPrint:()=>boolean}){
+ // The previous at-most-once automatic print intent remains owned by the outer mount.
+ const pendingPrint=useRef<{id:number}|null>(null);
+ const cancelPendingPrint=useCallback(()=>{const token=pendingPrint.current;if(token){pendingPrint.current=null;window.clearTimeout(token.id)}},[]);
  const [doc,setDoc]=useState<CmrView|null>(demoData??null),[ready,setReady]=useState(Boolean(demoData)),[isLive,setIsLive]=useState(false),[accessKey,setAccessKey]=useState(""),[qrAttempt,setQrAttempt]=useState(0),[qrStatus,setQrStatus]=useState<{src:string;state:"ready"|"error"}|null>(null);
  const [readFailure,setReadFailure]=useState<"access-unconfirmed"|"unavailable">("unavailable");
  const retryQuery=qrAttempt?`${accessKey?"&":"?"}attempt=${qrAttempt}`:"";
@@ -28,14 +38,17 @@ export default function CmrDocumentWorkspace({ demoData }: { demoData?: CmrView 
  useEffect(()=>{
   if(demoData)return;
   let cancelled=false,inFlight=false;
+  let resolvedKey:string|undefined;
   async function refresh(){
    if(cancelled||inFlight)return;
    inFlight=true;
-   try{const key=resolveCmrBrowserAccessKey(cmr,sharedKey,()=>localStorage.getItem("fornexa-cmr-documents"));setAccessKey(key);const headers:Record<string,string>={};if(key)headers["x-fornexa-key"]=key;const response=await fetch(`/api/cmr/${encodeURIComponent(cmr)}`,{cache:"no-store",headers,credentials:"same-origin"});if(!response.ok){if(!cancelled){setDoc(null);setReadFailure(response.status===401||response.status===403?"access-unconfirmed":"unavailable");setReady(true)}return}const result=await response.json();if(cancelled)return;const item=result?.document;if(!item||typeof item!=="object"||Array.isArray(item)||item.cmr_number!==cmr.toUpperCase())throw new Error("CMR response not confirmed");const meta=(item.metadata&&typeof item.metadata==="object"?item.metadata:{}) as Record<string,unknown>;const cmrMeta=(meta.cmr&&typeof meta.cmr==="object"?meta.cmr:{}) as Record<string,unknown>;const canonicalSignatures=Array.isArray(result.canonical?.signatures)?result.canonical.signatures:[];setDoc({expedicion:item.expedition_id||"—",viaje:item.trip_id||"—",fecha:new Date(item.issued_at).toLocaleDateString("es-ES"),estado:item.status,remitente:item.sender,remitenteDireccion:readCmrPartyAddress(result.canonical?.parties,"sender"),destinatario:item.recipient,destinatarioDireccion:readCmrPartyAddress(result.canonical?.parties,"consignee"),carga:item.pickup_location,entrega:item.delivery_location,transportista:item.carrier,tractor:item.vehicle_registration||"—",remolque:item.trailer_registration||"—",goodsLines:readGoodsLines(cmrMeta,item),senderInstructions:text(cmrMeta.senderInstructions)||item.instructions||"Sin instrucciones particulares",carrierReservations:text(cmrMeta.carrierReservations)||"Sin reservas",particularTerms:text(cmrMeta.particularTerms)||"Sin estipulaciones particulares",attachedDocuments:readAttachments(cmrMeta.attachedDocuments),successiveCarriers:readCarriers(cmrMeta.successiveCarriers),carriageCharges:objectSummary(cmrMeta.carriageCharges,"Según acuerdo comercial"),cashOnDelivery:objectSummary(cmrMeta.cashOnDelivery,"Sin reembolso"),established:[text(cmrMeta.establishedAt),text(cmrMeta.establishedOn)].filter(Boolean).join(" · ")||new Date(item.issued_at).toLocaleDateString("es-ES"),firmaExpedidor:signatureStatus(canonicalSignatures,"sender",item.sender),firmaTransportista:signatureStatus(canonicalSignatures,"carrier",item.carrier),firmaDestinatario:signatureStatus(canonicalSignatures,"consignee",item.recipient)});setIsLive(true);setReady(true)}catch{if(!cancelled){setDoc(null);setReadFailure("unavailable");setReady(true)}}finally{inFlight=false}
+   try{const key=resolveCmrBrowserAccessKey(cmr,sharedKey,()=>localStorage.getItem("fornexa-cmr-documents"));if(resolvedKey!==undefined&&resolvedKey!==key){cancelPendingPrint();setDoc(null);setReady(false);setIsLive(false);setQrStatus(null);setQrAttempt(attempt=>attempt+1)}resolvedKey=key;setAccessKey(key);const headers:Record<string,string>={};if(key)headers["x-fornexa-key"]=key;const response=await fetch(`/api/cmr/${encodeURIComponent(cmr)}`,{cache:"no-store",headers,credentials:"same-origin"});if(!response.ok){if(!cancelled){cancelPendingPrint();setDoc(null);setReadFailure(response.status===401||response.status===403?"access-unconfirmed":"unavailable");setReady(true)}return}const result=await response.json();if(cancelled)return;const item=result?.document;if(!item||typeof item!=="object"||Array.isArray(item)||item.cmr_number!==cmr.toUpperCase())throw new Error("CMR response not confirmed");const meta=(item.metadata&&typeof item.metadata==="object"?item.metadata:{}) as Record<string,unknown>;const cmrMeta=(meta.cmr&&typeof meta.cmr==="object"?meta.cmr:{}) as Record<string,unknown>;const canonicalSignatures=Array.isArray(result.canonical?.signatures)?result.canonical.signatures:[];setDoc({expedicion:item.expedition_id||"—",viaje:item.trip_id||"—",fecha:new Date(item.issued_at).toLocaleDateString("es-ES"),estado:item.status,remitente:item.sender,remitenteDireccion:readCmrPartyAddress(result.canonical?.parties,"sender"),destinatario:item.recipient,destinatarioDireccion:readCmrPartyAddress(result.canonical?.parties,"consignee"),carga:item.pickup_location,entrega:item.delivery_location,transportista:item.carrier,tractor:item.vehicle_registration||"—",remolque:item.trailer_registration||"—",goodsLines:readGoodsLines(cmrMeta,item),senderInstructions:text(cmrMeta.senderInstructions)||item.instructions||"Sin instrucciones particulares",carrierReservations:text(cmrMeta.carrierReservations)||"Sin reservas",particularTerms:text(cmrMeta.particularTerms)||"Sin estipulaciones particulares",attachedDocuments:readAttachments(cmrMeta.attachedDocuments),successiveCarriers:readCarriers(cmrMeta.successiveCarriers),carriageCharges:objectSummary(cmrMeta.carriageCharges,"Según acuerdo comercial"),cashOnDelivery:objectSummary(cmrMeta.cashOnDelivery,"Sin reembolso"),established:[text(cmrMeta.establishedAt),text(cmrMeta.establishedOn)].filter(Boolean).join(" · ")||new Date(item.issued_at).toLocaleDateString("es-ES"),firmaExpedidor:signatureStatus(canonicalSignatures,"sender",item.sender),firmaTransportista:signatureStatus(canonicalSignatures,"carrier",item.carrier),firmaDestinatario:signatureStatus(canonicalSignatures,"consignee",item.recipient)});setIsLive(true);setReady(true)}catch{if(!cancelled){cancelPendingPrint();setDoc(null);setReadFailure("unavailable");setReady(true)}}finally{inFlight=false}
   }
   refresh();const timer=window.setInterval(refresh,15000);return()=>{cancelled=true;window.clearInterval(timer)};
- },[cmr,sharedKey,demoData]);
- useEffect(()=>{if(ready&&doc&&isLive&&qrState==="ready"&&searchParams.get("print")==="1"&&!didPrint.current){didPrint.current=true;window.setTimeout(()=>exportPdf(),50)}},[ready,doc,isLive,qrState,searchParams,exportPdf]);
+ },[cmr,sharedKey,demoData,cancelPendingPrint]);
+ useLayoutEffect(()=>()=>cancelPendingPrint(),[cancelPendingPrint]);
+ useLayoutEffect(()=>{if(!ready||!doc||!isLive||qrState!=="ready"||searchParams.get("print")!=="1")cancelPendingPrint()},[ready,doc,isLive,qrState,searchParams,cancelPendingPrint]);
+ useEffect(()=>{if(ready&&doc&&isLive&&qrState==="ready"&&searchParams.get("print")==="1"&&claimAutoPrint()){const token={id:0};token.id=window.setTimeout(()=>{if(pendingPrint.current!==token)return;pendingPrint.current=null;exportPdf()},50);pendingPrint.current=token}},[ready,doc,isLive,qrState,searchParams,exportPdf,claimAutoPrint]);
 
  if(!ready)return <CmrStatus message="Cargando CMR…"/>;
  if(!doc)return <CmrStatus message={readFailure==="access-unconfirmed"?"No hay un CMR accesible con esta clave o sesión. Comprueba el acceso.":"No se ha podido confirmar la consulta del CMR. Revisa la conexión o vuelve a consultar."}/>;

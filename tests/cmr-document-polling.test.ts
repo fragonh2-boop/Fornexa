@@ -4,15 +4,16 @@ import test from "node:test";
 
 const source = readFileSync(new URL("../app/dashboard/epod-cmr/[cmr]/CmrDocumentWorkspace.tsx", import.meta.url), "utf8");
 const start = source.indexOf(" useEffect(()=>{\n  if(demoData)return;");
-const end = source.indexOf(" },[cmr,sharedKey,demoData]);", start);
+const end = source.indexOf(" },[cmr,sharedKey,demoData,cancelPendingPrint]);", start);
 assert.ok(start >= 0 && end > start);
 // Run the actual polling effect with a fake timer, fetch and state setters. No network.
 const effect = source.slice(start + " useEffect(()=>{".length, end)
   .replace("const headers:Record<string,string>", "const headers")
+  .replace("let resolvedKey:string|undefined", "let resolvedKey")
   .replaceAll(" as Record<string,unknown>", "");
 const run = new Function(
   "demoData", "cmr", "sharedKey", "localStorage", "resolveCmrBrowserAccessKey", "setAccessKey",
-  "fetch", "setDoc", "setReady", "setIsLive", "setReadFailure", "readCmrPartyAddress", "readGoodsLines",
+  "fetch", "setDoc", "setReady", "setIsLive", "setReadFailure", "setQrStatus", "setQrAttempt", "cancelPendingPrint", "readCmrPartyAddress", "readGoodsLines",
   "text", "readAttachments", "readCarriers", "objectSummary", "signatureStatus", "window", effect,
 );
 
@@ -37,7 +38,7 @@ function harness(demoData: unknown = null) {
     (key: string) => keys.push(key),
     (...args: unknown[]) => { requests.push(args); const request = pending<FakeResponse>(); calls.push(request); return request.promise; },
     (doc: { remitente?: string } | null) => documents.push(doc?.remitente ?? null),
-    (value: boolean) => ready.push(value), (value: boolean) => live.push(value), (value: string) => failures.push(value),
+    (value: boolean) => ready.push(value), (value: boolean) => live.push(value), (value: string) => failures.push(value), () => {}, () => {}, () => {},
     () => "", () => [], (value: unknown) => String(value ?? ""), () => [], () => [],
     () => "", () => "",
     { setInterval(fn: () => unknown, delay: number) { tick = fn; milliseconds = delay; return 42; },

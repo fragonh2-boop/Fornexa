@@ -23,6 +23,13 @@ export const memorandumCommitCoverage = 691;
 
 export const memorandumPending: MemorandumPending[] = [
   {
+    area: "Funcional",
+    title: "Detalle documental — contexto de consulta e impresión",
+    summary: "Aísla documento, QR y estado de consulta al cambiar la referencia o clave. Invalida el documento anterior cuando cambia la clave resuelta en el sondeo y cancela una impresión pendiente de un contexto invalidado sin volver a activarla. Conserva campos, peticiones GET, permisos y controles existentes. Pendiente de CI y prueba visual.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
     area: "Técnico",
     title: "ACE v8 — validación literal de rutas internas",
     summary: "Distingue llamadas literales al validador de rutas internas de posibles wrappers HTTP mediante enlace léxico, módulo inequívoco y forma AST del export, conservando testigos de argumentos, definición y blobs. No acredita ejecución, seguridad de una ruta ni consumidor HTTP. Mantiene ambiguos los casos sin prueba. Solo herramientas ACE; pendiente de CI completo.",
