@@ -23,6 +23,13 @@ export const memorandumCommitCoverage = 691;
 
 export const memorandumPending: MemorandumPending[] = [
   {
+    area: "Técnico",
+    title: "ACE v8 — testigo literal del normalizador de telemetría",
+    summary: "Distingue una llamada de prueba al normalizador de rutas de telemetría de los posibles wrappers HTTP. Exige argumento literal, enlace léxico, módulo inequívoco y definición auditada con blobs y líneas exactos. No certifica que se ejecute ni que se oculten realmente credenciales o se cubran rutas. Solo herramientas ACE; pendiente de CI completo.",
+    priority: "Siguiente",
+    state: "En seguimiento",
+  },
+  {
     area: "Funcional",
     title: "CRM — disponibilidad y confirmación de submaestros",
     summary: "Distingue lectura confirmada y fallo independiente en contactos, tarifas y catálogo de servicios. Conserva el borrador de contactos y bloquea reintentos si no se confirma el guardado con la respuesta exacta prevista; no traslada datos entre fichas ni cambia peticiones o reglas existentes. General sigue disponible si falla el catálogo. Las lecturas antiguas de tarifas no sustituyen refrescos posteriores. Pendiente CI y verificación en navegador.",

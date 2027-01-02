@@ -1,5 +1,6 @@
 import { buildRpcSqlWitnessLedger } from './context-rpc-sql-witness.mjs';
 import { AUTH_FLOW_SOURCE_FIXTURE, AUTH_FLOW_TEST_SOURCE_FIXTURE } from './context-path-transform-fixture.mjs';
+import { literalTelemetryRedactionCall, telemetryRedactionDefinition, telemetryRedactionObservation, validTelemetryRedactionEvidence, selfTestTelemetryRedaction } from './context-path-redaction-probe.mjs';
 import { identifyPwa } from './context-pwa-probe.mjs';
 import { addRegulatoryDownload } from './context-storage-helper-probe.mjs';
 import { columnDeclarationCandidates, describeForeignKeyEndpoint, explicitColumnShapeEvidence, lineageFromTree, selfTestSqlLineage } from './context-sql-lineage-probe.mjs';
@@ -2819,6 +2820,7 @@ function localPathTransformDefinition(filePath,ast,binder,parseDiagnostics){
 }
 
 export function isKnownNonFetchPathKind(row) {
+  if(row?.kind==='local-path-redaction-variant'||row?.localPathRedactionEvidence!==undefined)return validTelemetryRedactionEvidence(row);
   if(row?.kind==='local-path-transform-variant'||row?.localPathTransformEvidence!==undefined)return validLocalPathTransformEvidence(row);
   return (row.kind==='framework-path-variant'&&((row.reason==='next-navigation-path'&&['redirect','permanentRedirect'].includes(row.declaredOperation))||
     (row.reason==='next-cache-invalidation'&&row.declaredOperation==='revalidatePath')))||
@@ -4098,7 +4100,8 @@ function extractTsFileFacts(filePath, source, tsPathsSet) {
           }
           const callee = node.expression.text;
           const nonFetch=knownNonFetchPathImport(calleeRec,node,graphInfo.parseDiagnostics);
-          const localTransform=literalPathTransformCall(ast,binder,calleeRec,node,graphInfo.parseDiagnostics);
+          const localTransform=literalPathTransformCall(ast,binder,calleeRec,node,graphInfo.parseDiagnostics)||
+            literalTelemetryRedactionCall(ast,binder,calleeRec,node,graphInfo.parseDiagnostics,lineAt);
           const arg0 = node.arguments[0];
           const variants = extractRouteVariants(arg0, scopeRouteLookup, scannerImportedMap, ast);
           for (const v of variants) {
@@ -4366,7 +4369,8 @@ function extractTsFileFacts(filePath, source, tsPathsSet) {
     ts.forEachChild(node, child => visit(child, scopeName));
   }
   visit(ast, null);
-  const transformDefinition=localPathTransformDefinition(filePath,ast,binder,graphInfo.parseDiagnostics);
+  const transformDefinition=localPathTransformDefinition(filePath,ast,binder,graphInfo.parseDiagnostics)||
+    telemetryRedactionDefinition(filePath,ast,binder,graphInfo.parseDiagnostics,lineAt,hasExportModifier);
 
   return {
     kind: 'ts',
@@ -6571,6 +6575,7 @@ export function summarizeHttpObservations(rows) {
     (!r.resolvedModuleEvidence||validResolvedWrapperModuleEvidence(r))&&
     (!r.ambiguousModuleEvidence||validAmbiguousModuleEvidence(r))&&
     (r.kind!=='local-path-transform-variant'&&r.localPathTransformEvidence===undefined||validLocalPathTransformEvidence(r))&&
+    (r.kind!=='local-path-redaction-variant'&&r.localPathRedactionEvidence===undefined||validTelemetryRedactionEvidence(r))&&
     (r.status!=='known-non-fetch'||(r.targetIds?.length===0&&validEvidence(r.importEvidence)&&isKnownNonFetchPathKind(r)))&&
     (!r.evidenceLines||(Array.isArray(r.evidenceLines)&&r.evidenceLines.every(line=>Number.isSafeInteger(line)&&line>0))));
   valid.sort((a,b)=>a.path.localeCompare(b.path)||a.line-b.line||JSON.stringify(a).localeCompare(JSON.stringify(b)));
@@ -7021,7 +7026,8 @@ export function relate(entries, analysesInput, { nativeNavigation = null, pwa = 
         const chainResult=resolveWrapperChain(analysesObj,tsPathsSet,imp.targetPath,imp.importedName);
         if(chainResult.incomplete||!chainResult.chains.length){
           const moduleEvidence=resolvedWrapperModuleEvidence(p,imp,tsPathsSet,treeMap);
-          const localTransform=localPathTransformObservation(row,wc,imp,moduleEvidence,chainResult);
+          const localTransform=localPathTransformObservation(row,wc,imp,moduleEvidence,chainResult)||
+            telemetryRedactionObservation(row,wc,imp,moduleEvidence,chainResult);
           if(localTransform){httpObservations.push(localTransform);continue;}
           httpObservations.push({...row,...moduleEvidence,status:'unproven-wrapper',
             reason:chainResult.chains.length?'wrapper-chain-incomplete':'wrapper-chain-unproven'});
@@ -9673,6 +9679,8 @@ function runSelfTests() {
       {...row,localPathTransformEvidence:{...row.localPathTransformEvidence,definition:{...row.localPathTransformEvidence.definition,blob:'bad'}}},
     ])assert.equal(summarizeHttpObservations([bad]).invalidObservationCount,1);
   }
+
+  selfTestTelemetryRedaction(assert,buildSyntheticCatalog,summarizeHttpObservations);
 
   // Unproven wrappers may identify the unique local module without proving a fetch.
   {
