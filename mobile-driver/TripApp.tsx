@@ -18,6 +18,8 @@ import { SafeAreaView } from "react-native-safe-area-context";
 
 import TripStopAction from "./TripStopAction";
 
+import { classifyFinishReply } from "./finish-response";
+
 const API_URL = process.env.EXPO_PUBLIC_FORNEXA_API_URL ?? "https://fornexasc.com";
 
 type TripStop = {
@@ -272,6 +274,9 @@ export default function TripApp({ onExit, initialToken = "" }: TripAppProps) {
   }
 
   async function finishTrip() {
+    if (!trip) return;
+    const targetTripId = trip.trip.id;
+    const targetTripCode = trip.trip.code;
     try {
       setLoading(true);
       const response = await fetch(`${API_URL}/api/mobile/trips/current/finish`, {
@@ -282,15 +287,21 @@ export default function TripApp({ onExit, initialToken = "" }: TripAppProps) {
         },
       });
       const body = await response.json();
-      if (!response.ok) throw new Error(body.error || "No se pudo finalizar el viaje.");
-      const completedAt = typeof body.completedAt === "string" ? body.completedAt : new Date().toISOString();
-      setTrip((current) => current ? {
-        ...current,
-        trip: { ...current.trip, status: "COMPLETED", actual_end: completedAt },
-      } : current);
-      Alert.alert("Viaje finalizado", "El viaje queda cerrado en FORNEXA y el acceso Mobile ha sido revocado.");
-    } catch (error) {
-      Alert.alert("No se pudo finalizar", messageFor(error));
+      const outcome = classifyFinishReply("trip", response.status, body, targetTripCode);
+      if (outcome.kind === "completed" || outcome.kind === "already") {
+        setTrip((current) => current && current.trip.id === targetTripId ? {
+          ...current,
+          trip: {
+            ...current.trip,
+            status: "COMPLETED",
+            ...(outcome.completedAt ? { actual_end: outcome.completedAt } : {}),
+          },
+        } : current);
+      }
+      Alert.alert(outcome.title, outcome.message);
+    } catch {
+      const outcome = classifyFinishReply("trip", null, null, targetTripCode);
+      Alert.alert(outcome.title, outcome.message);
     } finally {
       setLoading(false);
     }
