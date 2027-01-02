@@ -24,6 +24,13 @@ export const memorandumCommitCoverage = 691;
 export const memorandumPending: MemorandumPending[] = [
   {
     area: "Funcional",
+    title: "CRM — disponibilidad y confirmación de submaestros",
+    summary: "Distingue lectura confirmada y fallo independiente en contactos, tarifas y catálogo de servicios. Conserva el borrador de contactos y bloquea reintentos si no se confirma el guardado con la respuesta exacta prevista; no traslada datos entre fichas ni cambia peticiones o reglas existentes. General sigue disponible si falla el catálogo. Las lecturas antiguas de tarifas no sustituyen refrescos posteriores. Pendiente CI y verificación en navegador.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
+    area: "Funcional",
     title: "Carga — distinguir rechazo y confirmación de operaciones",
     summary: "Las respuestas explícitas del motor conservan su motivo; errores de conexión, respuestas inesperadas y resultados no confirmados advierten de verificar el estado antes de repetir. La vista no atribuye auditoría a una HU solo por su estado. Sin cambiar peticiones, acciones ni idempotencia.",
     priority: "Ahora",
