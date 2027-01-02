@@ -6527,14 +6527,14 @@ export function validResolvedWrapperModuleEvidence(row) {
 // Exact declaration witness, not a local-module name whitelist.
 function localPathTransformObservation(row,wc,imp,moduleEvidence,chainResult){
   const def=imp?.targetFacts?.localPathTransformDefinition,call=wc.localPathTransformCall;
-  const module=moduleEvidence?.resolvedModuleEvidence;
-  if(!call||!def||!module||moduleEvidence.ambiguousModuleEvidence||chainResult.chains.length||
+  const moduleWitness=moduleEvidence?.resolvedModuleEvidence;
+  if(!call||!def||!moduleWitness||moduleEvidence.ambiguousModuleEvidence||chainResult.chains.length||
     imp.targetPath!=='lib/auth-flow.ts'||imp.importedName!==def.operation||def.operation!=='safeInternalPath'||
-    module.path!==imp.targetPath||module.blob!==imp.targetFacts.blob||!wc.bindingProven)return null;
+    moduleWitness.path!==imp.targetPath||moduleWitness.blob!==imp.targetFacts.blob||!wc.bindingProven)return null;
   const observation={...row,kind:'local-path-transform-variant',status:'known-non-fetch',reason:'local-literal-path-validation',
-    declaredOperation:def.operation,declaredModule:module.path,
+    declaredOperation:def.operation,declaredModule:moduleWitness.path,
     localPathTransformEvidence:{scope:'literal-arguments-static-definition',spec:imp.spec,
-      argumentLines:call.argumentLines,definition:{path:module.path,blob:module.blob,...def}}};
+      argumentLines:call.argumentLines,definition:{path:moduleWitness.path,blob:moduleWitness.blob,...def}}};
   return isKnownNonFetchPathKind(observation)?observation:null;
 }
 
