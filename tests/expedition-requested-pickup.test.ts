@@ -34,13 +34,13 @@ test("la consulta de partidas incorpora la fecha sin cambiar filtro de tenant ni
   assert.match(section(page, ".select(`", "`)"), /requested_pickup_start/);
   assert.match(page, /\.eq\("tenant_id", auth\.tenantId\)/);
   assert.match(page, /!\(order\.expeditions\?\.length\)/);
-  assert.equal(project([{ code: "USED", expeditions: [{ id: "fake" }] }]).length, 0);
+  assert.equal(project([{ code: "USED", expeditions: [{ id: "fake", code: "FICT-E" }] }]).length, 0);
 });
 
 test("seleccionar otra partida actualiza el día UTC, sin fecha local ni dato de otra partida", () => {
   const orders = project([
-    { code: "A", requested_pickup_start: "2026-01-05T00:00:00Z" },
-    { code: "B", requested_pickup_start: "2026-01-05T23:45:00-03:00" },
+    { code: "A", expeditions: [], requested_pickup_start: "2026-01-05T00:00:00Z" },
+    { code: "B", expeditions: [], requested_pickup_start: "2026-01-05T23:45:00-03:00" },
   ]);
   assert.equal(label(orders, "A"), "2026-01-05");
   assert.equal(label(orders, "B"), "2026-01-06");
@@ -49,9 +49,9 @@ test("seleccionar otra partida actualiza el día UTC, sin fecha local ni dato de
 
 test("ausencia conocida, dato inválido, demo sin campo y ninguna selección se distinguen", () => {
   const orders = project([
-    { code: "NULL", requested_pickup_start: null },
-    { code: "MISSING" },
-    { code: "BAD", requested_pickup_start: "2026-02-30T00:00:00Z" },
+    { code: "NULL", expeditions: [], requested_pickup_start: null },
+    { code: "MISSING", expeditions: [] },
+    { code: "BAD", expeditions: [], requested_pickup_start: "2026-02-30T00:00:00Z" },
   ]);
   assert.equal(label(orders, "NULL"), "Sin fecha solicitada");
   assert.equal(label(orders, "MISSING"), "No disponible");
@@ -77,7 +77,7 @@ test("el handler real conserva payload de salida manual y no envía recogida sol
   ] as const) {
     const calls: unknown[] = [];
     const submit = evaluate(handler + "\nsubmit;", {
-      readOnly, isSimulation, plannedDeparture, selected: "FICT-A",
+      readOnly, isSimulation, plannedDeparture, selected: "FICT-A", current: { code: "FICT-A" }, ordersAvailability: "available",
       setMessage() {}, setSaving() {}, router: { push() {}, refresh() {} },
       fetch: async (url: string, init: { body: string }) => {
         assert.equal(url, "/api/expeditions");

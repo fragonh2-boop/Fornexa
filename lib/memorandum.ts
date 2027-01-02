@@ -24,6 +24,13 @@ export const memorandumCommitCoverage = 691;
 export const memorandumPending: MemorandumPending[] = [
   {
     area: "Funcional",
+    title: "Planificación — disponibilidad de partida para nuevo expediente",
+    summary: "Distingue una consulta de partidas no disponible de un listado vacío confirmado e impide enviar una selección que ya no figura en las opciones. Reconoce vínculos existentes de expediente en las formas de relación válidas, sin confundir vínculos malformados con ausencia. Mantiene consulta, filtro, relación 1:1, petición de creación y fecha de salida independientes. Pendiente CI y verificación en navegador.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
+    area: "Funcional",
     title: "Informes de muelles — resultados del periodo confirmado",
     summary: "El informe solo presenta métricas, utilización, estados, transportistas y causas de una consulta completa y vigente del almacén disponible. Advierte al cargar, fallar, truncarse o desaparecer el almacén; no afecta las consultas ni los cálculos existentes.",
     priority: "Ahora",

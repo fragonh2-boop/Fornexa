@@ -1,9 +1,9 @@
 import Link from "next/link";
-import ExpeditionForm, { type AvailableOrder } from "./ExpeditionForm";
+import ExpeditionForm, { type AvailableOrder, type OrdersAvailability } from "./ExpeditionForm";
 import styles from "./expedition-form.module.css";
 
-export default function NewExpeditionView({ orders, readOnly = false, simulation = false, basePath = "/dashboard" }: {
-  orders: AvailableOrder[]; readOnly?: boolean; simulation?: boolean; basePath?: "/dashboard" | "/demo";
+export default function NewExpeditionView({ orders, readOnly = false, simulation = false, basePath = "/dashboard", ordersAvailability = "available" }: {
+  orders: AvailableOrder[]; readOnly?: boolean; simulation?: boolean; basePath?: "/dashboard" | "/demo"; ordersAvailability?: OrdersAvailability;
 }) {
   const returnBasePath = simulation || basePath === "/demo" ? "/demo" : basePath;
   return <main className={styles.page}>
@@ -15,6 +15,6 @@ export default function NewExpeditionView({ orders, readOnly = false, simulation
       </div>
       <Link href={`${returnBasePath}/expediciones`}>Volver a expedientes</Link>
     </header>
-    <ExpeditionForm orders={orders} readOnly={readOnly} simulation={simulation} basePath={basePath} />
+    <ExpeditionForm orders={orders} readOnly={readOnly} simulation={simulation} basePath={basePath} ordersAvailability={ordersAvailability} />
   </main>;
 }
