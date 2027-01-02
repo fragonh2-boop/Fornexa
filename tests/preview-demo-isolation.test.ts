@@ -181,7 +181,7 @@ test("CMR simulation cannot emit, read drafts, share keys, load audit or poll a 
     ["async function openAudit", "return <main", "fetch("],
   ]) guardBefore(section(fresh, start, end), "if(simulation)", operation);
   const document = "app/dashboard/epod-cmr/[cmr]/CmrDocumentWorkspace.tsx";
-  const effect = section(document, "useEffect(()=>{", "},[cmr,sharedKey,demoData]);");
+  const effect = section(document, "useEffect(()=>{", "},[cmr,sharedKey,demoData,cancelPendingPrint]);");
   for (const operation of ["localStorage.getItem", "fetch(", "window.setInterval"]) guardBefore(effect, "if(demoData)return;", operation);
   const workspace = source(document);
   assert.match(workspace, /\[isLive,setIsLive\]=useState\(false\)/);

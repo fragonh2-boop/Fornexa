@@ -16,7 +16,7 @@ const invoke=new Function("fetch","id","simulation","setContacts","setTariffs","
 const paths=["contacts","tariffs","services"] as const;
 type Kind = typeof paths[number];
 type Reply = { ok:boolean; body?:unknown; invalidJson?:boolean } | "reject";
-const ok = (items:unknown[]) => ({ok:true,body:{items}});
+const ok = (items:unknown[]): Exclude<Reply, "reject"> => ({ok:true,body:{items}});
 const savedContact = (id="C1",name="Ficticio") => ({id,name,role:null,department:null,phone:null,email:null,language:null,is_primary:true});
 const tariffRow=(id:string)=>({id,code:"FICT",name:"Tarifa ficticia",status:"DRAFT",version:1,valid_from:"2027-01-01",valid_to:null,currency:"EUR",service:null,lines:[]});
 const settle = () => new Promise<void>(resolve => setImmediate(resolve));
