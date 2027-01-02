@@ -24,6 +24,13 @@ export const memorandumCommitCoverage = 691;
 export const memorandumPending: MemorandumPending[] = [
   {
     area: "Funcional",
+    title: "Carga — distinguir rechazo y confirmación de operaciones",
+    summary: "Las respuestas explícitas del motor conservan su motivo; errores de conexión, respuestas inesperadas y resultados no confirmados advierten de verificar el estado antes de repetir. La vista no atribuye auditoría a una HU solo por su estado. Sin cambiar peticiones, acciones ni idempotencia.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
+    area: "Funcional",
     title: "Detalle documental — estado no confirmado del CMR",
     summary: "Distingue rechazo de acceso de una consulta no confirmada sin revelar existencia ni pertenencia del documento. Conserva el sondeo, la clave, el QR, impresión y campos; exige que la respuesta contenga la identidad solicitada. Sin cambios de API, permisos, datos ni operaciones. Pendiente de CI y prueba visual.",
     priority: "Ahora",
