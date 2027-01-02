@@ -23,6 +23,13 @@ export const memorandumCommitCoverage = 691;
 
 export const memorandumPending: MemorandumPending[] = [
   {
+    area: "Técnico",
+    title: "ACE v8 — declaración de typecheck móvil",
+    summary: "Vincula la invocación declarada del workflow APK con el script literal de mobile-driver, mediante rutas, blobs y líneas exactos. Rechaza directorios, claves y pasos previos ambiguos; no acredita ejecución de pruebas, compilación APK, cobertura en runtime ni consultas HTTP. Solo herramientas ACE; pendiente de CI completo.",
+    priority: "Siguiente",
+    state: "En seguimiento",
+  },
+  {
     area: "Funcional",
     title: "Patio — distinguir estados de consulta",
     summary: "Muelles valida la estructura de la respuesta e indica cuando la consulta no está confirmada; evita presentar métricas, colas vacías o disponibilidad libre como verificadas con datos pendientes, antiguos o truncados. Sin cambios en peticiones, acciones ni reglas.",

@@ -12,7 +12,7 @@ import { REVIEWED_CHECK_SCOPE, reviewedCheckCandidateFingerprint } from './conte
 import { buildGitCatalog, computeAnalyzerRulesDigest } from './context-catalog.mjs';
 import { ALIAS_FIXTURE_CONFIG } from './context-alias-provenance.mjs';
 import { plan as v7BudgetPlan } from './context-budget.mjs';
-import { CATALOG_FORMAT_VERSION, TOOL_VERSION, isKnownNonFetchPathKind, validResolvedWrapperModuleEvidence, validAmbiguousModuleEvidence } from './context-relations.mjs';
+import { CATALOG_FORMAT_VERSION, TOOL_VERSION, isKnownNonFetchPathKind, validResolvedWrapperModuleEvidence, validAmbiguousModuleEvidence, validMobileTypecheckEvidence } from './context-relations.mjs';
 import { nativeRootAlternative } from './context-qr-probe.mjs';
 import { compareOwnerScopedTransitions, exactTransitionEvidence, selfTestPriorEqGuard } from './context-rpc-transition.mjs';
 
@@ -321,13 +321,16 @@ function compareHttpLedger(base,head,diffEntries,targetModule=null) {
 // Count only explicit R16 declaration relations. A reduction means lost static evidence, not a failed test.
 function compareHarnessEvidence(base,head,diffEntries,targetModule=null) {
   const fail=reason=>({status:'incomparable',reason,contracts:[]});
-  const validVia=new Set(['root-package-test-script','literal-node-register','declared-root-ci-preload','declared-root-ci-package-suite']);
+  const validVia=new Set(['root-package-test-script','literal-node-register','declared-root-ci-preload','declared-root-ci-package-suite','declared-mobile-ci-typecheck']);
   const group=catalog=>{
     const idx=new Map(catalog.entries.map(e=>[e.id,e])),groups=new Map();
     for(const r of catalog.relations.filter(r=>r.rule==='R16 test-harness')){
       const from=idx.get(r.from),to=idx.get(r.to);
       if(!from||!to||r.kind!=='test-harness'||r.status!=='mapped'||!validVia.has(r.via)||
-          !Array.isArray(r.evidence)||!r.evidence.length||r.evidence.some(e=>e.path!==from.path||e.blob!==from.blob||
+          !Array.isArray(r.evidence)||!r.evidence.length)return null;
+      if(r.via==='declared-mobile-ci-typecheck'){
+        if(!validMobileTypecheckEvidence(r,from,to))return null;
+      }else if(r.evidence.some(e=>e.path!==from.path||e.blob!==from.blob||
             !SHA_RE.test(e.blob||'')||!Number.isSafeInteger(e.line)||e.line<1))return null;
       const key=JSON.stringify([r.from,r.to,r.via]);
       if(!groups.has(key))groups.set(key,{from,to,via:r.via,rows:[]});
@@ -344,7 +347,7 @@ function compareHarnessEvidence(base,head,diffEntries,targetModule=null) {
     if(!changedEvidence.length)continue;
     const next=h.get(key)?.rows||[];
     if(next.length>=g.rows.length)continue;
-    const baseEvidence=[...new Map(g.rows.flatMap(r=>r.evidence).map(e=>[JSON.stringify([e.path,e.blob,e.line]),{path:e.path,blob:e.blob,line:e.line}])).values()]
+    const baseEvidence=[...new Map(g.rows.flatMap(r=>r.evidence).map(e=>[JSON.stringify([e.path,e.blob,e.line,...(g.via==='declared-mobile-ci-typecheck'?[e.role]:[])]),{path:e.path,blob:e.blob,line:e.line,...(g.via==='declared-mobile-ci-typecheck'?{role:e.role}:{})}])).values()]
       .sort((a,b)=>a.path.localeCompare(b.path)||a.line-b.line||a.blob.localeCompare(b.blob));
     rows.push({from:g.from.id,to:g.to.id,via:g.via,baseCount:g.rows.length,headCount:next.length,reduction:g.rows.length-next.length,changedEvidence,baseEvidence});
   }
@@ -2691,6 +2694,28 @@ function selfTest() {
     assert.equal(tight.manifest.harnessComparison.lostDeclarationCount,1);
     assert.equal(tight.manifest.harnessComparison.omittedEvidenceCount,1);assert.equal(tight.manifest.degraded,true);
     assert.equal(Buffer.byteLength(tight.serialized,'utf8'),tight.manifest.bytes);
+  }
+
+  {
+    const from={id:'ci:.github/workflows/mobile-apk.yml',kind:'ci',path:'.github/workflows/mobile-apk.yml',module:'shared',blob:'1'.repeat(40)},
+      to={id:'config:mobile-driver/package.json',kind:'config',path:'mobile-driver/package.json',module:'mobile',blob:'2'.repeat(40)};
+    const relation={from:from.id,to:to.id,kind:'test-harness',rule:'R16 test-harness',status:'mapped',via:'declared-mobile-ci-typecheck',
+      evidence:[{path:from.path,blob:from.blob,line:28,role:'checkout'},{path:from.path,blob:from.blob,line:54,role:'working-directory'},
+        {path:from.path,blob:from.blob,line:55,role:'typecheck-invocation'},{path:to.path,blob:to.blob,line:10,role:'package-script'}]};
+    const base={entries:[from,to],relations:[relation]},diff=[{path:to.path,status:'M'}];
+    assert.equal(compareHarnessEvidence(base,base,diff).status,'comparable');
+    assert.equal(compareHarnessEvidence(base,base,diff).contracts.length,0);
+    const loss=compareHarnessEvidence(base,{...base,relations:[]},diff);
+    assert.equal(loss.status,'comparable');assert.equal(loss.contracts.length,1);
+    assert.equal(loss.contracts[0].reduction,1);
+    assert.deepEqual(loss.contracts[0].baseEvidence.map(e=>e.role),['checkout','working-directory','typecheck-invocation','package-script']);
+    const wrong=r=>compareHarnessEvidence(base,{...base,relations:[r]},diff).status;
+    for(const change of [{role:'checkout'},{path:from.path},{blob:'3'.repeat(40)},{line:0}])
+      assert.equal(wrong({...relation,evidence:[...relation.evidence.slice(0,3),{...relation.evidence[3],...change}]}),'incomparable');
+    assert.equal(wrong({...relation,evidence:relation.evidence.slice(0,3)}),'incomparable');
+    assert.equal(wrong({...relation,evidence:[relation.evidence[1],relation.evidence[0],...relation.evidence.slice(2)]}),'incomparable');
+    assert.equal(wrong({...relation,via:'declared-root-ci-package-suite'}),'incomparable');
+    assert.equal(wrong({...relation,to:'config:package.json'}),'incomparable');
   }
 
   // Pair endpoints and graph evidence while honoring the same strict byte floor.
