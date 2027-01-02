@@ -31,6 +31,13 @@ export const memorandumPending: MemorandumPending[] = [
   },
   {
     area: "Funcional",
+    title: "CRM — disponibilidad y confirmación de submaestros",
+    summary: "Distingue lectura confirmada y fallo independiente en contactos, tarifas y catálogo de servicios. Conserva el borrador de contactos y bloquea reintentos si no se confirma el guardado con la respuesta exacta prevista; no traslada datos entre fichas ni cambia peticiones o reglas existentes. General sigue disponible si falla el catálogo. Las lecturas antiguas de tarifas no sustituyen refrescos posteriores. Pendiente CI y verificación en navegador.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
+    area: "Funcional",
     title: "Detalle documental — contexto de consulta e impresión",
     summary: "Aísla documento, QR y estado de consulta al cambiar la referencia o clave. Invalida el documento anterior cuando cambia la clave resuelta en el sondeo y cancela una impresión pendiente de un contexto invalidado sin volver a activarla. Conserva campos, peticiones GET, permisos y controles existentes. Pendiente de CI y prueba visual.",
     priority: "Ahora",
