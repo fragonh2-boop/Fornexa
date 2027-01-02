@@ -31,6 +31,13 @@ export const memorandumPending: MemorandumPending[] = [
   },
   {
     area: "Funcional",
+    title: "Informes de muelles — resultados del periodo confirmado",
+    summary: "El informe solo presenta métricas, utilización, estados, transportistas y causas de una consulta completa y vigente del almacén disponible. Advierte al cargar, fallar, truncarse o desaparecer el almacén; no afecta las consultas ni los cálculos existentes.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
+    area: "Funcional",
     title: "CRM — disponibilidad y confirmación de submaestros",
     summary: "Distingue lectura confirmada y fallo independiente en contactos, tarifas y catálogo de servicios. Conserva el borrador de contactos y bloquea reintentos si no se confirma el guardado con la respuesta exacta prevista; no traslada datos entre fichas ni cambia peticiones o reglas existentes. General sigue disponible si falla el catálogo. Las lecturas antiguas de tarifas no sustituyen refrescos posteriores. Pendiente CI y verificación en navegador.",
     priority: "Ahora",
