@@ -246,3 +246,31 @@ test("Stock: controles explícitos de selección y aviso de valores fuera de car
   assert.match(grid,/choice\.unavailable && <small> · Fuera de la carga actual<\/small>/);
   assert.match(grid,/stockSetColumnFilter\(previous,menu\.key,selected,universe,mode\)/);
 });
+
+test("Stock: la muestra realmente vacía se distingue de los filtros sin coincidencias",()=>{
+  const grid=readFileSync("app/dashboard/almacenes/WmsStockGrid.tsx","utf8");
+  const expression=grid.match(/shown\.length===0 && <tr><td colSpan=\{columns\.length\}>\{([^}]+)\}/)?.[1];
+  assert.ok(expression);
+  const emptyLabel=new Function("stock","rows", "return "+expression);
+  const complete={partial:false,metadataIncomplete:false,schemaReady:true};
+  assert.equal(emptyLabel(complete,[]),"No hay registros de stock en la consulta del almacén.");
+  assert.equal(emptyLabel(complete,[{}]),"No hay resultados con los filtros actuales.");
+  assert.equal(emptyLabel({...complete,schemaReady:false},[]),"No hay registros de stock en la consulta del almacén.");
+  assert.equal(emptyLabel({...complete,schemaReady:false},[{}]),"No hay coincidencias con los datos disponibles. Flujo y HU no verificados.");
+  for(const scope of [{...complete,partial:true},{...complete,metadataIncomplete:true}]){
+    for(const rows of [[],[{}]]) assert.match(emptyLabel(scope,rows),/no se puede descartar más stock/);
+  }
+});
+
+test("Stock: el esquema legado y una respuesta sin indicador explícito no aparentan disponibilidad plena",()=>{
+  const grid=readFileSync("app/dashboard/almacenes/WmsStockGrid.tsx","utf8");
+  const expression=grid.match(/if \((!res\.ok \|\| json\.warehouseId[^]*?)\) \{\n\s*throw new Error/)?.[1];
+  assert.ok(expression);
+  const reject=new Function("res","json","warehouseId","return "+expression.replace("(q: WmsQuant)","(q)"));
+  const valid={warehouseId:"A",quants:[],partial:false,metadataIncomplete:false,schemaReady:true,products:[],bins:[],zones:[],parties:[],handlingUnits:[]};
+  assert.equal(reject({ok:true},valid,"A"),false);
+  assert.equal(reject({ok:true},{...valid,schemaReady:false},"A"),false);
+  assert.equal(reject({ok:true},{...valid,schemaReady:undefined},"A"),true);
+  assert.equal(reject({ok:true},{...valid,schemaReady:"true"},"A"),true);
+  assert.match(grid,/!stock\.schemaReady && <span className=\{styles\.stockWarning\}>[^<]*Flujo y HU no verificados/);
+});
