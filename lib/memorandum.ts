@@ -24,6 +24,13 @@ export const memorandumCommitCoverage = 691;
 export const memorandumPending: MemorandumPending[] = [
   {
     area: "Funcional",
+    title: "Detalle documental — estado no confirmado del CMR",
+    summary: "Distingue rechazo de acceso de una consulta no confirmada sin revelar existencia ni pertenencia del documento. Conserva el sondeo, la clave, el QR, impresión y campos; exige que la respuesta contenga la identidad solicitada. Sin cambios de API, permisos, datos ni operaciones. Pendiente de CI y prueba visual.",
+    priority: "Ahora",
+    state: "En seguimiento",
+  },
+  {
+    area: "Funcional",
     title: "CRM — disponibilidad del maestro de clientes",
     summary: "Distingue sesión no confirmada, consulta no disponible y listado vacío real; no muestra ceros ni enlaces a una tabla inexistente cuando la consulta falla. Conserva filtros, navegación, relaciones, tenant y acciones existentes. Pendiente CI y verificación en navegador.",
     priority: "Ahora",
