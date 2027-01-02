@@ -23,6 +23,13 @@ export const memorandumCommitCoverage = 691;
 
 export const memorandumPending: MemorandumPending[] = [
   {
+    area: "Técnico",
+    title: "ACE v8 — validación literal de rutas internas",
+    summary: "Distingue llamadas literales al validador de rutas internas de posibles wrappers HTTP mediante enlace léxico, módulo inequívoco y forma AST del export, conservando testigos de argumentos, definición y blobs. No acredita ejecución, seguridad de una ruta ni consumidor HTTP. Mantiene ambiguos los casos sin prueba. Solo herramientas ACE; pendiente de CI completo.",
+    priority: "Siguiente",
+    state: "En seguimiento",
+  },
+  {
     area: "Funcional",
     title: "Carga — distinguir rechazo y confirmación de operaciones",
     summary: "Las respuestas explícitas del motor conservan su motivo; errores de conexión, respuestas inesperadas y resultados no confirmados advierten de verificar el estado antes de repetir. La vista no atribuye auditoría a una HU solo por su estado. Sin cambiar peticiones, acciones ni idempotencia.",
