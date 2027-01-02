@@ -150,7 +150,7 @@ function StockGridRequest({ data, warehouseId, refreshing, view }: Omit<StockGri
         });
         const json = await res.json();
         if (!res.ok || json.warehouseId !== warehouseId || !Array.isArray(json.quants) ||
-            typeof json.partial !== "boolean" || typeof json.metadataIncomplete !== "boolean" ||
+            typeof json.partial !== "boolean" || typeof json.metadataIncomplete !== "boolean" || typeof json.schemaReady !== "boolean" ||
             !Array.isArray(json.products) || !Array.isArray(json.bins) || !Array.isArray(json.zones) ||
             !Array.isArray(json.parties) || !Array.isArray(json.handlingUnits) ||
             json.quants.some((q: WmsQuant) => q.warehouse_id !== warehouseId) ||
@@ -248,6 +248,7 @@ function StockGridRequest({ data, warehouseId, refreshing, view }: Omit<StockGri
       <span>Límite: 1.000 quants del almacén seleccionado.</span>
       {stock.partial && <span className={styles.stockWarning}>Carga parcial: los filtros y páginas solo cubren los registros recibidos; puede haber más stock.</span>}
       {stock.metadataIncomplete && <span className={styles.stockWarning}>Referencias incompletas: faltan datos maestros de algunos registros; la búsqueda puede no encontrarlos.</span>}
+      {!stock.schemaReady && <span className={styles.stockWarning}>Esquema legado: Flujo y HU no verificados. Los campos ausentes no confirman su estado operativo.</span>}
     </div>
     <div className={selectedRow ? `${styles.stockGridBody} ${styles.stockGridWithInspector}` : styles.stockGridBody}>
       <div className={`${styles.scroll} ${styles.stockGridScroll}`} role="region" aria-label="Desplazar grid de stock" tabIndex={0} onScroll={() => { if (menu) closeMenu(false); }}>
@@ -263,7 +264,7 @@ function StockGridRequest({ data, warehouseId, refreshing, view }: Omit<StockGri
             </div>
           </th>)}</tr></thead>
           <tbody>
-            {shown.length===0 && <tr><td colSpan={columns.length}>{stock.partial || stock.metadataIncomplete ? "No hay coincidencias entre los registros y referencias cargados; no se puede descartar más stock." : "No hay registros con estos filtros."}</td></tr>}
+            {shown.length===0 && <tr><td colSpan={columns.length}>{stock.partial || stock.metadataIncomplete ? "No hay coincidencias entre los registros y referencias cargados; no se puede descartar más stock." : rows.length ? (!stock.schemaReady ? "No hay coincidencias con los datos disponibles. Flujo y HU no verificados." : "No hay resultados con los filtros actuales.") : "No hay registros de stock en la consulta del almacén."}</td></tr>}
             {pageRows.map(row => <tr key={row.id} data-selected={selectedRow?.id===row.id}>{columns.map(({key})=>{
               const label = displayValue(stockColumnValue(row,key),key);
               return <td key={key} data-stock-column={key} title={key==="picking" ? row.reason : label}>
