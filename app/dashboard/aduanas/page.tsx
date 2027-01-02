@@ -1,6 +1,7 @@
 import { createSupabaseAdmin } from "@/lib/supabase-admin";
 import { getAuthenticatedOrReviewContext } from "@/lib/auth-context";
-import CustomsListView, { type CustomsListAvailability, type CustomsListItem } from "./CustomsListView";
+import CustomsListView from "./CustomsListView";
+import type { CustomsListAvailability, CustomsListItem } from "./CustomsListView";
 
 const DIRECTION_LABELS: Record<string, string> = {
   IMPORT: "Importación",
